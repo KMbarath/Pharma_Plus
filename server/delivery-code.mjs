@@ -77,6 +77,9 @@ async function loadDevelopmentKeyRing(path = DEVELOPMENT_KEY_PATH) {
 export async function loadDeliveryCodeKeyRing(env = process.env) {
   const currentSecret = env.DELIVERY_CODE_SECRET
   if (typeof currentSecret === 'string' && currentSecret.length > 0) {
+    if (env.NODE_ENV === 'production' && !env.DELIVERY_CODE_KEY_VERSION) {
+      throw new Error('DELIVERY_CODE_KEY_VERSION is required in production.')
+    }
     let previousKeys = {}
     if (env.DELIVERY_CODE_PREVIOUS_KEYS) {
       try {

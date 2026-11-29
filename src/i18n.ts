@@ -21,6 +21,31 @@ type CustomerMessageKey =
   | 'settings.textSize'
   | 'settings.orderNotifications'
   | 'settings.medicineNotifications'
+  | 'enquiry.title'
+  | 'enquiry.promptTitle'
+  | 'enquiry.promptDescription'
+  | 'enquiry.ask'
+  | 'enquiry.start'
+  | 'enquiry.selectPharmacy'
+  | 'enquiry.question'
+  | 'enquiry.questionPlaceholder'
+  | 'enquiry.attachImage'
+  | 'enquiry.imageGuidance'
+  | 'enquiry.camera'
+  | 'enquiry.gallery'
+  | 'enquiry.send'
+  | 'enquiry.sending'
+  | 'enquiry.history'
+  | 'enquiry.selectThread'
+  | 'enquiry.noHistory'
+  | 'enquiry.reply'
+  | 'enquiry.replyPlaceholder'
+  | 'enquiry.sendReply'
+  | 'enquiry.noPharmacies'
+  | 'enquiry.disclaimer'
+  | 'enquiry.open'
+  | 'enquiry.answered'
+  | 'enquiry.imageUnavailable'
 
 const customerMessages: Record<CustomerLocale, Record<CustomerMessageKey, string>> = {
   en: {
@@ -40,6 +65,31 @@ const customerMessages: Record<CustomerLocale, Record<CustomerMessageKey, string
     'settings.textSize': 'Text size',
     'settings.orderNotifications': 'Order update notifications',
     'settings.medicineNotifications': 'Opt-in medicine alert notifications',
+    'enquiry.title': 'Medicine enquiries',
+    'enquiry.promptTitle': 'Have a medicine question?',
+    'enquiry.promptDescription': 'Send a photo and ask a pharmacy. View previous replies securely.',
+    'enquiry.ask': 'Ask',
+    'enquiry.start': 'Start an enquiry',
+    'enquiry.selectPharmacy': 'Select pharmacy',
+    'enquiry.question': 'Your question',
+    'enquiry.questionPlaceholder': 'Describe what you would like to ask about this medicine.',
+    'enquiry.attachImage': 'Attach a medicine image',
+    'enquiry.imageGuidance': 'JPEG, PNG, or WebP · up to 5 MB',
+    'enquiry.camera': 'Take photo',
+    'enquiry.gallery': 'Choose image',
+    'enquiry.send': 'Send enquiry',
+    'enquiry.sending': 'Sending…',
+    'enquiry.history': 'Previous enquiries',
+    'enquiry.selectThread': 'Select an enquiry to view its replies.',
+    'enquiry.noHistory': 'Your enquiries and pharmacy replies will appear here.',
+    'enquiry.reply': 'Reply',
+    'enquiry.replyPlaceholder': 'Write a reply…',
+    'enquiry.sendReply': 'Send reply',
+    'enquiry.noPharmacies': 'No approved pharmacies are available right now.',
+    'enquiry.disclaimer': 'An enquiry is not a prescription and does not authorize dispensing prescription-only medicines.',
+    'enquiry.open': 'Awaiting pharmacy reply',
+    'enquiry.answered': 'Pharmacy replied',
+    'enquiry.imageUnavailable': 'Image unavailable',
   },
 }
 

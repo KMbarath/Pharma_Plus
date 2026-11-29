@@ -9,17 +9,35 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import multer from 'multer'
+import { createObjectStorage } from './object-storage.mjs'
 import { canTransitionOrderStatus, isOrderStatus } from './order-status.mjs'
+import { isValidIndianMobileNumber } from './mobile-number.mjs'
+import {
+  validateMedicineEnquiryImage,
+  validateMedicineEnquiryMessage,
+} from './medicine-enquiries.mjs'
 import {
   createDeliveryCodeVerifier,
   deriveDeliveryCode,
   loadDeliveryCodeKeyRing,
   verifyDeliveryCode,
 } from './delivery-code.mjs'
+import { assertTestDatabaseIdentity } from './order-test-isolation.mjs'
+import {
+  assertRuntimeDatabaseIdentity,
+  getApiBindHost,
+  getApiPort,
+  getAllowedOrigins,
+  getDatabasePoolOptions,
+  getTrustedProxyCidrs,
+  safeErrorDetails,
+} from './runtime-config.mjs'
 
 const app = express()
-const port = Number(process.env.API_PORT || 3001)
+const port = getApiPort()
+const apiBindHost = getApiBindHost()
 const mobilePort = Number(process.env.MOBILE_API_PORT || 3002)
+const mobileApiBindHost = process.env.MOBILE_API_BIND_HOST || '0.0.0.0'
 const mobileLanEnabled = process.env.MOBILE_LAN === '1'
 const projectRoot = fileURLToPath(new URL('../', import.meta.url))
 const prescriptionStorageDir = resolve(
@@ -28,29 +46,35 @@ const prescriptionStorageDir = resolve(
 const forbiddenPrescriptionDirs = [projectRoot]
 const prescriptionStorageKey = process.env.PRESCRIPTION_STORAGE_KEY || ''
 const clamScanPath = process.env.CLAMSCAN_PATH || 'clamscan'
-const databaseHost = process.env.PGHOST || (process.platform === 'win32' ? '127.0.0.1' : '/tmp')
-const databaseUser = process.env.PGUSER || process.env.USER || process.env.USERNAME
 const deliveryCodeKeyRing = await loadDeliveryCodeKeyRing()
-const productImageDirectory = fileURLToPath(new URL('../uploads/products/', import.meta.url))
-const allowedOrigins = new Set([
-  'https://localhost',
-  'capacitor://localhost',
-  'http://localhost:5173',
-  'http://localhost:5174',
-  'http://127.0.0.1:5173',
-  'http://127.0.0.1:5174',
-])
+const productImageDirectory = resolve(
+  process.env.PRODUCT_IMAGE_STORAGE_DIR || fileURLToPath(new URL('../uploads/products/', import.meta.url)),
+)
+const allowedOrigins = getAllowedOrigins()
+const trustedProxyCidrs = getTrustedProxyCidrs()
+const objectStorage = createObjectStorage()
 const authSessions = new Map()
 const checkoutQuotes = new Map()
-const pool = new pg.Pool({
-  host: databaseHost,
-  port: Number(process.env.PGPORT || 5432),
-  database: process.env.PGDATABASE || 'pharma_plus',
-  user: databaseUser,
-  password: process.env.PGPASSWORD || undefined,
-})
+if (process.env.NODE_ENV === 'production' && !objectStorage) {
+  throw new Error('Configured private S3-compatible object storage is required in production.')
+}
+
+if (process.env.NODE_ENV === 'production' && mobileLanEnabled) {
+  throw new Error('MOBILE_LAN is for local development and cannot be enabled in production.')
+}
+
+app.set('trust proxy', trustedProxyCidrs)
+const pool = new pg.Pool(getDatabasePoolOptions())
+pool.on('error', (error) => console.error('Unexpected database pool client error:', safeErrorDetails(error)))
+const logTestStartup = (stage) => {
+  if (process.env.PHARMA_TEST_RUN_ID) console.log(`[order-test-api] ${stage}`)
+}
 
 const prescriptionUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024, files: 1, fields: 2, parts: 3, fieldSize: 8192 },
+})
+const medicineEnquiryUpload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 5 * 1024 * 1024, files: 1, fields: 2, parts: 3, fieldSize: 8192 },
 })
@@ -72,6 +96,19 @@ function parseUpiQrUpload(request, response, next) {
   })
 }
 
+function parseMedicineEnquiryUpload(request, response, next) {
+  medicineEnquiryUpload.single('file')(request, response, (error) => {
+    if (error instanceof multer.MulterError) {
+      const tooLarge = error.code === 'LIMIT_FILE_SIZE'
+      return response.status(tooLarge ? 413 : 400).json({
+        error: tooLarge ? 'Enquiry images must be 5 MB or smaller.' : 'Upload one image with a pharmacy and question.',
+      })
+    }
+    if (error) return next(error)
+    next()
+  })
+}
+
 class ApiError extends Error {
   constructor(status, message, code = 'REQUEST_FAILED', details = {}) {
     super(message)
@@ -85,7 +122,7 @@ async function rollbackTransaction(client) {
   try {
     await client.query('ROLLBACK')
   } catch (error) {
-    console.error('Could not roll back a database transaction:', error)
+    console.error('Could not roll back a database transaction:', safeErrorDetails(error))
   }
 }
 
@@ -95,20 +132,30 @@ function priceToCents(value) {
   return Math.round(price * 100)
 }
 
+app.use((request, response, next) => {
+  response.set({
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Referrer-Policy': 'strict-origin-when-cross-origin',
+  })
+  if (process.env.NODE_ENV === 'production' && !request.secure) {
+    return response.status(400).json({ error: 'HTTPS is required.' })
+  }
+  if (process.env.NODE_ENV === 'production' && request.secure) {
+    response.set('Strict-Transport-Security', 'max-age=31536000')
+  }
+  next()
+})
+
 app.use(cors({
   origin(origin, callback) {
     if (!origin || allowedOrigins.has(origin)) return callback(null, true)
-    return callback(new Error('This origin is not allowed to access the pharmacy API.'))
+    return callback(new ApiError(403, 'This origin is not allowed to access the pharmacy API.', 'ORIGIN_NOT_ALLOWED'))
   },
   allowedHeaders: ['Content-Type', 'Authorization', 'Idempotency-Key'],
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
 }))
 app.use(express.json({ limit: '32kb' }))
-app.use('/api/uploads/products', express.static(productImageDirectory, {
-  fallthrough: false,
-  index: false,
-  maxAge: '1d',
-}))
 
 function productImageExtension(contentType, image) {
   if (
@@ -147,6 +194,8 @@ function publicAccount(row) {
     pharmacyState: row.pharmacy_state,
     pharmacyPostalCode: row.pharmacy_postal_code,
     drugLicenseNumber: row.drug_license_number,
+    staffRole: row.staff_role ?? null,
+    mustChangePassword: row.must_change_password === true,
   }
 }
 
@@ -156,33 +205,145 @@ async function findAccount(email) {
        u.pharmacy_id, p.name AS pharmacy_name, p.phone AS pharmacy_phone,
        p.address AS pharmacy_address, p.city AS pharmacy_city,
        p.state AS pharmacy_state, p.postal_code AS pharmacy_postal_code,
-       p.drug_license_number
+       p.drug_license_number, u.must_change_password,
+       s.role AS staff_role, s.is_active AS staff_is_active,
+       s.session_version AS staff_session_version
      FROM user_accounts u
      LEFT JOIN pharmacies p ON p.id = u.pharmacy_id
+     LEFT JOIN staff s ON s.user_account_id = u.id
      WHERE lower(u.email) = lower($1)`,
     [email],
   )
   return result.rows[0]
 }
 
-function createAccountSession(account) {
+async function findAccountById(id) {
+  const result = await pool.query(
+    `SELECT u.id, u.role, u.email, u.full_name, u.phone, u.password_salt, u.password_hash,
+       u.pharmacy_id, p.name AS pharmacy_name, p.phone AS pharmacy_phone,
+       p.address AS pharmacy_address, p.city AS pharmacy_city,
+       p.state AS pharmacy_state, p.postal_code AS pharmacy_postal_code,
+       p.drug_license_number, u.must_change_password,
+       s.role AS staff_role, s.is_active AS staff_is_active,
+       s.session_version AS staff_session_version
+     FROM user_accounts u
+     LEFT JOIN pharmacies p ON p.id = u.pharmacy_id
+     LEFT JOIN staff s ON s.user_account_id = u.id
+     WHERE u.id = $1`,
+    [id],
+  )
+  return result.rows[0]
+}
+
+function hashSessionToken(token) {
+  return createHash('sha256').update(token).digest('hex')
+}
+
+async function createAccountSession(account) {
   const token = randomBytes(32).toString('hex')
   const expiresAt = Date.now() + 8 * 60 * 60 * 1000
   const user = publicAccount(account)
-  authSessions.set(token, { user, expiresAt })
+  const session = {
+    user,
+    expiresAt,
+    staffSessionVersion: account.staff_session_version === null || account.staff_session_version === undefined
+      ? null
+      : Number(account.staff_session_version),
+  }
+  authSessions.set(token, session)
+  await pool.query(
+    `INSERT INTO auth_sessions (token_hash, account_id, expires_at, staff_session_version)
+     VALUES ($1, $2, to_timestamp($3 / 1000.0), $4)
+     ON CONFLICT (token_hash) DO UPDATE
+     SET account_id = EXCLUDED.account_id, expires_at = EXCLUDED.expires_at,
+         staff_session_version = EXCLUDED.staff_session_version`,
+    [hashSessionToken(token), user.id, expiresAt, session.staffSessionVersion],
+  )
   return { token, expiresAt: new Date(expiresAt).toISOString(), user }
 }
 
-function requireAuth(request, response, next) {
+async function requireAuth(request, response, next) {
   const authorization = request.get('authorization') || ''
   const token = authorization.startsWith('Bearer ') ? authorization.slice(7) : ''
-  const session = authSessions.get(token)
+  let session = authSessions.get(token)
+  if (!session && token) {
+    try {
+      const result = await pool.query(
+        `SELECT s.account_id, s.expires_at, s.staff_session_version
+         FROM auth_sessions s
+         WHERE s.token_hash = $1`,
+        [hashSessionToken(token)],
+      )
+      const persisted = result.rows[0]
+      if (persisted && new Date(persisted.expires_at).getTime() > Date.now()) {
+        const account = await findAccountById(Number(persisted.account_id))
+        if (account) {
+          session = {
+            user: publicAccount(account),
+            expiresAt: new Date(persisted.expires_at).getTime(),
+            staffSessionVersion: persisted.staff_session_version === null
+              ? null
+              : Number(persisted.staff_session_version),
+          }
+          authSessions.set(token, session)
+        }
+      } else if (persisted) {
+        await pool.query('DELETE FROM auth_sessions WHERE token_hash = $1', [hashSessionToken(token)])
+      }
+    } catch (error) {
+      return next(error)
+    }
+  }
   if (!session || session.expiresAt <= Date.now()) {
-    if (token) authSessions.delete(token)
+    if (token) {
+      authSessions.delete(token)
+      await pool.query('DELETE FROM auth_sessions WHERE token_hash = $1', [hashSessionToken(token)]).catch(() => {})
+    }
     return response.status(401).json({ error: 'Please sign in to continue.' })
   }
-  request.user = session.user
   request.sessionToken = token
+  if (session.user.role === 'pharmacy_staff') {
+    return pool.query(
+      `SELECT s.id::int AS id, s.role, s.credential_status,
+          s.pharmacist_registration_number, s.credential_verified_at,
+          s.credential_verified_by, s.session_version,
+          u.pharmacy_id, u.must_change_password
+       FROM staff s
+       JOIN user_accounts u ON u.id = s.user_account_id
+       WHERE s.user_account_id = $1 AND s.is_active
+         AND s.session_version = $2
+         AND u.role = 'pharmacy_staff' AND u.pharmacy_id = s.pharmacy_id`,
+      [session.user.id, session.staffSessionVersion],
+    ).then((result) => {
+      const membership = result.rows[0]
+      if (!membership) {
+        authSessions.delete(token)
+        pool.query('DELETE FROM auth_sessions WHERE token_hash = $1', [hashSessionToken(token)]).catch(() => {})
+        return response.status(401).json({ error: 'This staff account is inactive or its access has changed. Sign in again or contact the pharmacy owner.' })
+      }
+      request.staffMembership = membership
+      request.user = {
+        ...session.user,
+        pharmacyId: Number(membership.pharmacy_id),
+        staffRole: membership.role,
+        mustChangePassword: membership.must_change_password,
+      }
+      const passwordChangeAllowed = new Set([
+        '/api/auth/session',
+        '/api/auth/me',
+        '/api/auth/logout',
+        '/api/auth/password',
+      ])
+      if (membership.must_change_password && !passwordChangeAllowed.has(request.path)) {
+        return response.status(403).json({ error: 'Change your temporary password before using the pharmacy workspace.' })
+      }
+      next()
+    }).catch(next)
+  }
+  request.user = session.user
+  if (session.user.mustChangePassword && request.path !== '/api/auth/password') {
+    return response.status(403).json({ error: 'Change your temporary password before using the pharmacy workspace.' })
+  }
   next()
 }
 
@@ -195,8 +356,60 @@ function requireRole(role) {
   }
 }
 
+function staffPermissionForRequest(request) {
+  const { path, method } = request
+  if (path.startsWith('/api/owner/medicine-enquiries')) return 'pharmacist'
+  if (
+    path === '/api/owner/pos/prescriptions' ||
+    path.startsWith('/api/owner/prescriptions/')
+  ) return 'pharmacist'
+  if (path === '/api/owner/prescriptions') return 'pharmacist'
+  if (path.startsWith('/api/owner/pos/sales')) return 'pos'
+  if (path === '/api/owner/product-images') return 'inventory'
+  if (path === '/api/medicines' && method === 'GET') return 'inventory_read'
+  if (
+    path === '/api/medicines' ||
+    /^\/api\/medicines\/\d+$/.test(path) ||
+    path === '/api/categories'
+  ) return 'inventory'
+  if (
+    path === '/api/owner/medicines' ||
+    path === '/api/owner/stock/receipts' ||
+    path === '/api/owner/inventory-audits' ||
+    /^\/api\/owner\/medicines(?:\/\d+(?:\/(?:batches|deactivate))?)?$/.test(path)
+  ) {
+    if (method === 'GET') return 'inventory_read'
+    return 'inventory'
+  }
+  if (
+    path.startsWith('/api/owner/suppliers') ||
+    path.startsWith('/api/owner/stock-movements') ||
+    path.startsWith('/api/owner/purchase-orders')
+  ) {
+    if (/\/(approve|reject|cancel)$/.test(path)) return 'owner'
+    return 'inventory'
+  }
+  return 'owner'
+}
+
+const staffPermissions = {
+  cashier: new Set(['pos', 'inventory_read']),
+  inventory: new Set(['inventory', 'inventory_read']),
+  pharmacist: new Set(['pos', 'inventory_read', 'pharmacist']),
+}
+
 const requireOwner = (request, response, next) => {
-  requireAuth(request, response, () => requireRole('pharmacy_owner')(request, response, next))
+  requireAuth(request, response, () => {
+    if (request.user.role === 'pharmacy_owner') return next()
+    if (request.user.role !== 'pharmacy_staff' || !request.staffMembership) {
+      return response.status(403).json({ error: 'This action requires an authorized pharmacy account.' })
+    }
+    const permission = staffPermissionForRequest(request)
+    if (!staffPermissions[request.staffMembership.role]?.has(permission)) {
+      return response.status(403).json({ error: 'Your pharmacy staff role does not allow this action.' })
+    }
+    next()
+  })
 }
 const requireCustomer = (request, response, next) => {
   requireAuth(request, response, () => requireRole('customer')(request, response, next))
@@ -205,12 +418,28 @@ const requireAdmin = (request, response, next) => {
   requireAuth(request, response, () => requireRole('admin')(request, response, next))
 }
 
-async function requireAuthorizedPharmacist(request, response, next) {
+async function pharmacistAuthorizationError(request, executor = pool) {
   if (!Number.isSafeInteger(request.user.pharmacyId) || request.user.pharmacyId < 1) {
-    return response.status(403).json({ error: 'This account is not linked to a pharmacy.' })
+    return 'This account is not linked to a pharmacy.'
   }
-  try {
-    const result = await pool.query(
+  if (request.user.role === 'pharmacy_staff') {
+    const result = await executor.query(
+      `SELECT 1
+       FROM pharmacies p
+       JOIN staff s ON s.pharmacy_id = p.id
+       WHERE p.id = $1 AND p.approval_status = 'approved'
+         AND s.user_account_id = $2 AND s.is_active AND s.role = 'pharmacist'
+         AND s.credential_status = 'verified'
+         AND NULLIF(btrim(s.pharmacist_registration_number), '') IS NOT NULL
+         AND s.credential_verified_at IS NOT NULL
+         AND s.credential_verified_by IS NOT NULL`,
+      [request.user.pharmacyId, request.user.id],
+    )
+    return result.rowCount
+      ? null
+      : 'Prescription review requires an active pharmacist whose registration has been verified by the pharmacy owner.'
+  }
+  const result = await executor.query(
       `SELECT 1
        FROM pharmacies p
        JOIN LATERAL (
@@ -226,11 +455,15 @@ async function requireAuthorizedPharmacist(request, response, next) {
          AND lower(btrim(v.authorized_pharmacist_name)) = lower(btrim($2))`,
       [request.user.pharmacyId, request.user.fullName],
     )
-    if (!result.rowCount) {
-      return response.status(403).json({
-        error: 'Prescription review is limited to the pharmacist named in this pharmacy’s approved verification.',
-      })
-    }
+  return result.rowCount
+    ? null
+    : 'Prescription review is limited to the pharmacist named in this pharmacy’s approved verification.'
+}
+
+async function requireAuthorizedPharmacist(request, response, next) {
+  try {
+    const authorizationError = await pharmacistAuthorizationError(request)
+    if (authorizationError) return response.status(403).json({ error: authorizationError })
     next()
   } catch (error) {
     next(error)
@@ -319,6 +552,38 @@ function validateUpiQrFile(file) {
       file.buffer.subarray(8, 12).toString('ascii') === 'WEBP') return null
   return 'Use a valid PNG, JPEG, or WebP UPI QR image.'
 }
+
+app.get('/api/uploads/products/:pharmacyId/:fileName', async (request, response, next) => {
+  if (!objectStorage) return next()
+  const pharmacyId = Number(request.params.pharmacyId)
+  const fileName = request.params.fileName
+  const extension = fileName.endsWith('.jpg') ? 'jpg'
+    : fileName.endsWith('.png') ? 'png'
+      : fileName.endsWith('.webp') ? 'webp' : null
+  if (!Number.isSafeInteger(pharmacyId) || pharmacyId < 1 ||
+      !/^[\da-f-]{36}\.(jpg|png|webp)$/i.test(fileName) || !extension) {
+    return response.status(404).json({ error: 'The requested product image was not found.' })
+  }
+  try {
+    const image = await objectStorage.get(`product-images/${pharmacyId}/${fileName}`)
+    response.set({
+      'Content-Type': { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp' }[extension],
+      'Cache-Control': 'public, max-age=86400',
+      'Content-Length': String(image.length),
+    })
+    response.send(image)
+  } catch (error) {
+    if (error.name === 'NoSuchKey' || error.name === 'NotFound' ||
+        error.$metadata?.httpStatusCode === 404) return next()
+    next(error)
+  }
+})
+
+app.use('/api/uploads/products', express.static(productImageDirectory, {
+  fallthrough: false,
+  index: false,
+  maxAge: '1d',
+}))
 
 function scanPrescriptionBuffer(buffer) {
   return new Promise((resolveScan, rejectScan) => {
@@ -428,6 +693,9 @@ app.post('/api/auth/signup', async (request, response, next) => {
   if (role === 'pharmacy_owner' && !phone) {
     return response.status(400).json({ error: 'Enter the pharmacy owner’s phone number.' })
   }
+  if (phone && !isValidIndianMobileNumber(phone)) {
+    return response.status(400).json({ error: 'Enter a 10-digit Indian mobile number without the +91 country code.' })
+  }
 
   const salt = randomBytes(16)
   const passwordHash = scryptSync(password, salt, 64)
@@ -490,7 +758,7 @@ app.post('/api/auth/signup', async (request, response, next) => {
     await client.query('COMMIT')
     const completeAccount = await findAccount(email)
     response.set('Cache-Control', 'no-store')
-    response.status(201).json(createAccountSession(completeAccount))
+    response.status(201).json(await createAccountSession(completeAccount))
   } catch (error) {
     if (client) await client.query('ROLLBACK')
     if (error.code === '23505') {
@@ -515,12 +783,13 @@ app.post('/api/auth/login', async (request, response, next) => {
     if (
       !account ||
       !timingSafeEqual(candidate, account.password_hash) ||
-      (role && account.role !== role)
+      (role && account.role !== role) ||
+      (account.role === 'pharmacy_staff' && account.staff_is_active !== true)
     ) {
       return response.status(401).json({ error: 'Email or password is incorrect.' })
     }
     response.set('Cache-Control', 'no-store')
-    response.json(createAccountSession(account))
+    response.json(await createAccountSession(account))
   } catch (error) {
     next(error)
   }
@@ -539,7 +808,387 @@ app.get('/api/auth/me', requireAuth, (request, response) => {
 
 app.post('/api/auth/logout', requireAuth, (request, response) => {
   authSessions.delete(request.sessionToken)
+  pool.query('DELETE FROM auth_sessions WHERE token_hash = $1', [hashSessionToken(request.sessionToken)]).catch(() => {})
   response.status(204).end()
+})
+
+app.post('/api/auth/password', requireAuth, async (request, response, next) => {
+  const body = request.body ?? {}
+  const currentPassword = typeof body.currentPassword === 'string' ? body.currentPassword : ''
+  const newPassword = typeof body.newPassword === 'string' ? body.newPassword : ''
+  if (
+    Object.keys(body).some((key) => !['currentPassword', 'newPassword'].includes(key)) ||
+    currentPassword.length < 1 ||
+    newPassword.length < 12 ||
+    newPassword.length > 128 ||
+    currentPassword === newPassword
+  ) {
+    return response.status(400).json({ error: 'Enter your current password and a different new password of 12 to 128 characters.' })
+  }
+  try {
+    const accountResult = await pool.query(
+      'SELECT password_salt, password_hash FROM user_accounts WHERE id = $1',
+      [request.user.id],
+    )
+    const account = accountResult.rows[0]
+    const candidate = account
+      ? scryptSync(currentPassword, account.password_salt, 64)
+      : scryptSync(currentPassword || 'invalid', Buffer.alloc(16), 64)
+    if (!account || !timingSafeEqual(candidate, account.password_hash)) {
+      return response.status(401).json({ error: 'Current password is incorrect.' })
+    }
+    const salt = randomBytes(16)
+    const passwordHash = scryptSync(newPassword, salt, 64)
+    await pool.query(
+      `UPDATE user_accounts
+       SET password_salt = $2, password_hash = $3, must_change_password = false, updated_at = now()
+       WHERE id = $1`,
+      [request.user.id, salt, passwordHash],
+    )
+    const session = authSessions.get(request.sessionToken)
+    if (session) session.user.mustChangePassword = false
+    request.user.mustChangePassword = false
+    response.set('Cache-Control', 'no-store')
+    response.json({ user: request.user })
+  } catch (error) {
+    next(error)
+  }
+})
+
+function pharmacyStaffRecord(row) {
+  return {
+    id: Number(row.id),
+    fullName: row.full_name,
+    email: row.email,
+    phone: row.phone,
+    role: row.role,
+    isActive: row.is_active,
+    pharmacistRegistrationNumber: row.pharmacist_registration_number,
+    credentialStatus: row.credential_status,
+    credentialVerifiedAt: row.credential_verified_at,
+    credentialVerificationNote: row.credential_verification_note,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  }
+}
+
+const pharmacyStaffSelect = `
+  SELECT s.id, s.full_name, s.email, s.phone, s.role, s.is_active,
+    s.pharmacist_registration_number, s.credential_status,
+    s.credential_verified_at, s.credential_verification_note,
+    s.created_at, s.updated_at
+  FROM staff s
+`
+
+app.get('/api/owner/staff', requireOwner, async (request, response, next) => {
+  try {
+    const result = await pool.query(
+      `${pharmacyStaffSelect}
+       WHERE s.pharmacy_id = $1
+       ORDER BY s.is_active DESC, s.full_name, s.id`,
+      [request.user.pharmacyId],
+    )
+    response.set('Cache-Control', 'no-store')
+    response.json(result.rows.map(pharmacyStaffRecord))
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.post('/api/owner/staff', requireOwner, async (request, response, next) => {
+  const body = request.body ?? {}
+  const fullName = typeof body.fullName === 'string' ? body.fullName.trim() : ''
+  const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : ''
+  const phone = typeof body.phone === 'string' ? body.phone.trim() || null : null
+  const password = typeof body.password === 'string' ? body.password : ''
+  const role = body.role
+  const registration = typeof body.pharmacistRegistrationNumber === 'string'
+    ? body.pharmacistRegistrationNumber.trim()
+    : ''
+  const allowedFields = new Set([
+    'fullName', 'email', 'phone', 'password', 'role', 'pharmacistRegistrationNumber',
+  ])
+  if (Object.keys(body).some((key) => !allowedFields.has(key))) {
+    return response.status(400).json({ error: 'The staff account includes unsupported fields.' })
+  }
+  if (fullName.length < 2 || fullName.length > 120) {
+    return response.status(400).json({ error: 'Enter a staff name between 2 and 120 characters.' })
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return response.status(400).json({ error: 'Enter a valid staff email address.' })
+  }
+  if (phone && phone.length > 40) return response.status(400).json({ error: 'Phone numbers must be 40 characters or fewer.' })
+  if (password.length < 12 || password.length > 128) {
+    return response.status(400).json({ error: 'Set a temporary password between 12 and 128 characters.' })
+  }
+  if (!['cashier', 'inventory', 'pharmacist'].includes(role)) {
+    return response.status(400).json({ error: 'Choose cashier, inventory, or pharmacist.' })
+  }
+  if (role === 'pharmacist' && (registration.length < 2 || registration.length > 120)) {
+    return response.status(400).json({ error: 'Enter the pharmacist registration number before adding a pharmacist.' })
+  }
+  if (role !== 'pharmacist' && registration) {
+    return response.status(400).json({ error: 'A pharmacist registration number is only valid for a pharmacist role.' })
+  }
+
+  const salt = randomBytes(16)
+  const passwordHash = scryptSync(password, salt, 64)
+  let client
+  try {
+    client = await pool.connect()
+    await client.query('BEGIN')
+    const account = await client.query(
+      `INSERT INTO user_accounts
+         (role, email, full_name, phone, password_salt, password_hash, pharmacy_id, must_change_password)
+       VALUES ('pharmacy_staff', $1, $2, $3, $4, $5, $6, true)
+       RETURNING id`,
+      [email, fullName, phone, salt, passwordHash, request.user.pharmacyId],
+    )
+    const staff = await client.query(
+      `INSERT INTO staff
+         (full_name, role, phone, email, is_active, pharmacy_id, user_account_id,
+          pharmacist_registration_number, credential_status, created_by_user_id)
+       VALUES ($1, $2, $3, $4, true, $5, $6, $7, $8, $9)
+       RETURNING id`,
+      [fullName, role, phone, email, request.user.pharmacyId, account.rows[0].id,
+        role === 'pharmacist' ? registration : null, role === 'pharmacist' ? 'pending' : 'not_required',
+        request.user.id],
+    )
+    await client.query(
+      `INSERT INTO audit_events (actor, actor_user_id, action, entity_type, entity_id, details)
+       VALUES ($1, $2, 'pharmacy_staff_created', 'staff', $3, $4::jsonb)`,
+      [request.user.email, request.user.id, staff.rows[0].id, JSON.stringify({
+        pharmacyId: request.user.pharmacyId,
+        role,
+        credentialStatus: role === 'pharmacist' ? 'pending' : 'not_required',
+      })],
+    )
+    const result = await client.query(
+      `${pharmacyStaffSelect} WHERE s.id = $1 AND s.pharmacy_id = $2`,
+      [staff.rows[0].id, request.user.pharmacyId],
+    )
+    await client.query('COMMIT')
+    response.set('Cache-Control', 'no-store')
+    response.status(201).json(pharmacyStaffRecord(result.rows[0]))
+  } catch (error) {
+    if (client) await client.query('ROLLBACK')
+    if (error.code === '23505') {
+      return response.status(409).json({ error: 'An account already uses this email address.' })
+    }
+    next(error)
+  } finally {
+    client?.release()
+  }
+})
+
+app.patch('/api/owner/staff/:id', requireOwner, async (request, response, next) => {
+  const staffId = Number(request.params.id)
+  if (!Number.isSafeInteger(staffId) || staffId < 1) {
+    return response.status(400).json({ error: 'Invalid staff account ID.' })
+  }
+  const body = request.body ?? {}
+  const allowedFields = new Set([
+    'fullName', 'email', 'phone', 'role', 'isActive',
+    'pharmacistRegistrationNumber', 'credentialDecision', 'credentialVerificationNote',
+  ])
+  if (Object.keys(body).some((key) => !allowedFields.has(key))) {
+    return response.status(400).json({ error: 'The staff update includes unsupported fields.' })
+  }
+  if (!Object.keys(body).length) return response.status(400).json({ error: 'Provide at least one staff update.' })
+  const supplied = (key) => Object.hasOwn(body, key)
+  const fullName = supplied('fullName') && typeof body.fullName === 'string'
+    ? body.fullName.trim()
+    : undefined
+  const email = supplied('email') && typeof body.email === 'string'
+    ? body.email.trim().toLowerCase()
+    : undefined
+  const phone = supplied('phone')
+    ? (typeof body.phone === 'string' ? body.phone.trim() || null : body.phone === null ? null : undefined)
+    : undefined
+  const role = supplied('role') ? body.role : undefined
+  const isActive = supplied('isActive') ? body.isActive : undefined
+  const registration = supplied('pharmacistRegistrationNumber')
+    ? (typeof body.pharmacistRegistrationNumber === 'string'
+      ? body.pharmacistRegistrationNumber.trim()
+      : body.pharmacistRegistrationNumber === null ? '' : undefined)
+    : undefined
+  const credentialDecision = supplied('credentialDecision') ? body.credentialDecision : undefined
+  const credentialNote = supplied('credentialVerificationNote') &&
+    typeof body.credentialVerificationNote === 'string'
+    ? body.credentialVerificationNote.trim()
+    : undefined
+  if (fullName !== undefined && (fullName.length < 2 || fullName.length > 120)) {
+    return response.status(400).json({ error: 'Enter a staff name between 2 and 120 characters.' })
+  }
+  if (email !== undefined && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return response.status(400).json({ error: 'Enter a valid staff email address.' })
+  }
+  if (phone === undefined && supplied('phone')) return response.status(400).json({ error: 'Enter a valid phone number or null.' })
+  if (phone && phone.length > 40) return response.status(400).json({ error: 'Phone numbers must be 40 characters or fewer.' })
+  if (role !== undefined && !['cashier', 'inventory', 'pharmacist'].includes(role)) {
+    return response.status(400).json({ error: 'Choose cashier, inventory, or pharmacist.' })
+  }
+  if (isActive !== undefined && typeof isActive !== 'boolean') {
+    return response.status(400).json({ error: 'Staff active status must be true or false.' })
+  }
+  if (registration === undefined && supplied('pharmacistRegistrationNumber')) {
+    return response.status(400).json({ error: 'Enter a valid pharmacist registration number or null.' })
+  }
+  if (registration !== undefined && registration.length > 120) {
+    return response.status(400).json({ error: 'Pharmacist registration numbers must be 120 characters or fewer.' })
+  }
+  if (credentialDecision !== undefined && !['verified', 'rejected'].includes(credentialDecision)) {
+    return response.status(400).json({ error: 'Choose verified or rejected for the pharmacist credential decision.' })
+  }
+  if (
+    supplied('credentialVerificationNote') &&
+    (credentialNote === undefined || credentialNote.length > 500)
+  ) return response.status(400).json({ error: 'Credential verification notes must be 500 characters or fewer.' })
+  if (supplied('credentialVerificationNote') && !credentialDecision) {
+    return response.status(400).json({ error: 'Provide a credential decision with its verification note.' })
+  }
+  if (credentialDecision && (!credentialNote || credentialNote.length < 5)) {
+    return response.status(400).json({ error: 'Record at least 5 characters explaining the credential verification decision.' })
+  }
+
+  let client
+  try {
+    client = await pool.connect()
+    await client.query('BEGIN')
+    const currentResult = await client.query(
+      `SELECT * FROM staff WHERE id = $1 AND pharmacy_id = $2 FOR UPDATE`,
+      [staffId, request.user.pharmacyId],
+    )
+    const current = currentResult.rows[0]
+    if (!current || !current.user_account_id) {
+      await client.query('ROLLBACK')
+      return response.status(404).json({ error: 'Staff account was not found for this pharmacy.' })
+    }
+    const nextFullName = fullName ?? current.full_name
+    const nextEmail = email ?? current.email
+    const nextPhone = phone === undefined ? current.phone : phone
+    const nextRole = role ?? current.role
+    const nextActive = isActive ?? current.is_active
+    const nextRegistration = nextRole === 'pharmacist'
+      ? registration ?? current.pharmacist_registration_number ?? ''
+      : ''
+    if (nextRole === 'pharmacist' && (nextRegistration.length < 2 || nextRegistration.length > 120)) {
+      await client.query('ROLLBACK')
+      return response.status(400).json({ error: 'Enter the pharmacist registration number before enabling the pharmacist role.' })
+    }
+    if (credentialDecision && nextRole !== 'pharmacist') {
+      await client.query('ROLLBACK')
+      return response.status(400).json({ error: 'Only a pharmacist role can receive a credential decision.' })
+    }
+    const credentialIdentityChanged = nextRole !== current.role ||
+      nextRegistration !== (current.pharmacist_registration_number ?? '') ||
+      nextFullName !== current.full_name
+    let credentialStatus = nextRole === 'pharmacist' ? current.credential_status : 'not_required'
+    let verifiedAt = current.credential_verified_at
+    let verifiedBy = current.credential_verified_by
+    let verificationNote = current.credential_verification_note
+    if (nextRole !== 'pharmacist') {
+      verifiedAt = null
+      verifiedBy = null
+      verificationNote = null
+    } else if (credentialIdentityChanged || credentialStatus === 'not_required') {
+      credentialStatus = 'pending'
+      verifiedAt = null
+      verifiedBy = null
+      verificationNote = null
+    }
+    if (credentialDecision) {
+      credentialStatus = credentialDecision
+      verifiedAt = credentialDecision === 'verified' ? new Date() : null
+      verifiedBy = credentialDecision === 'verified' ? request.user.id : null
+      verificationNote = credentialNote
+    }
+    const changedFields = []
+    if (nextFullName !== current.full_name) changedFields.push('fullName')
+    if (nextEmail !== current.email) changedFields.push('email')
+    if (nextPhone !== current.phone) changedFields.push('phone')
+    if (nextRole !== current.role) changedFields.push('role')
+    if (nextActive !== current.is_active) changedFields.push('isActive')
+    if (nextRegistration !== (current.pharmacist_registration_number ?? '')) {
+      changedFields.push('pharmacistRegistrationNumber')
+    }
+    if (credentialDecision) changedFields.push('credentialDecision')
+
+    await client.query(
+      `UPDATE user_accounts
+       SET email = $2, full_name = $3, phone = $4, updated_at = now()
+       WHERE id = $1 AND pharmacy_id = $5 AND role = 'pharmacy_staff'`,
+      [current.user_account_id, nextEmail, nextFullName, nextPhone, request.user.pharmacyId],
+    )
+    await client.query(
+      `UPDATE staff
+       SET full_name = $2, email = $3, phone = $4, role = $5, is_active = $6,
+           pharmacist_registration_number = $7, credential_status = $8,
+           credential_verified_at = $9, credential_verified_by = $10,
+           credential_verification_note = $11, session_version = session_version + 1,
+           updated_at = now()
+       WHERE id = $1 AND pharmacy_id = $12`,
+      [staffId, nextFullName, nextEmail, nextPhone, nextRole, nextActive,
+        nextRole === 'pharmacist' ? nextRegistration : null, credentialStatus,
+        verifiedAt, verifiedBy, verificationNote, request.user.pharmacyId],
+    )
+    await client.query(
+      `INSERT INTO audit_events (actor, actor_user_id, action, entity_type, entity_id, details)
+       VALUES ($1, $2, 'pharmacy_staff_updated', 'staff', $3, $4::jsonb)`,
+      [request.user.email, request.user.id, staffId, JSON.stringify({
+        pharmacyId: request.user.pharmacyId,
+        changedFields,
+        role: nextRole,
+        isActive: nextActive,
+        credentialStatus,
+      })],
+    )
+    if (credentialDecision) {
+      await client.query(
+        `INSERT INTO audit_events (actor, actor_user_id, action, entity_type, entity_id, details)
+         VALUES ($1, $2, $3, 'staff', $4, $5::jsonb)`,
+        [request.user.email, request.user.id, `pharmacist_credential_${credentialDecision}`, staffId,
+          JSON.stringify({
+            pharmacyId: request.user.pharmacyId,
+            registrationNumber: nextRegistration,
+            note: credentialNote,
+          })],
+      )
+    }
+    if (nextRole !== current.role) {
+      await client.query(
+        `INSERT INTO audit_events (actor, actor_user_id, action, entity_type, entity_id, details)
+         VALUES ($1, $2, 'pharmacy_staff_role_changed', 'staff', $3, $4::jsonb)`,
+        [request.user.email, request.user.id, staffId, JSON.stringify({
+          pharmacyId: request.user.pharmacyId, from: current.role, to: nextRole,
+        })],
+      )
+    }
+    if (nextActive !== current.is_active) {
+      await client.query(
+        `INSERT INTO audit_events (actor, actor_user_id, action, entity_type, entity_id, details)
+         VALUES ($1, $2, $3, 'staff', $4, $5::jsonb)`,
+        [request.user.email, request.user.id,
+          nextActive ? 'pharmacy_staff_reactivated' : 'pharmacy_staff_deactivated',
+          staffId, JSON.stringify({ pharmacyId: request.user.pharmacyId })],
+      )
+    }
+    const updated = await client.query(
+      `${pharmacyStaffSelect} WHERE s.id = $1 AND s.pharmacy_id = $2`,
+      [staffId, request.user.pharmacyId],
+    )
+    await client.query('COMMIT')
+    response.set('Cache-Control', 'no-store')
+    response.json(pharmacyStaffRecord(updated.rows[0]))
+  } catch (error) {
+    if (client) await client.query('ROLLBACK')
+    if (error.code === '23505') {
+      return response.status(409).json({ error: 'An account already uses this email address.' })
+    }
+    next(error)
+  } finally {
+    client?.release()
+  }
 })
 
 app.get('/api/me/profile', requireCustomer, async (request, response, next) => {
@@ -561,7 +1210,9 @@ app.patch('/api/me/profile', requireCustomer, async (request, response, next) =>
   if (Object.hasOwn(request.body ?? {}, 'phone') && request.body.phone !== null && typeof request.body.phone !== 'string') {
     return response.status(400).json({ error: 'Enter a valid phone number.' })
   }
-  if (phone && phone.length > 40) return response.status(400).json({ error: 'Phone number must be 40 characters or fewer.' })
+  if (phone && !isValidIndianMobileNumber(phone)) {
+    return response.status(400).json({ error: 'Enter a 10-digit Indian mobile number without the +91 country code.' })
+  }
 
   let client
   try {
@@ -999,7 +1650,9 @@ function parseSavedAddress(body, existing = null) {
   if ((address?.length ?? 0) > 500 || (city?.length ?? 0) > 120 || (state?.length ?? 0) > 120 || (postalCode?.length ?? 0) > 30) {
     return { error: 'Address details exceed the allowed length.' }
   }
-  if (contactPhone && contactPhone.length > 40) return { error: 'Contact number must be 40 characters or fewer.' }
+  if (contactPhone && !isValidIndianMobileNumber(contactPhone)) {
+    return { error: 'Enter a 10-digit Indian mobile number without the +91 country code.' }
+  }
   if ((latitude === null) !== (longitude === null) ||
       (latitude !== null && (typeof latitude !== 'number' || !Number.isFinite(latitude) || latitude < -90 || latitude > 90)) ||
       (longitude !== null && (typeof longitude !== 'number' || !Number.isFinite(longitude) || longitude < -180 || longitude > 180))) {
@@ -1126,6 +1779,9 @@ app.put('/api/customer/profile', requireCustomer, async (request, response, next
   const longitude = body.longitude ?? null
   if (fullName.length < 2 || fullName.length > 120) {
     return response.status(400).json({ error: 'Enter a name between 2 and 120 characters.' })
+  }
+  if (phone && !isValidIndianMobileNumber(phone)) {
+    return response.status(400).json({ error: 'Enter a 10-digit Indian mobile number without the +91 country code.' })
   }
   if (
     locationProvided &&
@@ -1438,6 +2094,205 @@ async function categoryId(client, name) {
   return result.rows[0].id
 }
 
+function supplierInput(body, { allowActive = false } = {}) {
+  const allowedFields = new Set([
+    'name', 'contactName', 'phone', 'email', 'address', 'gstin',
+    ...(allowActive ? ['isActive'] : []),
+  ])
+  if (
+    !body || typeof body !== 'object' || Array.isArray(body) ||
+    Object.keys(body).some((key) => !allowedFields.has(key))
+  ) return { error: 'The supplier includes unsupported fields.' }
+
+  const name = typeof body.name === 'string' ? body.name.trim() : ''
+  const contactName = typeof body.contactName === 'string' ? body.contactName.trim() || null : null
+  const phone = typeof body.phone === 'string' ? body.phone.trim() || null : null
+  const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() || null : null
+  const address = typeof body.address === 'string' ? body.address.trim() || null : null
+  const gstin = typeof body.gstin === 'string' ? body.gstin.trim().toUpperCase() || null : null
+  if (!name || name.length > 160) return { error: 'Supplier name is required and must be 160 characters or fewer.' }
+  if (contactName && contactName.length > 120) return { error: 'Contact name must be 120 characters or fewer.' }
+  if (address && address.length > 500) return { error: 'Supplier address must be 500 characters or fewer.' }
+  if (phone && (!/^[+()\d .-]{7,24}$/.test(phone) || phone.replace(/\D/g, '').length < 7 ||
+      phone.replace(/\D/g, '').length > 15)) {
+    return { error: 'Enter a valid supplier phone number.' }
+  }
+  if (email && (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) {
+    return { error: 'Enter a valid supplier email address.' }
+  }
+  if (!phone && !email) return { error: 'Enter at least one supplier contact method: phone or email.' }
+  if (gstin && !/^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(gstin)) {
+    return { error: 'Enter a valid 15-character GSTIN.' }
+  }
+  if (allowActive && body.isActive !== undefined && typeof body.isActive !== 'boolean') {
+    return { error: 'Supplier active status must be true or false.' }
+  }
+  return {
+    value: {
+      name, contactName, phone, email, address, gstin,
+      isActive: body.isActive ?? true,
+    },
+  }
+}
+
+function purchaseOrderInput(body) {
+  if (
+    !body || typeof body !== 'object' || Array.isArray(body) ||
+    Object.keys(body).some((key) => !['supplierId', 'lines'].includes(key))
+  ) return { error: 'The purchase order includes unsupported fields.' }
+  if (!Number.isSafeInteger(body.supplierId) || body.supplierId < 1) {
+    return { error: 'Choose a valid supplier.' }
+  }
+  if (!Array.isArray(body.lines) || body.lines.length < 1 || body.lines.length > 100) {
+    return { error: 'Add between 1 and 100 medicine lines to the purchase order.' }
+  }
+  const lines = []
+  for (const line of body.lines) {
+    const unitCostCents = priceToCents(line?.quotedUnitCost)
+    if (
+      !line || typeof line !== 'object' || Array.isArray(line) ||
+      Object.keys(line).some((key) => !['medicineId', 'orderedQuantity', 'quotedUnitCost'].includes(key)) ||
+      !Number.isSafeInteger(line.medicineId) || line.medicineId < 1 ||
+      !Number.isSafeInteger(line.orderedQuantity) || line.orderedQuantity < 1 ||
+      line.orderedQuantity > 1000000 || unitCostCents === null || unitCostCents > 999999999999
+    ) return { error: 'Each line needs a valid medicine, quantity, and non-negative quoted unit cost.' }
+    lines.push({
+      medicineId: line.medicineId,
+      orderedQuantity: line.orderedQuantity,
+      quotedUnitCostCents: unitCostCents,
+    })
+  }
+  if (new Set(lines.map((line) => line.medicineId)).size !== lines.length) {
+    return { error: 'Each medicine can appear only once in a purchase order.' }
+  }
+  return { value: { supplierId: body.supplierId, lines } }
+}
+
+function parseIsoDate(value, { allowNull = false } = {}) {
+  if (allowNull && (value === null || value === undefined || value === '')) return null
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null
+  const parsed = new Date(`${value}T00:00:00.000Z`)
+  return Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== value ? null : value
+}
+
+function purchaseReceiptInput(body) {
+  const allowedFields = new Set([
+    'supplierInvoiceNumber', 'supplierInvoiceDate', 'supplierInvoiceTotal',
+    'otherCharges', 'reconciliationNote', 'lines',
+  ])
+  if (
+    !body || typeof body !== 'object' || Array.isArray(body) ||
+    Object.keys(body).some((key) => !allowedFields.has(key))
+  ) return { error: 'The stock receipt includes unsupported fields.' }
+
+  const supplierInvoiceNumber = typeof body.supplierInvoiceNumber === 'string'
+    ? body.supplierInvoiceNumber.trim()
+    : ''
+  const supplierInvoiceDate = parseIsoDate(body.supplierInvoiceDate)
+  const invoiceTotalCents = priceToCents(body.supplierInvoiceTotal)
+  const otherChargesCents = priceToCents(body.otherCharges ?? 0)
+  const reconciliationNote = typeof body.reconciliationNote === 'string'
+    ? body.reconciliationNote.trim() || null
+    : null
+  if (!supplierInvoiceNumber || supplierInvoiceNumber.length > 120) {
+    return { error: 'Enter a supplier invoice number up to 120 characters.' }
+  }
+  if (!supplierInvoiceDate || supplierInvoiceDate > new Date().toISOString().slice(0, 10)) {
+    return { error: 'Enter a valid supplier invoice date that is not in the future.' }
+  }
+  if (invoiceTotalCents === null || invoiceTotalCents > 999999999999 ||
+      otherChargesCents === null || otherChargesCents > 999999999999) {
+    return { error: 'Invoice total and other charges must be valid non-negative amounts.' }
+  }
+  if (reconciliationNote && reconciliationNote.length > 500) {
+    return { error: 'The reconciliation note must be 500 characters or fewer.' }
+  }
+  if (!Array.isArray(body.lines) || body.lines.length < 1 || body.lines.length > 100) {
+    return { error: 'Add at least one received purchase-order line.' }
+  }
+  const lines = []
+  for (const line of body.lines) {
+    const unitCostCents = priceToCents(line?.unitCost)
+    const expiryDate = parseIsoDate(line?.expiryDate)
+    if (
+      !line || typeof line !== 'object' || Array.isArray(line) ||
+      Object.keys(line).some((key) => !['purchaseOrderItemId', 'quantity', 'batchNumber', 'expiryDate', 'unitCost'].includes(key)) ||
+      !Number.isSafeInteger(line.purchaseOrderItemId) || line.purchaseOrderItemId < 1 ||
+      !Number.isSafeInteger(line.quantity) || line.quantity < 1 || line.quantity > 1000000 ||
+      typeof line.batchNumber !== 'string' || !line.batchNumber.trim() || line.batchNumber.trim().length > 100 ||
+      !expiryDate || expiryDate < new Date().toISOString().slice(0, 10) ||
+      unitCostCents === null || unitCostCents > 999999999999
+    ) return { error: 'Each received line needs a valid order line, quantity, batch number, future expiry date, and unit cost.' }
+    lines.push({
+      purchaseOrderItemId: line.purchaseOrderItemId,
+      quantity: line.quantity,
+      batchNumber: line.batchNumber.trim(),
+      expiryDate,
+      unitCostCents,
+    })
+  }
+  if (new Set(lines.map((line) => line.purchaseOrderItemId)).size !== lines.length) {
+    return { error: 'Each purchase-order line can be received only once per receipt.' }
+  }
+  if (new Set(lines.map((line) => line.batchNumber.toLowerCase())).size !== lines.length) {
+    return { error: 'Use a distinct batch number for each received line.' }
+  }
+  return {
+    value: {
+      supplierInvoiceNumber,
+      supplierInvoiceDate,
+      invoiceTotalCents,
+      otherChargesCents,
+      reconciliationNote,
+      lines,
+    },
+  }
+}
+
+function purchaseReceiptCorrectionInput(body) {
+  const allowedFields = new Set(['lines', 'supplierInvoiceTotal', 'otherCharges', 'reconciliationNote'])
+  if (
+    !body || typeof body !== 'object' || Array.isArray(body) ||
+    Object.keys(body).some((key) => !allowedFields.has(key))
+  ) return { error: 'The receipt correction includes unsupported fields.' }
+  const reconciliationNote = typeof body.reconciliationNote === 'string'
+    ? body.reconciliationNote.trim()
+    : ''
+  if (!reconciliationNote || reconciliationNote.length > 500) {
+    return { error: 'A correction reason up to 500 characters is required.' }
+  }
+  if (!Array.isArray(body.lines) || body.lines.length < 1 || body.lines.length > 100) {
+    return { error: 'Specify at least one receipt line to correct.' }
+  }
+  const lines = []
+  for (const line of body.lines) {
+    if (
+      !line || typeof line !== 'object' || Array.isArray(line) ||
+      Object.keys(line).some((key) => !['receiptItemId', 'quantity'].includes(key)) ||
+      !Number.isSafeInteger(line.receiptItemId) || line.receiptItemId < 1 ||
+      !Number.isSafeInteger(line.quantity) || line.quantity < 0 || line.quantity > 1000000
+    ) return { error: 'Each correction needs a valid receipt line and a non-negative whole quantity.' }
+    lines.push({ receiptItemId: line.receiptItemId, quantity: line.quantity })
+  }
+  if (new Set(lines.map((line) => line.receiptItemId)).size !== lines.length) {
+    return { error: 'Each receipt line can be corrected only once per request.' }
+  }
+  const supplierInvoiceTotalCents = body.supplierInvoiceTotal === undefined
+    ? null
+    : priceToCents(body.supplierInvoiceTotal)
+  const otherChargesCents = body.otherCharges === undefined
+    ? null
+    : priceToCents(body.otherCharges)
+  if (
+    (body.supplierInvoiceTotal !== undefined &&
+      (supplierInvoiceTotalCents === null || supplierInvoiceTotalCents > 999999999999)) ||
+    (body.otherCharges !== undefined && (otherChargesCents === null || otherChargesCents > 999999999999))
+  ) return { error: 'Corrected invoice amounts must be valid non-negative amounts.' }
+  return {
+    value: { lines, supplierInvoiceTotalCents, otherChargesCents, reconciliationNote },
+  }
+}
+
 async function createInventoryBatch(client, medicineId, item, quantity, batchNumber) {
   if (quantity <= 0) return null
   const result = await client.query(
@@ -1450,7 +2305,7 @@ async function createInventoryBatch(client, medicineId, item, quantity, batchNum
   return result.rows[0].id
 }
 
-async function setInventoryBatchesToStock(client, medicineId, item) {
+async function setInventoryBatchesToStock(client, medicineId, item, actorUserId) {
   const batches = await client.query(
     `SELECT id::int AS id, batch_number AS "batchNumber", quantity_received AS "quantityReceived",
        quantity_remaining AS "quantityRemaining", quantity_blocked AS "quantityBlocked",
@@ -1514,21 +2369,32 @@ async function setInventoryBatchesToStock(client, medicineId, item) {
 
   for (const change of changes) {
     await client.query(
-      `INSERT INTO stock_movements (medicine_id, inventory_batch_id, movement_type, quantity_change, note)
-       VALUES ($1, $2, 'adjustment', $3, 'Owner inventory adjustment')`,
-      [medicineId, change.batchId, change.quantityChange],
+      `INSERT INTO stock_movements
+         (medicine_id, inventory_batch_id, actor_user_id, movement_type, quantity_change, note)
+       VALUES ($1, $2, $3, 'adjustment', $4, 'Pharmacy inventory adjustment')`,
+      [medicineId, change.batchId, actorUserId, change.quantityChange],
     )
   }
   batchTotal = item.stock
   return batchTotal
 }
 
-app.get('/api/health', async (_request, response, next) => {
+async function checkReadiness() {
+  await pool.query('SELECT 1')
+  if (objectStorage) await objectStorage.checkReady()
+}
+
+app.get('/api/health/live', (_request, response) => {
+  response.json({ status: 'ok' })
+})
+
+app.get(['/api/health', '/api/health/ready'], async (_request, response) => {
   try {
-    await pool.query('SELECT 1')
-    response.json({ status: 'ok' })
+    await checkReadiness()
+    response.json({ status: 'ok', database: 'ok', objectStorage: objectStorage ? 'ok' : 'not-configured' })
   } catch (error) {
-    next(error)
+    console.error('API readiness check failed:', safeErrorDetails(error))
+    response.status(503).json({ status: 'unavailable' })
   }
 })
 
@@ -1675,20 +2541,26 @@ app.get('/api/pharmacies/:id/upi-qr', async (request, response, next) => {
   if (!Number.isSafeInteger(id) || id < 1) return response.status(400).json({ error: 'Invalid pharmacy ID.' })
   try {
     const result = await pool.query(
-      `SELECT q.mime_type, q.image_data
+      `SELECT q.mime_type, q.image_data, q.storage_key
        FROM pharmacy_upi_qr_codes q
        JOIN pharmacies p ON p.id = q.pharmacy_id
        WHERE p.id = $1 AND p.approval_status = 'approved'`,
       [id],
     )
     if (!result.rowCount) return response.status(404).json({ error: 'This pharmacy has not configured a UPI QR code.' })
+    const image = result.rows[0].storage_key
+      ? objectStorage
+        ? await objectStorage.get(result.rows[0].storage_key)
+        : null
+      : result.rows[0].image_data
+    if (!image) throw new ApiError(503, 'UPI QR storage is not available.', 'OBJECT_STORAGE_UNAVAILABLE')
     response.set({
       'Content-Type': result.rows[0].mime_type,
-      'Content-Length': result.rows[0].image_data.length,
+      'Content-Length': image.length,
       'Cache-Control': 'no-store',
       'X-Content-Type-Options': 'nosniff',
     })
-    response.send(result.rows[0].image_data)
+    response.send(image)
   } catch (error) {
     next(error)
   }
@@ -1773,26 +2645,62 @@ app.put('/api/owner/marketplace-settings', requireOwner, async (request, respons
 app.post('/api/owner/marketplace-settings/upi-qr', requireOwner, parseUpiQrUpload, async (request, response, next) => {
   const fileError = validateUpiQrFile(request.file)
   if (fileError) return response.status(400).json({ error: fileError })
+  const pharmacyId = request.user.pharmacyId
+  const fileExtension = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' }[request.file.mimetype]
+  const storageKey = objectStorage ? `upi-qr/${pharmacyId}/${randomUUID()}.${fileExtension}` : null
   try {
-    await pool.query(
-      `INSERT INTO pharmacy_upi_qr_codes (pharmacy_id, mime_type, image_data, updated_at)
-       VALUES ($1, $2, $3, now())
-       ON CONFLICT (pharmacy_id) DO UPDATE
-       SET mime_type = EXCLUDED.mime_type, image_data = EXCLUDED.image_data, updated_at = now()`,
-      [request.user.pharmacyId, request.file.mimetype, request.file.buffer],
+    const existing = await pool.query(
+      'SELECT storage_key FROM pharmacy_upi_qr_codes WHERE pharmacy_id = $1',
+      [pharmacyId],
     )
+    if (storageKey) {
+      await objectStorage.put(storageKey, request.file.buffer, { contentType: request.file.mimetype })
+    }
+    await pool.query(
+      `INSERT INTO pharmacy_upi_qr_codes (pharmacy_id, mime_type, image_data, storage_key, updated_at)
+       VALUES ($1, $2, $3, $4, now())
+       ON CONFLICT (pharmacy_id) DO UPDATE
+       SET mime_type = EXCLUDED.mime_type, image_data = EXCLUDED.image_data,
+           storage_key = EXCLUDED.storage_key, updated_at = now()`,
+      [pharmacyId, request.file.mimetype, storageKey ? null : request.file.buffer, storageKey],
+    )
+    if (existing.rows[0]?.storage_key && objectStorage) {
+      try {
+        await objectStorage.delete(existing.rows[0].storage_key)
+      } catch (cleanupError) {
+        console.error('Could not remove a replaced UPI QR object:', safeErrorDetails(cleanupError))
+      }
+    }
     response.json({ upiQrAvailable: true })
   } catch (error) {
+    if (storageKey) {
+      try {
+        await objectStorage.delete(storageKey)
+      } catch (cleanupError) {
+        console.error('Could not remove an uncommitted UPI QR object:', safeErrorDetails(cleanupError))
+      }
+    }
     next(error)
   }
 })
 
 app.delete('/api/owner/marketplace-settings/upi-qr', requireOwner, async (request, response, next) => {
   try {
+    const existing = await pool.query(
+      'SELECT storage_key FROM pharmacy_upi_qr_codes WHERE pharmacy_id = $1',
+      [request.user.pharmacyId],
+    )
     await pool.query(
       'DELETE FROM pharmacy_upi_qr_codes WHERE pharmacy_id = $1',
       [request.user.pharmacyId],
     )
+    if (existing.rows[0]?.storage_key && objectStorage) {
+      try {
+        await objectStorage.delete(existing.rows[0].storage_key)
+      } catch (error) {
+        console.error('Could not remove a deleted UPI QR object:', safeErrorDetails(error))
+      }
+    }
     response.status(204).end()
   } catch (error) {
     next(error)
@@ -2190,6 +3098,7 @@ async function listOwnerMedicines(request, response, next) {
       `${medicineQuery} WHERE m.pharmacy_id = $1 AND m.is_active ORDER BY m.name`,
       [request.user.pharmacyId],
     )
+    response.set('Cache-Control', 'no-store')
     response.json(result.rows)
   } catch (error) {
     next(error)
@@ -2479,8 +3388,15 @@ app.post(
     const fileName = `${randomUUID()}.${extension}`
     const ownerDirectory = join(productImageDirectory, String(pharmacyId))
     try {
-      await mkdir(ownerDirectory, { recursive: true })
-      await writeFile(join(ownerDirectory, fileName), request.body, { flag: 'wx' })
+      if (objectStorage) {
+        await objectStorage.put(`product-images/${pharmacyId}/${fileName}`, request.body, {
+          contentType,
+          cacheControl: 'public, max-age=86400',
+        })
+      } else {
+        await mkdir(ownerDirectory, { recursive: true })
+        await writeFile(join(ownerDirectory, fileName), request.body, { flag: 'wx' })
+      }
       response.status(201).json({ imageUrl: `/api/uploads/products/${pharmacyId}/${fileName}` })
     } catch (error) {
       next(error)
@@ -2526,9 +3442,9 @@ async function createOwnerMedicine(request, response, next) {
       )
       await client.query(
         `INSERT INTO stock_movements
-          (medicine_id, inventory_batch_id, movement_type, quantity_change, note)
-         VALUES ($1, $2, 'opening', $3, 'Opening inventory')`,
-        [id, batchId, item.stock],
+          (medicine_id, inventory_batch_id, actor_user_id, movement_type, quantity_change, note)
+         VALUES ($1, $2, $3, 'opening', $4, 'Opening inventory')`,
+        [id, batchId, request.user.id, item.stock],
       )
     }
     await client.query(
@@ -2575,7 +3491,7 @@ async function updateOwnerMedicine(request, response, next) {
       await client.query('ROLLBACK')
       return response.status(404).json({ error: 'Medicine was not found.' })
     }
-    await setInventoryBatchesToStock(client, id, parsed.value)
+    await setInventoryBatchesToStock(client, id, parsed.value, request.user.id)
     const category = await categoryId(client, parsed.value.category)
     const item = parsed.value
     await client.query(
@@ -2595,16 +3511,18 @@ async function updateOwnerMedicine(request, response, next) {
     )
     const priceChanged = Number(existing.rows[0].price) !== item.price
     await client.query(
-      `INSERT INTO audit_events (actor, action, entity_type, entity_id, details)
-       VALUES ($1, 'medicine_updated', 'medicine', $2, $3::jsonb)`,
-      [request.user.email, id, JSON.stringify({ pharmacyId: request.user.pharmacyId, priceChanged })],
+      `INSERT INTO audit_events (actor, actor_user_id, action, entity_type, entity_id, details)
+       VALUES ($1, $2, 'medicine_updated', 'medicine', $3, $4::jsonb)`,
+      [request.user.email, request.user.id, id, JSON.stringify({ pharmacyId: request.user.pharmacyId, priceChanged })],
     )
     if (priceChanged) {
       await client.query(
-        `INSERT INTO audit_events (actor, action, entity_type, entity_id, details)
-         VALUES ($1, 'medicine_price_changed', 'medicine', $2, $3::jsonb)`,
-        [request.user.email, id, JSON.stringify({
+        `INSERT INTO audit_events (actor, actor_user_id, action, entity_type, entity_id, details)
+         VALUES ($1, $2, 'medicine_price_changed', 'medicine', $3, $4::jsonb)`,
+        [request.user.email, request.user.id, id, JSON.stringify({
           pharmacyId: request.user.pharmacyId,
+          oldPrice: Number(existing.rows[0].price),
+          newPrice: item.price,
           fromPrice: Number(existing.rows[0].price),
           toPrice: item.price,
         })],
@@ -2698,15 +3616,33 @@ app.post('/api/me/prescriptions', requireCustomer, prescriptionUpload.single('fi
     }
     await scanPrescriptionBuffer(request.file.buffer)
 
-    const storageKey = `${randomUUID()}.bin`
-    const storagePath = await ensurePrivatePrescriptionStorage(storageKey)
+    const storageProvider = objectStorage ? 's3' : 'local'
+    const storageKey = storageProvider === 's3'
+      ? `prescriptions/${[...pharmacyIds][0]}/${randomUUID()}.bin`
+      : `${randomUUID()}.bin`
+    const encryptedDocument = encryptPrescription(request.file.buffer)
     try {
-      await writeFile(storagePath, encryptPrescription(request.file.buffer), { flag: 'wx', mode: 0o600 })
+      if (storageProvider === 's3') {
+        await objectStorage.put(storageKey, encryptedDocument, { contentType: 'application/octet-stream' })
+      } else {
+        const storagePath = await ensurePrivatePrescriptionStorage(storageKey)
+        await writeFile(storagePath, encryptedDocument, { flag: 'wx', mode: 0o600 })
+      }
     } catch (error) {
-      try {
-        await unlink(storagePath)
-      } catch (cleanupError) {
-        if (cleanupError.code !== 'ENOENT') console.error('Could not remove a partial prescription upload:', cleanupError)
+      if (storageProvider === 's3') {
+        try {
+          await objectStorage.delete(storageKey)
+        } catch (cleanupError) {
+          console.error('Could not remove a partial prescription object:', safeErrorDetails(cleanupError))
+        }
+      } else {
+        try {
+          await unlink(await ensurePrivatePrescriptionStorage(storageKey))
+        } catch (cleanupError) {
+          if (cleanupError.code !== 'ENOENT') {
+            console.error('Could not remove a partial prescription upload:', safeErrorDetails(cleanupError))
+          }
+        }
       }
       return next(error)
     }
@@ -2717,11 +3653,11 @@ app.post('/api/me/prescriptions', requireCustomer, prescriptionUpload.single('fi
       await client.query('BEGIN')
       const inserted = await client.query(
         `INSERT INTO prescriptions
-          (customer_account_id, pharmacy_id, storage_key, original_filename, mime_type,
+          (customer_account_id, pharmacy_id, storage_key, storage_provider, original_filename, mime_type,
            file_size, file_sha256, retention_until)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, CURRENT_DATE + 30)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CURRENT_DATE + 30)
          RETURNING id::int AS id, status, submitted_at AS "submittedAt"`,
-        [request.user.id, [...pharmacyIds][0], storageKey, 'prescription',
+        [request.user.id, [...pharmacyIds][0], storageKey, storageProvider, 'prescription',
           request.file.mimetype, request.file.size, createHash('sha256').update(request.file.buffer).digest('hex')],
       )
       const prescription = inserted.rows[0]
@@ -2748,9 +3684,15 @@ app.post('/api/me/prescriptions', requireCustomer, prescriptionUpload.single('fi
     } catch (error) {
       if (client) await client.query('ROLLBACK')
       try {
-        await unlink(storagePath)
+        if (storageProvider === 's3') {
+          await objectStorage.delete(storageKey)
+        } else {
+          await unlink(await ensurePrivatePrescriptionStorage(storageKey))
+        }
       } catch (cleanupError) {
-        if (cleanupError.code !== 'ENOENT') console.error('Could not remove an uncommitted prescription file:', cleanupError)
+        if (cleanupError.code !== 'ENOENT') {
+          console.error('Could not remove an uncommitted prescription file:', safeErrorDetails(cleanupError))
+        }
       }
       next(error)
     } finally {
@@ -2791,13 +3733,356 @@ app.get('/api/me/prescriptions', requireCustomer, async (request, response, next
   }
 })
 
+async function loadMedicineEnquiryList(scopeColumn, scopeId) {
+  const result = await pool.query(
+    `SELECT e.id::int AS id, e.status, e.created_at AS "createdAt",
+        e.updated_at AS "updatedAt", p.name AS "pharmacyName",
+        latest.body AS "lastMessage", latest.sender_role AS "lastSenderRole",
+        COALESCE(message_count.total, 0)::int AS "messageCount"
+     FROM medicine_enquiries e
+     JOIN pharmacies p ON p.id = e.pharmacy_id
+     LEFT JOIN LATERAL (
+       SELECT body, sender_role
+       FROM medicine_enquiry_messages
+       WHERE enquiry_id = e.id
+       ORDER BY id DESC
+       LIMIT 1
+     ) latest ON true
+     LEFT JOIN LATERAL (
+       SELECT count(*) AS total
+       FROM medicine_enquiry_messages
+       WHERE enquiry_id = e.id
+     ) message_count ON true
+     WHERE e.${scopeColumn} = $1
+     ORDER BY e.updated_at DESC, e.id DESC`,
+    [scopeId],
+  )
+  return result.rows
+}
+
+async function loadMedicineEnquiry(enquiryId, scopeColumn, scopeId) {
+  const result = await pool.query(
+    `SELECT e.id::int AS id, e.status, e.created_at AS "createdAt",
+        e.updated_at AS "updatedAt", p.name AS "pharmacyName"
+     FROM medicine_enquiries e
+     JOIN pharmacies p ON p.id = e.pharmacy_id
+     WHERE e.id = $1 AND e.${scopeColumn} = $2`,
+    [enquiryId, scopeId],
+  )
+  if (!result.rowCount) return null
+  const enquiry = result.rows[0]
+  const messages = await pool.query(
+    `SELECT m.id::int AS id, m.body, m.sender_role AS "senderRole",
+        COALESCE(u.full_name, 'Former account') AS "senderName",
+        m.created_at AS "createdAt",
+        COALESCE((
+          SELECT json_agg(json_build_object(
+            'id', a.id::int,
+            'mimeType', a.mime_type,
+            'fileSize', a.file_size,
+            'createdAt', a.created_at
+          ) ORDER BY a.id)
+          FROM medicine_enquiry_attachments a
+          WHERE a.message_id = m.id
+        ), '[]'::json) AS attachments
+     FROM medicine_enquiry_messages m
+     LEFT JOIN user_accounts u ON u.id = m.sender_user_account_id
+     WHERE m.enquiry_id = $1
+     ORDER BY m.created_at, m.id`,
+    [enquiryId],
+  )
+  return { ...enquiry, messages: messages.rows }
+}
+
+app.get('/api/me/medicine-enquiries', requireCustomer, async (request, response, next) => {
+  try {
+    response.set('Cache-Control', 'no-store')
+    response.json(await loadMedicineEnquiryList('customer_account_id', request.user.id))
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.post('/api/me/medicine-enquiries', requireCustomer, parseMedicineEnquiryUpload, async (request, response, next) => {
+  const body = request.body ?? {}
+  const message = validateMedicineEnquiryMessage(body.message)
+  const pharmacyId = Number(body.pharmacyId)
+  const imageError = validateMedicineEnquiryImage(request.file)
+  if (Object.keys(body).some((key) => !['pharmacyId', 'message'].includes(key))) {
+    return response.status(400).json({ error: 'The enquiry contains unsupported fields.' })
+  }
+  if (!Number.isSafeInteger(pharmacyId) || pharmacyId < 1) {
+    return response.status(400).json({ error: 'Choose an approved pharmacy for your enquiry.' })
+  }
+  if (!message) return response.status(400).json({ error: 'Enter a question of 1 to 2000 characters.' })
+  if (imageError) return response.status(400).json({ error: imageError })
+  if (!objectStorage) {
+    return response.status(503).json({ error: 'Private image storage is unavailable. The enquiry was not saved.' })
+  }
+
+  let uploadedKey
+  let client
+  let transactionStarted = false
+  try {
+    prescriptionEncryptionKey()
+    const pharmacy = await pool.query(
+      `SELECT id, name FROM pharmacies WHERE id = $1 AND approval_status = 'approved'`,
+      [pharmacyId],
+    )
+    if (!pharmacy.rowCount) {
+      return response.status(404).json({ error: 'The selected approved pharmacy was not found.' })
+    }
+
+    await scanPrescriptionBuffer(request.file.buffer)
+    uploadedKey = `medicine-enquiries/${pharmacyId}/${randomUUID()}.bin`
+    await objectStorage.put(uploadedKey, encryptPrescription(request.file.buffer), {
+      contentType: 'application/octet-stream',
+      cacheControl: 'no-store',
+    })
+
+    client = await pool.connect()
+    await client.query('BEGIN')
+    transactionStarted = true
+    const enquiry = await client.query(
+      `INSERT INTO medicine_enquiries (customer_account_id, pharmacy_id)
+       VALUES ($1, $2)
+       RETURNING id::int AS id, status, created_at AS "createdAt"`,
+      [request.user.id, pharmacyId],
+    )
+    const firstMessage = await client.query(
+      `INSERT INTO medicine_enquiry_messages (enquiry_id, sender_user_account_id, sender_role, body)
+       VALUES ($1, $2, 'customer', $3)
+       RETURNING id`,
+      [enquiry.rows[0].id, request.user.id, message],
+    )
+    await client.query(
+      `INSERT INTO medicine_enquiry_attachments
+         (message_id, storage_key, mime_type, file_size, file_sha256)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [firstMessage.rows[0].id, uploadedKey, request.file.mimetype, request.file.buffer.length,
+        createHash('sha256').update(request.file.buffer).digest('hex')],
+    )
+    await client.query(
+      `INSERT INTO audit_events (actor, actor_user_id, action, entity_type, entity_id, details)
+       VALUES ($1, $2, 'medicine_enquiry_created', 'medicine_enquiry', $3, $4::jsonb)`,
+      [request.user.email, request.user.id, enquiry.rows[0].id, JSON.stringify({ pharmacyId })],
+    )
+    await client.query('COMMIT')
+    transactionStarted = false
+    response.set('Cache-Control', 'no-store')
+    response.status(201).json({
+      ...enquiry.rows[0],
+      pharmacyName: pharmacy.rows[0].name,
+      message: 'Your image and question were sent to the selected pharmacy.',
+    })
+  } catch (error) {
+    if (client && transactionStarted) await rollbackTransaction(client)
+    if (uploadedKey) {
+      try {
+        await objectStorage.delete(uploadedKey)
+      } catch (cleanupError) {
+        console.error('Could not remove an uncommitted medicine enquiry image:', safeErrorDetails(cleanupError))
+      }
+    }
+    next(error)
+  } finally {
+    client?.release()
+  }
+})
+
+app.get('/api/me/medicine-enquiries/attachments/:attachmentId/file', requireCustomer, async (request, response, next) => {
+  const attachmentId = Number(request.params.attachmentId)
+  if (!Number.isSafeInteger(attachmentId) || attachmentId < 1) {
+    return response.status(400).json({ error: 'Invalid enquiry attachment ID.' })
+  }
+  try {
+    const result = await pool.query(
+      `SELECT a.id::int AS id, a.storage_key, a.mime_type, a.file_size, a.file_sha256
+       FROM medicine_enquiry_attachments a
+       JOIN medicine_enquiry_messages m ON m.id = a.message_id
+       JOIN medicine_enquiries e ON e.id = m.enquiry_id
+       WHERE a.id = $1 AND e.customer_account_id = $2`,
+      [attachmentId, request.user.id],
+    )
+    await sendMedicineEnquiryImage(response, result.rows[0], next)
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.get('/api/me/medicine-enquiries/:id', requireCustomer, async (request, response, next) => {
+  const enquiryId = Number(request.params.id)
+  if (!Number.isSafeInteger(enquiryId) || enquiryId < 1) {
+    return response.status(400).json({ error: 'Invalid medicine enquiry ID.' })
+  }
+  try {
+    const enquiry = await loadMedicineEnquiry(enquiryId, 'customer_account_id', request.user.id)
+    if (!enquiry) return response.status(404).json({ error: 'Medicine enquiry was not found.' })
+    response.set('Cache-Control', 'no-store')
+    response.json(enquiry)
+  } catch (error) {
+    next(error)
+  }
+})
+
+async function replyToMedicineEnquiry(request, response, next, { scopeColumn, scopeId, senderRole, status }) {
+  const enquiryId = Number(request.params.id)
+  const message = validateMedicineEnquiryMessage(request.body?.message)
+  if (!Number.isSafeInteger(enquiryId) || enquiryId < 1) {
+    return response.status(400).json({ error: 'Invalid medicine enquiry ID.' })
+  }
+  if (!message) return response.status(400).json({ error: 'Enter a reply of 1 to 2000 characters.' })
+
+  let client
+  try {
+    client = await pool.connect()
+    await client.query('BEGIN')
+    const enquiry = await client.query(
+      `SELECT id FROM medicine_enquiries
+       WHERE id = $1 AND ${scopeColumn} = $2
+       FOR UPDATE`,
+      [enquiryId, scopeId],
+    )
+    if (!enquiry.rowCount) {
+      await rollbackTransaction(client)
+      return response.status(404).json({ error: 'Medicine enquiry was not found.' })
+    }
+    const inserted = await client.query(
+      `INSERT INTO medicine_enquiry_messages (enquiry_id, sender_user_account_id, sender_role, body)
+       VALUES ($1, $2, $3, $4)
+       RETURNING id::int AS id, body, sender_role AS "senderRole", created_at AS "createdAt"`,
+      [enquiryId, request.user.id, senderRole, message],
+    )
+    await client.query(
+      `UPDATE medicine_enquiries SET status = $2, updated_at = now() WHERE id = $1`,
+      [enquiryId, status],
+    )
+    await client.query(
+      `INSERT INTO audit_events (actor, actor_user_id, action, entity_type, entity_id, details)
+       VALUES ($1, $2, 'medicine_enquiry_replied', 'medicine_enquiry', $3, $4::jsonb)`,
+      [request.user.email, request.user.id, enquiryId, JSON.stringify({
+        pharmacyId: request.user.pharmacyId ?? null,
+        senderRole,
+      })],
+    )
+    await client.query('COMMIT')
+    response.set('Cache-Control', 'no-store')
+    response.status(201).json(inserted.rows[0])
+  } catch (error) {
+    if (client) await rollbackTransaction(client)
+    next(error)
+  } finally {
+    client?.release()
+  }
+}
+
+app.post('/api/me/medicine-enquiries/:id/messages', requireCustomer, (request, response, next) => {
+  void replyToMedicineEnquiry(request, response, next, {
+    scopeColumn: 'customer_account_id',
+    scopeId: request.user.id,
+    senderRole: 'customer',
+    status: 'open',
+  })
+})
+
+app.get('/api/owner/medicine-enquiries', requireOwner, async (request, response, next) => {
+  if (!Number.isSafeInteger(request.user.pharmacyId) || request.user.pharmacyId < 1) {
+    return response.status(403).json({ error: 'This account is not linked to a pharmacy.' })
+  }
+  try {
+    response.set('Cache-Control', 'no-store')
+    response.json(await loadMedicineEnquiryList('pharmacy_id', request.user.pharmacyId))
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.get('/api/owner/medicine-enquiries/attachments/:attachmentId/file', requireOwner, async (request, response, next) => {
+  const attachmentId = Number(request.params.attachmentId)
+  if (!Number.isSafeInteger(attachmentId) || attachmentId < 1) {
+    return response.status(400).json({ error: 'Invalid enquiry attachment ID.' })
+  }
+  try {
+    const result = await pool.query(
+      `SELECT a.id::int AS id, a.storage_key, a.mime_type, a.file_size, a.file_sha256
+       FROM medicine_enquiry_attachments a
+       JOIN medicine_enquiry_messages m ON m.id = a.message_id
+       JOIN medicine_enquiries e ON e.id = m.enquiry_id
+       WHERE a.id = $1 AND e.pharmacy_id = $2`,
+      [attachmentId, request.user.pharmacyId],
+    )
+    await sendMedicineEnquiryImage(response, result.rows[0], next)
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.get('/api/owner/medicine-enquiries/:id', requireOwner, async (request, response, next) => {
+  const enquiryId = Number(request.params.id)
+  if (!Number.isSafeInteger(enquiryId) || enquiryId < 1) {
+    return response.status(400).json({ error: 'Invalid medicine enquiry ID.' })
+  }
+  try {
+    const enquiry = await loadMedicineEnquiry(enquiryId, 'pharmacy_id', request.user.pharmacyId)
+    if (!enquiry) return response.status(404).json({ error: 'Medicine enquiry was not found.' })
+    response.set('Cache-Control', 'no-store')
+    response.json(enquiry)
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.post('/api/owner/medicine-enquiries/:id/messages', requireOwner, (request, response, next) => {
+  if (!Number.isSafeInteger(request.user.pharmacyId) || request.user.pharmacyId < 1) {
+    return response.status(403).json({ error: 'This account is not linked to a pharmacy.' })
+  }
+  void replyToMedicineEnquiry(request, response, next, {
+    scopeColumn: 'pharmacy_id',
+    scopeId: request.user.pharmacyId,
+    senderRole: request.user.role,
+    status: 'answered',
+  })
+})
+
+async function sendMedicineEnquiryImage(response, attachment, next) {
+  if (!attachment) return response.status(404).json({ error: 'Medicine enquiry image was not found.' })
+  if (!objectStorage) {
+    return response.status(503).json({ error: 'Private image storage is unavailable.' })
+  }
+  try {
+    const encrypted = await objectStorage.get(attachment.storage_key)
+    const image = decryptPrescription(encrypted)
+    const checksum = createHash('sha256').update(image).digest('hex')
+    if (image.length !== attachment.file_size || checksum !== attachment.file_sha256 ||
+        validateMedicineEnquiryImage({ mimetype: attachment.mime_type, buffer: image })) {
+      return response.status(500).json({ error: 'The stored enquiry image failed its integrity check.' })
+    }
+    const extension = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' }[attachment.mime_type]
+    response.set({
+      'Cache-Control': 'no-store, private',
+      'Content-Disposition': `inline; filename="medicine-enquiry-${attachment.id}.${extension}"`,
+      'Content-Type': attachment.mime_type,
+      'Content-Length': String(image.length),
+      'X-Content-Type-Options': 'nosniff',
+    })
+    response.send(image)
+  } catch (error) {
+    next(error)
+  }
+}
+
 async function sendPrescriptionFile(response, prescription, id, next) {
   if (!prescription) return response.status(404).json({ error: 'Prescription document was not found.' })
   if (!prescription.storage_key || prescription.document_deleted_at) {
     return response.status(410).json({ error: 'The retained prescription document has been deleted.' })
   }
   try {
-    const encrypted = await readFile(await ensurePrivatePrescriptionStorage(prescription.storage_key))
+    const encrypted = prescription.storage_provider === 's3'
+      ? objectStorage
+        ? await objectStorage.get(prescription.storage_key)
+        : null
+      : await readFile(await ensurePrivatePrescriptionStorage(prescription.storage_key))
+    if (!encrypted) throw new ApiError(503, 'Prescription storage is not available.', 'OBJECT_STORAGE_UNAVAILABLE')
     const document = decryptPrescription(encrypted)
     const checksum = createHash('sha256').update(document).digest('hex')
     if (checksum !== prescription.file_sha256) {
@@ -2822,7 +4107,7 @@ app.get('/api/me/prescriptions/:id/file', requireCustomer, async (request, respo
   if (!Number.isSafeInteger(id) || id < 1) return response.status(400).json({ error: 'Invalid prescription ID.' })
   try {
     const result = await pool.query(
-      `SELECT storage_key, mime_type, file_sha256, document_deleted_at
+      `SELECT storage_key, storage_provider, mime_type, file_sha256, document_deleted_at
        FROM prescriptions WHERE id = $1 AND customer_account_id = $2`,
       [id, request.user.id],
     )
@@ -2872,7 +4157,7 @@ app.get('/api/owner/prescriptions/:id/file', requireOwner, requireAuthorizedPhar
   if (!Number.isSafeInteger(id) || id < 1) return response.status(400).json({ error: 'Invalid prescription ID.' })
   try {
     const result = await pool.query(
-      `SELECT storage_key, mime_type, file_sha256, document_deleted_at
+      `SELECT storage_key, storage_provider, mime_type, file_sha256, document_deleted_at
        FROM prescriptions WHERE id = $1 AND pharmacy_id = $2`,
       [id, request.user.pharmacyId],
     )
@@ -2913,7 +4198,7 @@ app.post('/api/owner/prescriptions/:id/review', requireOwner, requireAuthorizedP
     client = await pool.connect()
     await client.query('BEGIN')
     const prescriptionResult = await client.query(
-      `SELECT id, customer_account_id, status, storage_key, document_deleted_at
+      `SELECT id, customer_account_id, status, storage_key, storage_provider, document_deleted_at
        FROM prescriptions
        WHERE id = $1 AND pharmacy_id = $2
        FOR UPDATE`,
@@ -3017,9 +4302,9 @@ app.post('/api/owner/prescriptions/:id/review', requireOwner, requireAuthorizedP
         decision === 'approved' ? validUntil : null, reason, request.user.id],
     )
     await client.query(
-      `INSERT INTO audit_events (actor, action, entity_type, entity_id, details)
-       VALUES ($1, $2, 'prescription', $3, $4)`,
-      [request.user.email, `prescription_${decision}`, id, JSON.stringify({
+      `INSERT INTO audit_events (actor, actor_user_id, action, entity_type, entity_id, details)
+       VALUES ($1, $2, $3, 'prescription', $4, $5)`,
+      [request.user.email, request.user.id, `prescription_${decision}`, id, JSON.stringify({
         pharmacyId: request.user.pharmacyId,
         validUntil: decision === 'approved' ? validUntil : null,
       })],
@@ -3037,6 +4322,7 @@ app.post('/api/owner/prescriptions/:id/review', requireOwner, requireAuthorizedP
 
 const orderSelect = `
   SELECT o.id::int AS id, o.order_number AS "orderNumber", o.status,
+    o.order_channel AS channel,
     o.pharmacy_id::int AS "pharmacyId", p.name AS "pharmacyName",
     o.total::float8 AS total, o.delivery_address AS "deliveryAddress",
     o.subtotal::float8 AS subtotal, o.discount_amount::float8 AS "discountAmount",
@@ -3104,6 +4390,75 @@ const orderSelect = `
   JOIN pharmacies p ON p.id = o.pharmacy_id
   LEFT JOIN customers c ON c.id = o.customer_id
 `
+
+async function allocateOrderInventory(client, { orderItemId, medicine, quantity, orderNumber, actorUserId }) {
+  const stockUpdate = await client.query(
+    `UPDATE medicines SET stock = stock - $2, updated_at = now()
+     WHERE id = $1 AND stock >= $2 RETURNING id`,
+    [medicine.id, quantity],
+  )
+  if (!stockUpdate.rowCount) {
+    throw new ApiError(409, `Stock for ${medicine.name} changed while placing the order.`, 'INVENTORY_CHANGED')
+  }
+
+  if (!medicine.hasBatches) {
+    await client.query(
+      `INSERT INTO stock_movements
+         (medicine_id, actor_user_id, movement_type, quantity_change, note)
+       VALUES ($1, $2, 'sale', $3, $4)`,
+      [medicine.id, actorUserId, -quantity, `Order ${orderNumber}`],
+    )
+    return
+  }
+
+  const batches = await client.query(
+    `SELECT id::int AS id, (quantity_remaining - quantity_blocked)::int AS quantity,
+       purchase_price::float8 AS "purchasePrice", purchase_cost_known AS "purchaseCostKnown"
+     FROM inventory_batches
+     WHERE medicine_id = $1 AND quantity_remaining > quantity_blocked
+       AND (expiry_date IS NULL OR expiry_date >= ${inventoryTodayExpression})
+     ORDER BY expiry_date ASC NULLS LAST, received_at, id
+     FOR UPDATE`,
+    [medicine.id],
+  )
+  const available = batches.rows.reduce((sum, batch) => sum + batch.quantity, 0)
+  if (available < quantity) {
+    throw new ApiError(409, `There is not enough unexpired batch stock for ${medicine.name}.`, 'INSUFFICIENT_UNEXPIRED_STOCK')
+  }
+
+  let remaining = quantity
+  for (const batch of batches.rows) {
+    if (remaining === 0) break
+    const allocated = Math.min(remaining, batch.quantity)
+    const deduction = await client.query(
+      `UPDATE inventory_batches SET quantity_remaining = quantity_remaining - $2
+       WHERE id = $1 AND quantity_remaining - quantity_blocked >= $2 RETURNING id`,
+      [batch.id, allocated],
+    )
+    if (!deduction.rowCount) {
+      throw new ApiError(409, 'Inventory changed while placing the order.', 'INVENTORY_CHANGED')
+    }
+    await client.query(
+      `INSERT INTO order_item_batch_allocations
+         (order_item_id, inventory_batch_id, quantity, unit_cost_at_sale)
+       VALUES ($1, $2, $3, $4)`,
+      [orderItemId, batch.id, allocated,
+        batch.purchaseCostKnown ? batch.purchasePrice : null],
+    )
+    await client.query(
+      `INSERT INTO sales_order_item_batches (order_item_id, inventory_batch_id, quantity)
+       VALUES ($1, $2, $3)`,
+      [orderItemId, batch.id, allocated],
+    )
+    await client.query(
+      `INSERT INTO stock_movements
+         (medicine_id, inventory_batch_id, actor_user_id, movement_type, quantity_change, note)
+       VALUES ($1, $2, $3, 'sale', $4, $5)`,
+      [medicine.id, batch.id, actorUserId, -allocated, `Order ${orderNumber}`],
+    )
+    remaining -= allocated
+  }
+}
 
 const orderStatusNotificationLabel = {
   pending: 'pending',
@@ -3241,7 +4596,8 @@ async function buildCheckoutQuote(client, userId, checkout, { lockInventory = fa
   const medicineIds = checkout.items.map((item) => item.medicineId)
   const medicineResult = await client.query(
     `SELECT m.id::int AS id, m.pharmacy_id::int AS "pharmacyId", p.name AS "pharmacyName",
-      m.name, m.price::float8 AS price, m.gst_rate::float8 AS "taxRate",
+      m.name, m.sku, m.hsn_code AS "hsnCode", m.generic_name AS "genericName",
+      m.manufacturer, m.price::float8 AS price, m.gst_rate::float8 AS "taxRate",
       m.pack_quantity AS "packQuantity", m.pack_unit AS "packUnit",
       m.prescription_required AS "prescriptionRequired",
       EXISTS (SELECT 1 FROM inventory_batches ib WHERE ib.medicine_id = m.id) AS "hasBatches",
@@ -3314,7 +4670,7 @@ async function buildCheckoutQuote(client, userId, checkout, { lockInventory = fa
           pm.reserved_quantity AS "reservedQuantity", p.valid_until AS "validUntil"
        FROM prescriptions p
        JOIN prescription_medicines pm
-         ON pm.prescription_id = p.id AND pm.medicine_id = $4
+         ON pm.prescription_id = p.id AND pm.medicine_id = $3
        WHERE p.id = $1 AND p.customer_account_id = $2 AND p.pharmacy_id = $3
          AND p.status = 'approved' AND p.valid_until >= CURRENT_DATE
          AND p.storage_key IS NOT NULL AND p.document_deleted_at IS NULL
@@ -3414,13 +4770,17 @@ async function buildCheckoutQuote(client, userId, checkout, { lockInventory = fa
   let discount = null
   if (checkout.discountCode) {
     const discountResult = await client.query(
-      `SELECT id::int AS id, code, description, discount_type AS "discountType",
-        discount_value::float8 AS "discountValue", minimum_order::float8 AS "minimumOrder"
+      `SELECT id::int AS id, code, campaign_name AS "campaignName", description,
+        discount_type AS "discountType", discount_value::float8 AS "discountValue",
+        minimum_order::float8 AS "minimumOrder"
        FROM discounts
        WHERE upper(code) = $1 AND is_active
+         AND (pharmacy_id IS NULL OR pharmacy_id = $2)
          AND (starts_at IS NULL OR starts_at <= now())
-         AND (expires_at IS NULL OR expires_at > now())${lockInventory ? ' FOR SHARE' : ''}`,
-      [checkout.discountCode],
+         AND (expires_at IS NULL OR expires_at > now())
+       ORDER BY pharmacy_id NULLS LAST
+       LIMIT 1${lockInventory ? ' FOR SHARE' : ''}`,
+      [checkout.discountCode, pharmacyId],
     )
     const discountRow = discountResult.rows[0]
     if (!discountRow) return { error: 'That discount code is invalid, inactive, or expired.', status: 400 }
@@ -3438,6 +4798,7 @@ async function buildCheckoutQuote(client, userId, checkout, { lockInventory = fa
     ))
     discount = {
       code: discountRow.code,
+      campaignName: discountRow.campaignName,
       description: discountRow.description,
       type: discountRow.discountType,
       value: Number(discountRow.discountValue),
@@ -3494,6 +4855,101 @@ function issueCheckoutQuote(userId, checkout, quote) {
   const expiresAt = now + 10 * 60 * 1000
   checkoutQuotes.set(quoteId, { userId, checkout, quote, expiresAt })
   return { ...quote, quoteId, expiresAt: new Date(expiresAt).toISOString() }
+}
+
+async function createOrderInvoice(client, orderId, pharmacyId) {
+  const orderResult = await client.query(
+    `SELECT o.order_number AS "orderNumber", o.subtotal::float8 AS subtotal,
+       o.discount_amount::float8 AS "discountAmount", o.discount_code AS "discountCode",
+       o.tax_amount::float8 AS "taxAmount", o.delivery_fee::float8 AS "deliveryFee",
+       o.total::float8 AS total, o.payment_method AS "paymentMethod",
+       o.fulfillment_method AS "fulfillmentMethod", o.delivery_address AS "deliveryAddress",
+       COALESCE(o.delivery_contact_phone, c.phone) AS "customerPhone",
+       c.full_name AS "customerName", ua.email AS "customerEmail",
+       jsonb_build_object(
+         'name', p.name, 'legalName', p.legal_name, 'phone', p.phone,
+         'address', p.address, 'city', p.city, 'state', p.state,
+         'postalCode', p.postal_code, 'gstin', p.gstin
+       ) AS "pharmacySnapshot"
+     FROM sales_orders o
+     JOIN pharmacies p ON p.id = o.pharmacy_id
+     LEFT JOIN customers c ON c.id = o.customer_id
+     LEFT JOIN user_accounts ua ON ua.id = c.user_account_id
+     WHERE o.id = $1 AND o.pharmacy_id = $2`,
+    [orderId, pharmacyId],
+  )
+  if (!orderResult.rowCount) throw new Error(`Could not create an invoice for order ${orderId}.`)
+  const order = orderResult.rows[0]
+  const itemResult = await client.query(
+    `SELECT id::int AS id, medicine_id::int AS "medicineId", medicine_name AS name,
+       quantity, pack_quantity_at_order AS "packQuantity", base_unit_quantity AS "baseUnitQuantity",
+       base_unit_name AS "packUnit", unit_price::float8 AS "unitPrice",
+       discount_amount::float8 AS "discountAmount", tax_amount::float8 AS "taxAmount",
+       line_total::float8 AS "lineTotal", medicine_snapshot AS snapshot
+     FROM sales_order_items
+     WHERE order_id = $1
+     ORDER BY id`,
+    [orderId],
+  )
+  const taxGroups = new Map()
+  const items = itemResult.rows.map((item) => {
+    const snapshot = item.snapshot ?? {}
+    const unitPriceCents = Math.round(item.unitPrice * 100)
+    const discountCents = Math.round(item.discountAmount * 100)
+    const taxableCents = Math.max(0, unitPriceCents * item.quantity - discountCents)
+    const taxCents = Math.round(item.taxAmount * 100)
+    const storedRate = Number(snapshot.gstRate)
+    const rate = Number.isFinite(storedRate)
+      ? storedRate
+      : taxableCents > 0 ? roundMoney(taxCents / taxableCents * 100) : 0
+    const group = taxGroups.get(rate) ?? { rate, taxableCents: 0, taxCents: 0 }
+    group.taxableCents += taxableCents
+    group.taxCents += taxCents
+    taxGroups.set(rate, group)
+    return {
+      medicineId: item.medicineId,
+      name: item.name,
+      sku: snapshot.sku ?? null,
+      hsnCode: snapshot.hsnCode ?? null,
+      quantity: item.quantity,
+      quantityUnit: item.packQuantity === null ? 'unit' : 'pack',
+      packQuantity: item.packQuantity,
+      packUnit: item.packUnit,
+      baseUnitQuantity: item.baseUnitQuantity,
+      unitPrice: unitPriceCents / 100,
+      discountAmount: discountCents / 100,
+      taxableAmount: taxableCents / 100,
+      gstRate: rate,
+      taxAmount: taxCents / 100,
+      lineTotal: Number(item.lineTotal),
+    }
+  })
+  const invoiceNumber = `PP-${new Date().toISOString().slice(0, 10).replaceAll('-', '')}-${pharmacyId}-${orderId}`
+  const customerSnapshot = {
+    name: order.customerName,
+    email: order.customerEmail,
+    phone: order.customerPhone,
+    address: order.deliveryAddress,
+    fulfillmentMethod: order.fulfillmentMethod,
+  }
+  const created = await client.query(
+    `INSERT INTO invoices
+       (order_id, pharmacy_id, invoice_number, subtotal, discount_amount, discount_code,
+        tax_amount, delivery_fee, total, tax_breakdown, items_snapshot,
+        pharmacy_snapshot, customer_snapshot)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11::jsonb, $12::jsonb, $13::jsonb)
+     RETURNING id::int AS id`,
+    [orderId, pharmacyId, invoiceNumber, order.subtotal, order.discountAmount,
+      order.discountCode, order.taxAmount, order.deliveryFee, order.total,
+      JSON.stringify([...taxGroups.values()].map((group) => ({
+        rate: group.rate,
+        taxableAmount: group.taxableCents / 100,
+        taxAmount: group.taxCents / 100,
+      }))),
+      JSON.stringify(items), JSON.stringify(order.pharmacySnapshot),
+      JSON.stringify(customerSnapshot)],
+  )
+  return created.rows[0]
 }
 
 app.post('/api/checkout/quote', requireCustomer, async (request, response, next) => {
@@ -3598,8 +5054,10 @@ async function placeLegacyOrder(request, response, next) {
     const medicines = await client.query(
       `SELECT m.id::int AS id, m.pharmacy_id::int AS "pharmacyId", m.name,
          m.generic_name AS "genericName", m.pack, m.sku, m.manufacturer,
-         COALESCE(c.name, 'Uncategorized') AS category, m.price::text AS price,
-         m.stock, m.prescription_required AS "prescriptionRequired"
+         m.hsn_code AS "hsnCode", COALESCE(c.name, 'Uncategorized') AS category,
+         m.price::text AS price,
+         m.stock, m.prescription_required AS "prescriptionRequired",
+         EXISTS (SELECT 1 FROM inventory_batches ib WHERE ib.medicine_id = m.id) AS "hasBatches"
        FROM medicines m LEFT JOIN categories c ON c.id = m.category_id
        WHERE m.id = ANY($1::bigint[]) AND m.is_active
        ORDER BY m.id FOR UPDATE OF m`,
@@ -3623,27 +5081,6 @@ async function placeLegacyOrder(request, response, next) {
         throw new ApiError(403, `${medicine.name} requires a verified prescription.`, 'PRESCRIPTION_REQUIRED')
       }
       if (medicine.stock < item.quantity) throw new ApiError(409, `There is not enough stock for ${medicine.name}.`, 'INSUFFICIENT_STOCK')
-    }
-
-    const batches = await client.query(
-      `SELECT id::int AS id, medicine_id::int AS "medicineId",
-         (quantity_remaining - quantity_blocked)::int AS "quantityRemaining"
-       FROM inventory_batches
-       WHERE medicine_id = ANY($1::bigint[]) AND quantity_remaining > quantity_blocked
-         AND (expiry_date IS NULL OR expiry_date >= ${inventoryTodayExpression})
-       ORDER BY medicine_id, expiry_date ASC NULLS LAST, received_at ASC, id ASC
-       FOR UPDATE`,
-      [medicineIds],
-    )
-    const batchesByMedicine = new Map()
-    for (const batch of batches.rows) {
-      const list = batchesByMedicine.get(batch.medicineId) ?? []
-      list.push(batch)
-      batchesByMedicine.set(batch.medicineId, list)
-    }
-    for (const item of normalizedItems) {
-      const available = (batchesByMedicine.get(item.medicineId) ?? []).reduce((sum, batch) => sum + batch.quantityRemaining, 0)
-      if (available < item.quantity) throw new ApiError(409, 'There is not enough unexpired batch stock.', 'INSUFFICIENT_UNEXPIRED_STOCK')
     }
 
     const subtotalCents = normalizedItems.reduce((sum, item) =>
@@ -3672,55 +5109,35 @@ async function placeLegacyOrder(request, response, next) {
       [orderId, totalCents / 100, paymentMethod],
     )
 
-    for (const item of normalizedItems) {
+    let allocatedTaxCents = 0
+    for (const [index, item] of normalizedItems.entries()) {
       const medicine = medicineById.get(item.medicineId)
       const unitPriceCents = priceToCents(medicine.price)
+      const lineSubtotalCents = unitPriceCents * item.quantity
+      const lineTaxCents = index === normalizedItems.length - 1
+        ? taxCents - allocatedTaxCents
+        : Math.floor(taxCents * lineSubtotalCents / (subtotalCents || 1))
+      allocatedTaxCents += lineTaxCents
       const snapshot = { medicineId: medicine.id, name: medicine.name, genericName: medicine.genericName,
-        category: medicine.category, pack: medicine.pack, sku: medicine.sku, manufacturer: medicine.manufacturer,
-        unitPrice: unitPriceCents / 100 }
+        category: medicine.category, pack: medicine.pack, sku: medicine.sku,
+        hsnCode: medicine.hsnCode, manufacturer: medicine.manufacturer,
+        unitPrice: unitPriceCents / 100, gstRate: 5 }
       const orderItem = await client.query(
         `INSERT INTO sales_order_items
-         (order_id, medicine_id, medicine_name, quantity, unit_price, line_total, medicine_snapshot)
-         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb) RETURNING id::int AS id`,
+         (order_id, medicine_id, medicine_name, quantity, unit_price, tax_amount, line_total, medicine_snapshot)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb) RETURNING id::int AS id`,
         [orderId, item.medicineId, medicine.name, item.quantity, unitPriceCents / 100,
-          unitPriceCents * item.quantity / 100, JSON.stringify(snapshot)],
+          lineTaxCents / 100, (lineSubtotalCents + lineTaxCents) / 100, JSON.stringify(snapshot)],
       )
-      let remaining = item.quantity
-      for (const batch of batchesByMedicine.get(item.medicineId) ?? []) {
-        if (remaining === 0) break
-        const quantity = Math.min(remaining, batch.quantityRemaining)
-        const deduction = await client.query(
-          `UPDATE inventory_batches SET quantity_remaining = quantity_remaining - $2
-           WHERE id = $1 AND quantity_remaining - quantity_blocked >= $2 RETURNING id`,
-          [batch.id, quantity],
-        )
-        if (!deduction.rowCount) throw new ApiError(409, 'Inventory changed while placing the order.', 'INVENTORY_CHANGED')
-        await client.query(
-          `INSERT INTO order_item_batch_allocations (order_item_id, inventory_batch_id, quantity)
-           VALUES ($1, $2, $3)`,
-          [orderItem.rows[0].id, batch.id, quantity],
-        )
-        await client.query(
-          `INSERT INTO sales_order_item_batches (order_item_id, inventory_batch_id, quantity)
-           VALUES ($1, $2, $3)`,
-          [orderItem.rows[0].id, batch.id, quantity],
-        )
-        await client.query(
-          `INSERT INTO stock_movements (medicine_id, inventory_batch_id, movement_type, quantity_change, note)
-           VALUES ($1, $2, 'sale', $3, $4)`,
-          [item.medicineId, batch.id, -quantity, `Order ${orderNumber}`],
-        )
-        batch.quantityRemaining -= quantity
-        remaining -= quantity
-      }
-      if (remaining > 0) throw new ApiError(409, 'There is not enough unexpired batch stock.', 'INSUFFICIENT_UNEXPIRED_STOCK')
-      const stockUpdate = await client.query(
-        `UPDATE medicines SET stock = stock - $2, updated_at = now()
-         WHERE id = $1 AND stock >= $2 RETURNING id`,
-        [item.medicineId, item.quantity],
-      )
-      if (!stockUpdate.rowCount) throw new ApiError(409, 'Inventory changed while placing the order.', 'INVENTORY_CHANGED')
+      await allocateOrderInventory(client, {
+        orderItemId: orderItem.rows[0].id,
+        medicine,
+        quantity: item.quantity,
+        orderNumber,
+        actorUserId: request.user.id,
+      })
     }
+    await createOrderInvoice(client, orderId, pharmacyId)
     const pendingEvent = await client.query(
       `INSERT INTO order_status_events
        (order_id, status, actor_user_id, actor_role, actor_name)
@@ -3899,66 +5316,38 @@ app.post(['/api/orders', '/api/customer/orders'], requireCustomer, async (reques
     )
     for (const line of quote.items) {
       const medicine = medicineById.get(line.medicineId)
+      const medicineSnapshot = {
+        medicineId: medicine.id,
+        name: line.name,
+        sku: medicine.sku ?? null,
+        hsnCode: medicine.hsnCode ?? null,
+        genericName: medicine.genericName ?? null,
+        manufacturer: medicine.manufacturer ?? null,
+        packQuantity: line.packQuantity,
+        packUnit: line.packUnit,
+        gstRate: line.taxRate,
+      }
       const orderItem = await client.query(
         `INSERT INTO sales_order_items
           (order_id, medicine_id, medicine_name, quantity, pack_quantity_at_order,
            base_unit_quantity, base_unit_name, unit_price, discount_amount, tax_amount, line_total,
-           prescription_id, prescription_required_at_order)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+           prescription_id, prescription_required_at_order, medicine_snapshot)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb)
          RETURNING id::int AS id`,
         [orderId, line.medicineId, line.name, line.quantity, line.packQuantity,
           line.baseUnitQuantity, line.packUnit, line.unitPrice, line.discountAmount,
-          line.taxAmount, line.lineTotal, line.prescriptionId, line.prescriptionRequired],
+          line.taxAmount, line.lineTotal, line.prescriptionId, line.prescriptionRequired,
+          JSON.stringify(medicineSnapshot)],
       )
-      const stockUpdate = await client.query(
-        `UPDATE medicines SET stock = stock - $2, updated_at = now()
-         WHERE id = $1 AND stock >= $2 RETURNING id`,
-        [line.medicineId, line.quantity],
-      )
-      if (!stockUpdate.rowCount) {
-        throw new ApiError(409, `Stock for ${line.name} changed while placing the order.`, 'INVENTORY_CHANGED')
-      }
-      if (medicine.hasBatches) {
-        const batches = await client.query(
-          `SELECT id::int AS id, (quantity_remaining - quantity_blocked)::int AS quantity
-           FROM inventory_batches
-           WHERE medicine_id = $1 AND quantity_remaining > quantity_blocked
-             AND (expiry_date IS NULL OR expiry_date >= ${inventoryTodayExpression})
-           ORDER BY expiry_date ASC NULLS LAST, received_at, id
-           FOR UPDATE`,
-          [line.medicineId],
-        )
-        let remaining = line.quantity
-        for (const batch of batches.rows) {
-          if (remaining === 0) break
-          const quantity = Math.min(remaining, batch.quantity)
-          await client.query(
-            `UPDATE inventory_batches SET quantity_remaining = quantity_remaining - $2
-             WHERE id = $1 AND quantity_remaining - quantity_blocked >= $2`,
-            [batch.id, quantity],
-          )
-          await client.query(
-            `INSERT INTO sales_order_item_batches (order_item_id, inventory_batch_id, quantity)
-             VALUES ($1, $2, $3)`,
-            [orderItem.rows[0].id, batch.id, quantity],
-          )
-          await client.query(
-            `INSERT INTO order_item_batch_allocations (order_item_id, inventory_batch_id, quantity)
-             VALUES ($1, $2, $3)`,
-            [orderItem.rows[0].id, batch.id, quantity],
-          )
-          remaining -= quantity
-        }
-        if (remaining > 0) {
-          throw new Error(`Batch inventory changed while placing order for ${line.name}.`)
-        }
-      }
-      await client.query(
-        `INSERT INTO stock_movements (medicine_id, movement_type, quantity_change, note)
-         VALUES ($1, 'sale', $2, $3)`,
-        [line.medicineId, -line.quantity, `Order ${orderNumber}`],
-      )
+      await allocateOrderInventory(client, {
+        orderItemId: orderItem.rows[0].id,
+        medicine,
+        quantity: line.quantity,
+        orderNumber,
+        actorUserId: request.user.id,
+      })
     }
+    await createOrderInvoice(client, orderId, quote.pharmacyId)
     const pendingEvent = await client.query(
       `INSERT INTO order_status_events
         (order_id, status, actor_user_id, actor_role, actor_name)
@@ -4006,6 +5395,825 @@ app.post(['/api/orders', '/api/customer/orders'], requireCustomer, async (reques
     if (error.code === '40001' || error.code === '40P01') {
       return response.status(503).json({ error: 'Inventory is busy. Retry this order with the same Idempotency-Key.', code: 'ORDER_RETRY' })
     }
+    next(error)
+  } finally {
+    client?.release()
+  }
+})
+
+function posInvoiceRow(row) {
+  return {
+    invoiceNumber: row.invoiceNumber,
+    currency: row.currency,
+    subtotal: Number(row.subtotal),
+    taxAmount: Number(row.taxAmount),
+    total: Number(row.total),
+    taxBreakdown: row.taxBreakdown,
+    items: row.itemsSnapshot,
+    pharmacy: row.pharmacySnapshot,
+    issuedAt: row.issuedAt,
+  }
+}
+
+async function loadPosSale(client, orderId, pharmacyId) {
+  const [order, invoice] = await Promise.all([
+    client.query(`${orderSelect} WHERE o.id = $1 AND o.pharmacy_id = $2`, [orderId, pharmacyId]),
+    client.query(
+      `SELECT invoice_number AS "invoiceNumber", currency,
+         subtotal::float8 AS subtotal, tax_amount::float8 AS "taxAmount",
+         total::float8 AS total, tax_breakdown AS "taxBreakdown",
+         items_snapshot AS "itemsSnapshot", pharmacy_snapshot AS "pharmacySnapshot",
+         issued_at AS "issuedAt"
+       FROM invoices WHERE order_id = $1 AND pharmacy_id = $2`,
+      [orderId, pharmacyId],
+    ),
+  ])
+  if (!order.rowCount || !invoice.rowCount) {
+    throw new Error(`POS sale ${orderId} or its invoice was not found for pharmacy ${pharmacyId}.`)
+  }
+  return { ...order.rows[0], invoice: posInvoiceRow(invoice.rows[0]) }
+}
+
+app.post('/api/owner/pos/sales', requireOwner, async (request, response, next) => {
+  const items = request.body?.items
+  const paymentMethod = request.body?.paymentMethod
+  const paymentReference = typeof request.body?.paymentReference === 'string'
+    ? request.body.paymentReference.trim()
+    : ''
+  const idempotencyKey = request.get('idempotency-key')?.trim() || ''
+  if (
+    Object.keys(request.body ?? {}).some((key) => !['items', 'paymentMethod', 'paymentReference'].includes(key)) ||
+    (request.body?.paymentReference !== undefined && typeof request.body.paymentReference !== 'string')
+  ) {
+    return response.status(400).json({ error: 'The POS sale includes unsupported fields.' })
+  }
+  if (
+    !Array.isArray(items) || items.length < 1 || items.length > 30 ||
+    items.some((item) => !Number.isSafeInteger(item?.medicineId) || item.medicineId < 1 ||
+      !Number.isSafeInteger(item?.quantity) || item.quantity < 1 || item.quantity > 50 ||
+      Object.keys(item ?? {}).some((key) => !['medicineId', 'quantity', 'prescriptionId'].includes(key)) ||
+      (item.prescriptionId !== undefined && (!Number.isSafeInteger(item.prescriptionId) || item.prescriptionId < 1))) ||
+    new Set(items.map((item) => item.medicineId)).size !== items.length
+  ) {
+    return response.status(400).json({ error: 'Choose between 1 and 30 distinct medicines with quantities from 1 to 50 packs.' })
+  }
+  if (!['cash', 'upi', 'other'].includes(paymentMethod)) {
+    return response.status(400).json({ error: 'Choose cash, UPI, or other payment.' })
+  }
+  if (paymentReference.length > 120 || (paymentReference && paymentMethod === 'cash')) {
+    return response.status(400).json({ error: 'Enter a payment reference up to 120 characters only for non-cash payments.' })
+  }
+  if (!/^[\da-f]{8}-[\da-f]{4}-[1-8][\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i.test(idempotencyKey)) {
+    return response.status(400).json({ error: 'A valid Idempotency-Key UUID is required.' })
+  }
+
+  const normalizedItems = items
+    .map((item) => ({
+      medicineId: item.medicineId,
+      quantity: item.quantity,
+      prescriptionId: item.prescriptionId ?? null,
+    }))
+    .sort((left, right) => left.medicineId - right.medicineId)
+  const pharmacyId = request.user.pharmacyId
+  const requestHash = createHash('sha256')
+    .update(JSON.stringify({ items: normalizedItems, paymentMethod, paymentReference }))
+    .digest('hex')
+  const methodLabel = paymentMethod === 'cash' ? 'Cash' : paymentMethod === 'upi' ? 'UPI' : 'Other'
+  const paymentStatus = paymentMethod === 'cash' ? 'paid' : 'pending'
+  let client
+  try {
+    client = await pool.connect()
+    await client.query('BEGIN')
+    const pharmacy = await client.query(
+      `SELECT id, name, legal_name AS "legalName", phone, address, city, state,
+         postal_code AS "postalCode", gstin
+       FROM pharmacies WHERE id = $1 AND approval_status = 'approved' FOR SHARE`,
+      [pharmacyId],
+    )
+    if (!pharmacy.rowCount) throw new ApiError(403, 'Only an approved pharmacy can create POS sales.', 'PHARMACY_NOT_APPROVED')
+
+    const claim = await client.query(
+      `INSERT INTO pos_sale_idempotency_keys (pharmacy_id, idempotency_key, request_hash)
+       VALUES ($1, $2, $3) ON CONFLICT (pharmacy_id, idempotency_key) DO NOTHING
+       RETURNING pharmacy_id`,
+      [pharmacyId, idempotencyKey, requestHash],
+    )
+    if (!claim.rowCount) {
+      const previous = await client.query(
+        `SELECT request_hash AS "requestHash", order_id::int AS "orderId"
+         FROM pos_sale_idempotency_keys
+         WHERE pharmacy_id = $1 AND idempotency_key = $2`,
+        [pharmacyId, idempotencyKey],
+      )
+      if (previous.rows[0]?.requestHash !== requestHash) {
+        throw new ApiError(409, 'This idempotency key was already used for a different sale.', 'IDEMPOTENCY_KEY_REUSED')
+      }
+      if (!previous.rows[0]?.orderId) {
+        throw new ApiError(503, 'The previous sale is still being finalized. Retry with the same key.', 'POS_SALE_PENDING')
+      }
+      const replay = await loadPosSale(client, previous.rows[0].orderId, pharmacyId)
+      await client.query('COMMIT')
+      return response.status(200).json({ ...replay, idempotentReplay: true })
+    }
+
+    const medicineIds = normalizedItems.map((item) => item.medicineId)
+    const medicineResult = await client.query(
+      `SELECT m.id::int AS id, m.pharmacy_id::int AS "pharmacyId", m.name,
+         m.sku, m.hsn_code AS "hsnCode", m.price::float8 AS price,
+         m.gst_rate::float8 AS "gstRate", m.stock,
+         m.pack_quantity AS "packQuantity", m.pack_unit AS "packUnit", m.pack,
+         m.prescription_required AS "prescriptionRequired",
+         EXISTS (SELECT 1 FROM inventory_batches ib WHERE ib.medicine_id = m.id) AS "hasBatches",
+         ${availableStockExpression}::int AS "availableQuantity"
+       FROM medicines m
+       WHERE m.id = ANY($1::bigint[]) AND m.is_active
+       ORDER BY m.id FOR UPDATE OF m`,
+      [medicineIds],
+    )
+    if (medicineResult.rowCount !== normalizedItems.length) {
+      throw new ApiError(409, 'A selected medicine is no longer available.', 'MEDICINE_UNAVAILABLE')
+    }
+    const medicineById = new Map(medicineResult.rows.map((medicine) => [medicine.id, medicine]))
+    for (const medicine of medicineResult.rows) {
+      if (medicine.pharmacyId !== pharmacyId) {
+        throw new ApiError(404, 'A selected medicine does not belong to this pharmacy.', 'MEDICINE_NOT_FOUND')
+      }
+    }
+
+    await client.query(
+      `SELECT id FROM inventory_batches
+       WHERE medicine_id = ANY($1::bigint[])
+       ORDER BY medicine_id, expiry_date ASC NULLS LAST, received_at, id
+       FOR UPDATE`,
+      [medicineIds],
+    )
+    const freshInventory = await client.query(
+      `SELECT m.id::int AS id, ${availableStockExpression}::int AS "availableQuantity"
+       FROM medicines m WHERE m.id = ANY($1::bigint[]) ORDER BY m.id`,
+      [medicineIds],
+    )
+    for (const row of freshInventory.rows) {
+      const requested = normalizedItems.find((item) => item.medicineId === row.id)
+      if (requested.quantity > row.availableQuantity) {
+        throw new ApiError(409, `Not enough unexpired stock for ${medicineById.get(row.id).name}.`, 'INSUFFICIENT_STOCK')
+      }
+    }
+
+    const missingPrescription = normalizedItems.find((item) =>
+      medicineById.get(item.medicineId).prescriptionRequired && item.prescriptionId === null)
+    if (missingPrescription) {
+      throw new ApiError(409, `${medicineById.get(missingPrescription.medicineId).name} requires a current, approved prescription.`, 'PRESCRIPTION_REQUIRED')
+    }
+
+    const pharmacistRequired = normalizedItems.some((item) => medicineById.get(item.medicineId).prescriptionRequired)
+    if (pharmacistRequired) {
+      const authorizationError = await pharmacistAuthorizationError(request, client)
+      if (authorizationError) {
+        throw new ApiError(403, authorizationError, 'PHARMACIST_AUTHORIZATION_REQUIRED')
+      }
+    }
+
+    const prescriptionByMedicine = new Map()
+    for (const item of normalizedItems) {
+      const medicine = medicineById.get(item.medicineId)
+      if (!medicine.prescriptionRequired) {
+        if (item.prescriptionId !== null) {
+          throw new ApiError(400, `Remove the unrelated prescription from ${medicine.name}.`, 'UNRELATED_PRESCRIPTION')
+        }
+        continue
+      }
+      if (item.prescriptionId === null) {
+        throw new ApiError(409, `${medicine.name} requires a current, approved prescription.`, 'PRESCRIPTION_REQUIRED')
+      }
+      const prescription = await client.query(
+        `SELECT p.id::int AS id, pm.approved_quantity AS "approvedQuantity",
+           pm.reserved_quantity AS "reservedQuantity"
+         FROM prescriptions p
+         JOIN prescription_medicines pm
+           ON pm.prescription_id = p.id AND pm.medicine_id = $4
+         WHERE p.id = $1 AND p.pharmacy_id = $2
+           AND p.status = 'approved' AND p.valid_until >= CURRENT_DATE
+           AND p.storage_key IS NOT NULL AND p.document_deleted_at IS NULL
+         FOR UPDATE OF p, pm`,
+        [item.prescriptionId, pharmacyId, item.medicineId],
+      )
+      const approved = prescription.rows[0]
+      if (!approved || item.quantity > Number(approved.approvedQuantity) - Number(approved.reservedQuantity)) {
+        throw new ApiError(409, `${medicine.name} needs a current approved prescription with enough unreserved quantity.`, 'PRESCRIPTION_QUANTITY_UNAVAILABLE')
+      }
+      prescriptionByMedicine.set(item.medicineId, approved)
+    }
+
+    const lines = normalizedItems.map((item) => {
+      const medicine = medicineById.get(item.medicineId)
+      const unitPriceCents = priceToCents(medicine.price)
+      const lineSubtotalCents = unitPriceCents * item.quantity
+      const taxCents = Math.round(lineSubtotalCents * Number(medicine.gstRate) / 100)
+      return {
+        ...item,
+        medicine,
+        unitPriceCents,
+        lineSubtotalCents,
+        taxCents,
+        lineTotalCents: lineSubtotalCents + taxCents,
+        packQuantity: medicine.packQuantity === null ? null : Number(medicine.packQuantity),
+        baseUnitQuantity: medicine.packQuantity === null ? null : item.quantity * Number(medicine.packQuantity),
+        baseUnitName: medicine.packUnit,
+      }
+    })
+    const subtotalCents = lines.reduce((sum, line) => sum + line.lineSubtotalCents, 0)
+    const taxCents = lines.reduce((sum, line) => sum + line.taxCents, 0)
+    const totalCents = subtotalCents + taxCents
+    const orderNumber = `PH-${Date.now().toString(36).toUpperCase()}-${randomBytes(3).toString('hex').toUpperCase()}`
+    const created = await client.query(
+      `INSERT INTO sales_orders
+         (order_number, pharmacy_id, status, order_channel, payment_method, payment_status,
+          subtotal, tax_amount, total, fulfillment_method, delivery_address)
+       VALUES ($1, $2, 'delivered', 'POS', $3, $4, $5, $6, $7, 'pickup', 'Walk-in sale')
+       RETURNING id::int AS id`,
+      [orderNumber, pharmacyId, methodLabel, paymentStatus,
+        subtotalCents / 100, taxCents / 100, totalCents / 100],
+    )
+    const orderId = created.rows[0].id
+    await client.query(
+      `INSERT INTO payments (order_id, amount, method, status, reference)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [orderId, totalCents / 100, methodLabel, paymentStatus, paymentReference || null],
+    )
+
+    const invoiceItems = []
+    const taxGroups = new Map()
+    for (const line of lines) {
+      const { medicine } = line
+      if (medicine.prescriptionRequired) {
+        const reservation = await client.query(
+          `UPDATE prescription_medicines
+           SET reserved_quantity = reserved_quantity + $3
+           WHERE prescription_id = $1 AND medicine_id = $2
+             AND approved_quantity - reserved_quantity >= $3
+           RETURNING prescription_id`,
+          [line.prescriptionId, line.medicineId, line.quantity],
+        )
+        if (!reservation.rowCount) {
+          throw new ApiError(409, `The approved prescription quantity for ${medicine.name} is no longer available.`, 'PRESCRIPTION_QUANTITY_UNAVAILABLE')
+        }
+      }
+      const itemSnapshot = {
+        medicineId: medicine.id,
+        name: medicine.name,
+        sku: medicine.sku,
+        hsnCode: medicine.hsnCode,
+        pack: medicine.pack,
+        unitPrice: line.unitPriceCents / 100,
+        gstRate: Number(medicine.gstRate),
+      }
+      const insertedItem = await client.query(
+        `INSERT INTO sales_order_items
+           (order_id, medicine_id, medicine_name, quantity, pack_quantity_at_order,
+            base_unit_quantity, base_unit_name, unit_price, tax_amount, line_total,
+            prescription_id, prescription_required_at_order, medicine_snapshot)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb)
+         RETURNING id::int AS id`,
+        [orderId, line.medicineId, medicine.name, line.quantity, line.packQuantity,
+          line.baseUnitQuantity, line.baseUnitName, line.unitPriceCents / 100,
+          line.taxCents / 100, line.lineTotalCents / 100, line.prescriptionId,
+          medicine.prescriptionRequired, JSON.stringify(itemSnapshot)],
+      )
+      await allocateOrderInventory(client, {
+        orderItemId: insertedItem.rows[0].id,
+        medicine,
+        quantity: line.quantity,
+        orderNumber,
+        actorUserId: request.user.id,
+      })
+      const invoiceLine = {
+        medicineId: medicine.id,
+        name: medicine.name,
+        sku: medicine.sku,
+        hsnCode: medicine.hsnCode,
+        quantity: line.quantity,
+        quantityUnit: line.packQuantity === null ? 'unit' : 'pack',
+        packQuantity: line.packQuantity,
+        packUnit: line.baseUnitName,
+        baseUnitQuantity: line.baseUnitQuantity,
+        unitPrice: line.unitPriceCents / 100,
+        taxableAmount: line.lineSubtotalCents / 100,
+        gstRate: Number(medicine.gstRate),
+        taxAmount: line.taxCents / 100,
+        lineTotal: line.lineTotalCents / 100,
+      }
+      invoiceItems.push(invoiceLine)
+      const rateKey = String(Number(medicine.gstRate))
+      const group = taxGroups.get(rateKey) ?? { rate: Number(medicine.gstRate), taxableAmountCents: 0, taxAmountCents: 0 }
+      group.taxableAmountCents += line.lineSubtotalCents
+      group.taxAmountCents += line.taxCents
+      taxGroups.set(rateKey, group)
+    }
+
+    const invoiceNumber = `PP-${new Date().toISOString().slice(0, 10).replaceAll('-', '')}-${pharmacyId}-${orderId}`
+    await client.query(
+      `INSERT INTO invoices
+         (order_id, pharmacy_id, invoice_number, subtotal, tax_amount, total,
+          tax_breakdown, items_snapshot, pharmacy_snapshot)
+       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9::jsonb)`,
+      [orderId, pharmacyId, invoiceNumber, subtotalCents / 100, taxCents / 100,
+        totalCents / 100,
+        JSON.stringify([...taxGroups.values()].map((group) => ({
+          rate: group.rate,
+          taxableAmount: group.taxableAmountCents / 100,
+          taxAmount: group.taxAmountCents / 100,
+        }))),
+        JSON.stringify(invoiceItems),
+        JSON.stringify(pharmacy.rows[0])],
+    )
+    await client.query(
+      `INSERT INTO order_status_events (order_id, status, actor_user_id, actor_role, actor_name, note)
+       VALUES ($1, 'delivered', $2, $3, $4, 'Walk-in POS sale')`,
+      [orderId, request.user.id, request.user.role, request.user.fullName],
+    )
+    await client.query(
+      `INSERT INTO audit_events (actor, actor_user_id, action, entity_type, entity_id, details)
+       VALUES ($1, $2, 'pos_sale_created', 'sales_order', $3, $4::jsonb)`,
+      [request.user.email, request.user.id, orderId, JSON.stringify({ orderNumber, paymentMethod: methodLabel, paymentStatus })],
+    )
+    await client.query(
+      `UPDATE pos_sale_idempotency_keys SET order_id = $3
+       WHERE pharmacy_id = $1 AND idempotency_key = $2`,
+      [pharmacyId, idempotencyKey, orderId],
+    )
+    const sale = await loadPosSale(client, orderId, pharmacyId)
+    await client.query('COMMIT')
+    response.status(201).json(sale)
+  } catch (error) {
+    if (client) await rollbackTransaction(client)
+    if (error instanceof ApiError) {
+      return response.status(error.status).json({ error: error.message, code: error.code, ...error.details })
+    }
+    if (error.code === '40001' || error.code === '40P01') {
+      return response.status(503).json({ error: 'Inventory is busy. Retry this sale with the same Idempotency-Key.', code: 'POS_SALE_RETRY' })
+    }
+    next(error)
+  } finally {
+    client?.release()
+  }
+})
+
+app.get('/api/owner/pos/sales', requireOwner, async (request, response, next) => {
+  try {
+    const result = await pool.query(
+      `SELECT o.id::int AS id, o.order_number AS "orderNumber", o.total::float8 AS total,
+         o.payment_method AS "paymentMethod", o.payment_status AS "paymentStatus",
+         o.created_at AS "createdAt", i.invoice_number AS "invoiceNumber"
+       FROM sales_orders o
+       LEFT JOIN invoices i ON i.order_id = o.id
+       WHERE o.pharmacy_id = $1 AND o.order_channel = 'POS'
+       ORDER BY o.created_at DESC, o.id DESC
+       LIMIT 100`,
+      [request.user.pharmacyId],
+    )
+    response.set('Cache-Control', 'no-store')
+    response.json(result.rows)
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.get('/api/owner/pos/prescriptions', requireOwner, requireAuthorizedPharmacist, async (request, response, next) => {
+  try {
+    const result = await pool.query(
+      `SELECT p.id::int AS id, c.full_name AS "customerName", p.valid_until AS "validUntil",
+         json_agg(json_build_object(
+           'medicineId', pm.medicine_id::int,
+           'medicineName', m.name,
+           'remainingQuantity', GREATEST(pm.approved_quantity - pm.reserved_quantity, 0)
+         ) ORDER BY m.name) AS items
+       FROM prescriptions p
+       JOIN user_accounts c ON c.id = p.customer_account_id
+       JOIN prescription_medicines pm ON pm.prescription_id = p.id
+       JOIN medicines m ON m.id = pm.medicine_id
+       WHERE p.pharmacy_id = $1 AND p.status = 'approved'
+         AND p.valid_until >= CURRENT_DATE
+         AND p.storage_key IS NOT NULL AND p.document_deleted_at IS NULL
+         AND pm.approved_quantity > pm.reserved_quantity
+       GROUP BY p.id, c.full_name
+       ORDER BY p.valid_until, p.id
+       LIMIT 100`,
+      [request.user.pharmacyId],
+    )
+    response.set('Cache-Control', 'no-store')
+    response.json(result.rows)
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.get('/api/owner/pos/sales/:id/invoice', requireOwner, async (request, response, next) => {
+  const id = Number(request.params.id)
+  if (!Number.isSafeInteger(id) || id < 1) return response.status(400).json({ error: 'Invalid POS sale ID.' })
+  try {
+    const result = await pool.query(
+      `SELECT invoice_number AS "invoiceNumber", currency,
+         subtotal::float8 AS subtotal, tax_amount::float8 AS "taxAmount",
+         total::float8 AS total, tax_breakdown AS "taxBreakdown",
+         items_snapshot AS items, pharmacy_snapshot AS pharmacy,
+         issued_at AS "issuedAt"
+       FROM invoices
+       WHERE order_id = $1 AND pharmacy_id = $2`,
+      [id, request.user.pharmacyId],
+    )
+    if (!result.rowCount) return response.status(404).json({ error: 'Invoice was not found for this pharmacy.' })
+    response.set('Cache-Control', 'no-store')
+    response.json(result.rows[0])
+  } catch (error) {
+    next(error)
+  }
+})
+
+function validFinanceDate(value) {
+  return typeof value === 'string' &&
+    /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+    !Number.isNaN(Date.parse(`${value}T00:00:00.000Z`)) &&
+    new Date(`${value}T00:00:00.000Z`).toISOString().slice(0, 10) === value
+}
+
+function serializeFinanceDate(value) {
+  if (value instanceof Date) {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(value)
+    const part = (type) => parts.find((item) => item.type === type)?.value
+    if (part('year') && part('month') && part('day')) {
+      return `${part('year')}-${part('month')}-${part('day')}`
+    }
+  }
+  if (typeof value === 'string') {
+    const match = value.match(/^(\d{4}-\d{2}-\d{2})(?:[T ].*)?$/)
+    return match ? match[1] : null
+  }
+  return null
+}
+
+app.get('/api/owner/analytics', requireOwner, async (request, response, next) => {
+  const period = request.query.period ?? 'day'
+  const channel = request.query.channel ?? 'all'
+  const today = new Date().toISOString().slice(0, 10)
+  const defaultFrom = new Date(Date.now() - 29 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10)
+  const from = request.query.from ?? defaultFrom
+  const to = request.query.to ?? today
+  if (!['day', 'week', 'month'].includes(period)) {
+    return response.status(400).json({ error: 'Period must be day, week, or month.' })
+  }
+  if (!['all', 'ONLINE', 'POS'].includes(channel)) {
+    return response.status(400).json({ error: 'Channel must be all, ONLINE, or POS.' })
+  }
+  if (!validFinanceDate(from) || !validFinanceDate(to) || from > to ||
+      Date.parse(`${to}T00:00:00.000Z`) - Date.parse(`${from}T00:00:00.000Z`) > 366 * 24 * 60 * 60 * 1000) {
+    return response.status(400).json({ error: 'Choose a valid date range no longer than 367 days.' })
+  }
+  try {
+    const pharmacyResult = await pool.query(
+      'SELECT id::int AS id, name FROM pharmacies WHERE id = $1',
+      [request.user.pharmacyId],
+    )
+    if (!pharmacyResult.rowCount) return response.status(404).json({ error: 'Pharmacy was not found.' })
+    const result = await pool.query(
+      `WITH filtered_orders AS (
+         SELECT o.id, o.created_at, o.order_channel, o.payment_status,
+           o.subtotal, o.discount_amount, o.tax_amount, o.delivery_fee, o.total,
+           date_trunc($4, o.created_at)::date AS period_start
+         FROM sales_orders o
+         WHERE o.pharmacy_id = $1 AND o.created_at >= $2::date
+           AND o.created_at < ($3::date + INTERVAL '1 day')
+           AND ($5 = 'all' OR o.order_channel = $5)
+       ),
+       allocation_costs AS (
+         SELECT order_item_id,
+           SUM(quantity)::int AS allocated_quantity,
+           SUM(quantity) FILTER (WHERE unit_cost_at_sale IS NOT NULL)::int AS costed_quantity,
+           SUM(quantity * unit_cost_at_sale) FILTER (WHERE unit_cost_at_sale IS NOT NULL) AS cogs
+         FROM order_item_batch_allocations
+         GROUP BY order_item_id
+       ),
+       paid_order_costs AS (
+         SELECT o.id, o.period_start, o.order_channel,
+           BOOL_AND(COALESCE(a.allocated_quantity, 0) = i.quantity
+             AND COALESCE(a.costed_quantity, 0) = i.quantity) AS costs_complete,
+           SUM(COALESCE(a.cogs, 0)) AS cogs
+         FROM filtered_orders o
+         JOIN sales_order_items i ON i.order_id = o.id
+         LEFT JOIN allocation_costs a ON a.order_item_id = i.id
+         WHERE o.payment_status = 'paid'
+         GROUP BY o.id, o.period_start, o.order_channel
+       )
+       SELECT o.period_start AS "periodStart", o.order_channel AS channel,
+         COUNT(*)::int AS "orderCount",
+         COUNT(*) FILTER (WHERE o.payment_status = 'paid')::int AS "paidOrderCount",
+         COUNT(*) FILTER (WHERE o.payment_status = 'pending')::int AS "pendingOrderCount",
+         COUNT(*) FILTER (WHERE o.payment_status = 'failed')::int AS "failedOrderCount",
+         COUNT(*) FILTER (WHERE o.payment_status = 'refunded')::int AS "refundedOrderCount",
+         COALESCE(SUM(o.subtotal - o.discount_amount)
+           FILTER (WHERE o.payment_status = 'paid'), 0)::float8 AS "paidMerchandiseRevenue",
+         COALESCE(SUM(o.discount_amount)
+           FILTER (WHERE o.payment_status = 'paid'), 0)::float8 AS "paidDiscounts",
+         COALESCE(SUM(o.tax_amount)
+           FILTER (WHERE o.payment_status = 'paid'), 0)::float8 AS "paidTax",
+         COALESCE(SUM(o.delivery_fee)
+           FILTER (WHERE o.payment_status = 'paid'), 0)::float8 AS "paidDeliveryFees",
+         COALESCE(SUM(o.total)
+           FILTER (WHERE o.payment_status = 'pending'), 0)::float8 AS "pendingAmount",
+         COALESCE(SUM(o.total)
+           FILTER (WHERE o.payment_status = 'failed'), 0)::float8 AS "failedAmount",
+         COALESCE(SUM(o.total)
+           FILTER (WHERE o.payment_status = 'refunded'), 0)::float8 AS "refundedAmount",
+         COUNT(poc.id) FILTER (WHERE o.payment_status = 'paid')::int AS "paidCostOrderCount",
+         COALESCE(BOOL_AND(poc.costs_complete)
+           FILTER (WHERE o.payment_status = 'paid' AND poc.id IS NOT NULL), false)
+           AND COUNT(*) FILTER (WHERE o.payment_status = 'paid') > 0
+           AND COUNT(poc.id) FILTER (WHERE o.payment_status = 'paid')
+             = COUNT(*) FILTER (WHERE o.payment_status = 'paid') AS "costsComplete",
+         COALESCE(SUM(poc.cogs) FILTER (WHERE o.payment_status = 'paid'), 0)::float8 AS cogs
+       FROM filtered_orders o
+       LEFT JOIN paid_order_costs poc
+         ON poc.id = o.id AND poc.period_start = o.period_start AND poc.order_channel = o.order_channel
+       GROUP BY o.period_start, o.order_channel
+       ORDER BY o.period_start, o.order_channel`,
+      [request.user.pharmacyId, from, to, period, channel],
+    )
+    const series = result.rows.map((row) => {
+      const costsComplete = row.costsComplete
+      const revenue = Number(row.paidMerchandiseRevenue)
+      const cogs = costsComplete ? Number(row.cogs) : null
+      const grossProfit = cogs === null ? null : roundMoney(revenue - cogs)
+      return {
+        ...row,
+        periodStart: serializeFinanceDate(row.periodStart),
+        paidMerchandiseRevenue: revenue,
+        paidDiscounts: Number(row.paidDiscounts),
+        paidTax: Number(row.paidTax),
+        paidDeliveryFees: Number(row.paidDeliveryFees),
+        pendingAmount: Number(row.pendingAmount),
+        failedAmount: Number(row.failedAmount),
+        refundedAmount: Number(row.refundedAmount),
+        cogs,
+        grossProfit,
+        grossMarginPercent: grossProfit === null || revenue === 0
+          ? null
+          : roundMoney(grossProfit / revenue * 100),
+      }
+    })
+    const totals = series.reduce((accumulator, row) => {
+      accumulator.orderCount += row.orderCount
+      accumulator.paidOrderCount += row.paidOrderCount
+      accumulator.pendingOrderCount += row.pendingOrderCount
+      accumulator.failedOrderCount += row.failedOrderCount
+      accumulator.refundedOrderCount += row.refundedOrderCount
+      accumulator.paidMerchandiseRevenue = roundMoney(accumulator.paidMerchandiseRevenue + row.paidMerchandiseRevenue)
+      accumulator.paidDiscounts = roundMoney(accumulator.paidDiscounts + row.paidDiscounts)
+      accumulator.paidTax = roundMoney(accumulator.paidTax + row.paidTax)
+      accumulator.paidDeliveryFees = roundMoney(accumulator.paidDeliveryFees + row.paidDeliveryFees)
+      accumulator.pendingAmount = roundMoney(accumulator.pendingAmount + row.pendingAmount)
+      accumulator.failedAmount = roundMoney(accumulator.failedAmount + row.failedAmount)
+      accumulator.refundedAmount = roundMoney(accumulator.refundedAmount + row.refundedAmount)
+      if (row.paidOrderCount > 0 && row.cogs !== null) {
+        accumulator.cogs = roundMoney(accumulator.cogs + row.cogs)
+      } else if (row.paidOrderCount > 0) {
+        accumulator.costsComplete = false
+      }
+      return accumulator
+    }, {
+      orderCount: 0, paidOrderCount: 0, pendingOrderCount: 0, failedOrderCount: 0,
+      refundedOrderCount: 0, paidMerchandiseRevenue: 0, paidDiscounts: 0,
+      paidTax: 0, paidDeliveryFees: 0, pendingAmount: 0, failedAmount: 0,
+      refundedAmount: 0, cogs: 0, costsComplete: true,
+    })
+    const completeCogs = totals.costsComplete && totals.paidOrderCount > 0
+      ? totals.cogs
+      : null
+    const grossProfit = completeCogs === null
+      ? null
+      : roundMoney(totals.paidMerchandiseRevenue - completeCogs)
+    response.set('Cache-Control', 'no-store')
+    response.json({
+      pharmacy: pharmacyResult.rows[0],
+      period,
+      from,
+      to,
+      channel,
+      financialDefinition: 'Paid merchandise revenue is subtotal less discounts, excluding tax and delivery. Pending, failed, and refunded orders are excluded from revenue. Gross margin is withheld unless all paid order item quantities have known allocated batch costs.',
+      totals: {
+        ...totals,
+        cogs: completeCogs,
+        grossProfit,
+        grossMarginPercent: grossProfit === null || totals.paidMerchandiseRevenue === 0
+          ? null
+          : roundMoney(grossProfit / totals.paidMerchandiseRevenue * 100),
+      },
+      series,
+    })
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.get('/api/owner/invoices', requireOwner, async (request, response, next) => {
+  try {
+    const result = await pool.query(
+      `SELECT i.id::int AS id, i.order_id::int AS "orderId",
+         o.order_number AS "orderNumber", o.order_channel AS channel,
+         o.payment_status AS "paymentStatus", i.invoice_number AS "invoiceNumber",
+         i.currency, i.subtotal::float8 AS subtotal,
+         i.discount_amount::float8 AS "discountAmount", i.discount_code AS "discountCode",
+         i.tax_amount::float8 AS "taxAmount", i.delivery_fee::float8 AS "deliveryFee",
+         i.total::float8 AS total, i.issued_at AS "issuedAt",
+         i.customer_snapshot->>'name' AS "customerName"
+       FROM invoices i
+       JOIN sales_orders o ON o.id = i.order_id AND o.pharmacy_id = i.pharmacy_id
+       WHERE i.pharmacy_id = $1
+       ORDER BY i.issued_at DESC, i.id DESC
+       LIMIT 100`,
+      [request.user.pharmacyId],
+    )
+    response.set('Cache-Control', 'no-store')
+    response.json(result.rows)
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.get('/api/owner/invoices/:id', requireOwner, async (request, response, next) => {
+  const id = Number(request.params.id)
+  if (!Number.isSafeInteger(id) || id < 1) return response.status(400).json({ error: 'Invalid invoice ID.' })
+  try {
+    const result = await pool.query(
+      `SELECT i.id::int AS id, i.order_id::int AS "orderId",
+         o.order_number AS "orderNumber", o.order_channel AS channel,
+         o.payment_status AS "paymentStatus", i.invoice_number AS "invoiceNumber",
+         i.currency, i.subtotal::float8 AS subtotal,
+         i.discount_amount::float8 AS "discountAmount", i.discount_code AS "discountCode",
+         i.tax_amount::float8 AS "taxAmount", i.delivery_fee::float8 AS "deliveryFee",
+         i.total::float8 AS total, i.tax_breakdown AS "taxBreakdown",
+         i.items_snapshot AS items, i.pharmacy_snapshot AS pharmacy,
+         i.customer_snapshot AS customer, i.issued_at AS "issuedAt"
+       FROM invoices i
+       JOIN sales_orders o ON o.id = i.order_id AND o.pharmacy_id = i.pharmacy_id
+       WHERE i.id = $1 AND i.pharmacy_id = $2`,
+      [id, request.user.pharmacyId],
+    )
+    if (!result.rowCount) return response.status(404).json({ error: 'Invoice was not found for this pharmacy.' })
+    response.set('Cache-Control', 'no-store')
+    response.json(result.rows[0])
+  } catch (error) {
+    next(error)
+  }
+})
+
+function parseDiscountPayload(body) {
+  const allowed = ['code', 'campaignName', 'description', 'discountType', 'discountValue',
+    'minimumOrder', 'startsAt', 'expiresAt', 'isActive']
+  if (!body || typeof body !== 'object' || Array.isArray(body) ||
+      Object.keys(body).some((key) => !allowed.includes(key)) ||
+      (body.campaignName !== undefined && body.campaignName !== null && typeof body.campaignName !== 'string') ||
+      (body.description !== undefined && body.description !== null && typeof body.description !== 'string') ||
+      typeof body.discountValue !== 'number' ||
+      (body.minimumOrder !== undefined && typeof body.minimumOrder !== 'number') ||
+      (body.startsAt !== undefined && body.startsAt !== null && typeof body.startsAt !== 'string') ||
+      (body.expiresAt !== undefined && body.expiresAt !== null && typeof body.expiresAt !== 'string')) return null
+  const code = typeof body.code === 'string' ? body.code.trim().toUpperCase() : ''
+  const campaignName = body.campaignName === undefined || body.campaignName === null
+    ? null
+    : String(body.campaignName).trim()
+  const description = body.description === undefined || body.description === null
+    ? null
+    : String(body.description).trim()
+  const discountType = body.discountType
+  const discountValue = body.discountValue
+  const minimumOrder = body.minimumOrder === undefined ? 0 : body.minimumOrder
+  const startsAt = body.startsAt ? new Date(body.startsAt) : null
+  const expiresAt = body.expiresAt ? new Date(body.expiresAt) : null
+  if (!/^[A-Z0-9][A-Z0-9_-]{2,31}$/.test(code) ||
+      !['percentage', 'fixed'].includes(discountType) ||
+      !Number.isFinite(discountValue) || discountValue <= 0 ||
+      discountValue > 9999999999.99 ||
+      (discountType === 'percentage' && discountValue > 100) ||
+      !Number.isFinite(minimumOrder) || minimumOrder < 0 || minimumOrder > 9999999999.99 ||
+      (campaignName !== null && campaignName.length > 120) ||
+      (description !== null && description.length > 500) ||
+      (body.isActive !== undefined && typeof body.isActive !== 'boolean') ||
+      (startsAt !== null && Number.isNaN(startsAt.getTime())) ||
+      (expiresAt !== null && Number.isNaN(expiresAt.getTime())) ||
+      (startsAt && expiresAt && startsAt >= expiresAt)) return null
+  return {
+    code,
+    campaignName,
+    description,
+    discountType,
+    discountValue: roundMoney(discountValue),
+    minimumOrder: roundMoney(minimumOrder),
+    startsAt: startsAt?.toISOString() ?? null,
+    expiresAt: expiresAt?.toISOString() ?? null,
+    isActive: body.isActive ?? true,
+  }
+}
+
+app.get('/api/owner/discounts', requireOwner, async (request, response, next) => {
+  try {
+    const result = await pool.query(
+      `SELECT id::int AS id, code, campaign_name AS "campaignName", description,
+         discount_type AS "discountType", discount_value::float8 AS "discountValue",
+         minimum_order::float8 AS "minimumOrder", starts_at AS "startsAt",
+         expires_at AS "expiresAt", is_active AS "isActive", created_at AS "createdAt"
+       FROM discounts WHERE pharmacy_id = $1
+       ORDER BY created_at DESC, id DESC`,
+      [request.user.pharmacyId],
+    )
+    response.json(result.rows)
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.post('/api/owner/discounts', requireOwner, async (request, response, next) => {
+  const discount = parseDiscountPayload(request.body)
+  if (!discount) return response.status(400).json({ error: 'Enter a valid discount code, type, value, and optional campaign dates.' })
+  let client
+  try {
+    client = await pool.connect()
+    await client.query('BEGIN')
+    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [discount.code])
+    const duplicate = await client.query('SELECT 1 FROM discounts WHERE upper(code) = $1', [discount.code])
+    if (duplicate.rowCount) {
+      await client.query('ROLLBACK')
+      return response.status(409).json({ error: 'That discount code is already in use.' })
+    }
+    const result = await client.query(
+      `INSERT INTO discounts
+         (code, pharmacy_id, campaign_name, created_by_user_id, description,
+          discount_type, discount_value, minimum_order, starts_at, expires_at, is_active)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+       RETURNING id::int AS id, code, campaign_name AS "campaignName", description,
+         discount_type AS "discountType", discount_value::float8 AS "discountValue",
+         minimum_order::float8 AS "minimumOrder", starts_at AS "startsAt",
+         expires_at AS "expiresAt", is_active AS "isActive", created_at AS "createdAt"`,
+      [discount.code, request.user.pharmacyId, discount.campaignName, request.user.id,
+        discount.description, discount.discountType, discount.discountValue,
+        discount.minimumOrder, discount.startsAt, discount.expiresAt, discount.isActive],
+    )
+    await client.query(
+      `INSERT INTO audit_events (actor, action, entity_type, entity_id, details)
+       VALUES ($1, 'discount_created', 'discount', $2, $3::jsonb)`,
+      [request.user.email, result.rows[0].id, JSON.stringify({
+        pharmacyId: request.user.pharmacyId, code: discount.code, isActive: discount.isActive,
+      })],
+    )
+    await client.query('COMMIT')
+    response.status(201).json(result.rows[0])
+  } catch (error) {
+    if (client) await client.query('ROLLBACK')
+    next(error)
+  } finally {
+    client?.release()
+  }
+})
+
+app.patch('/api/owner/discounts/:id', requireOwner, async (request, response, next) => {
+  const id = Number(request.params.id)
+  if (!Number.isSafeInteger(id) || id < 1 ||
+      Object.keys(request.body ?? {}).length !== 1 ||
+      typeof request.body?.isActive !== 'boolean') {
+    return response.status(400).json({ error: 'Provide only a boolean isActive value for a discount.' })
+  }
+  let client
+  try {
+    client = await pool.connect()
+    await client.query('BEGIN')
+    const result = await client.query(
+      `UPDATE discounts SET is_active = $3, updated_at = now()
+       WHERE id = $1 AND pharmacy_id = $2
+       RETURNING id::int AS id, code, campaign_name AS "campaignName",
+         description, discount_type AS "discountType",
+         discount_value::float8 AS "discountValue",
+         minimum_order::float8 AS "minimumOrder", starts_at AS "startsAt",
+         expires_at AS "expiresAt", is_active AS "isActive", created_at AS "createdAt"`,
+      [id, request.user.pharmacyId, request.body.isActive],
+    )
+    if (!result.rowCount) {
+      await client.query('ROLLBACK')
+      return response.status(404).json({ error: 'Discount was not found for this pharmacy.' })
+    }
+    await client.query(
+      `INSERT INTO audit_events (actor, action, entity_type, entity_id, details)
+       VALUES ($1, 'discount_status_changed', 'discount', $2, $3::jsonb)`,
+      [request.user.email, id, JSON.stringify({
+        pharmacyId: request.user.pharmacyId, isActive: request.body.isActive,
+      })],
+    )
+    await client.query('COMMIT')
+    response.json(result.rows[0])
+  } catch (error) {
+    if (client) await client.query('ROLLBACK')
     next(error)
   } finally {
     client?.release()
@@ -5254,14 +7462,840 @@ app.patch('/api/me/stock-alerts/:id', requireCustomer, async (request, response,
   }
 })
 
+async function loadPurchaseOrders(db, pharmacyId, orderIds = null) {
+  const headers = await db.query(
+    `SELECT po.id::int AS id, po.po_number AS "orderNumber", po.status,
+       po.approval_status AS "approvalStatus", po.created_at AS "createdAt",
+       po.submitted_at AS "submittedAt", po.approved_at AS "approvedAt",
+       po.rejection_reason AS "rejectionReason", s.id::int AS "supplierId",
+       s.name AS "supplierName", s.phone AS "supplierPhone", s.email AS "supplierEmail"
+     FROM purchase_orders po
+     JOIN suppliers s ON s.id = po.supplier_id AND s.pharmacy_id = po.pharmacy_id
+     WHERE po.pharmacy_id = $1 AND ($2::bigint[] IS NULL OR po.id = ANY($2::bigint[]))
+     ORDER BY po.created_at DESC, po.id DESC`,
+    [pharmacyId, orderIds],
+  )
+  if (!headers.rowCount) return []
+  const ids = headers.rows.map((row) => row.id)
+  const [lines, receiptHeaders, receiptLines, events] = await Promise.all([
+    db.query(
+      `SELECT poi.id::int AS id, poi.purchase_order_id::int AS "purchaseOrderId",
+         poi.medicine_id::int AS "medicineId", m.name AS "medicineName",
+         poi.ordered_quantity AS "orderedQuantity", poi.received_quantity AS "receivedQuantity",
+         poi.ordered_quantity - poi.received_quantity AS "remainingQuantity",
+         poi.quoted_unit_cost::float8 AS "quotedUnitCost"
+       FROM purchase_order_items poi
+       JOIN medicines m ON m.id = poi.medicine_id AND m.pharmacy_id = poi.pharmacy_id
+       WHERE poi.pharmacy_id = $1 AND poi.purchase_order_id = ANY($2::bigint[])
+       ORDER BY poi.id`,
+      [pharmacyId, ids],
+    ),
+    db.query(
+      `SELECT id::int AS id, purchase_order_id::int AS "purchaseOrderId",
+         receipt_number AS "receiptNumber", supplier_invoice_number AS "supplierInvoiceNumber",
+         supplier_invoice_date::text AS "supplierInvoiceDate",
+         supplier_invoice_total::float8 AS "supplierInvoiceTotal",
+         item_subtotal::float8 AS "itemSubtotal", other_charges::float8 AS "otherCharges",
+         reconciliation_variance::float8 AS "reconciliationVariance",
+         reconciliation_status AS "reconciliationStatus",
+         reconciliation_note AS "reconciliationNote", received_at AS "receivedAt"
+       FROM purchase_order_receipts
+       WHERE pharmacy_id = $1 AND purchase_order_id = ANY($2::bigint[])
+       ORDER BY received_at DESC, id DESC`,
+      [pharmacyId, ids],
+    ),
+    db.query(
+      `SELECT pri.id::int AS id, pri.receipt_id::int AS "receiptId",
+         pri.purchase_order_item_id::int AS "purchaseOrderItemId",
+         pri.inventory_batch_id::int AS "inventoryBatchId",
+         ib.batch_number AS "batchNumber", pri.quantity_received AS quantity,
+         pri.unit_cost::float8 AS "unitCost", ib.expiry_date::text AS "expiryDate",
+         m.name AS "medicineName"
+       FROM purchase_order_receipt_items pri
+       JOIN inventory_batches ib ON ib.id = pri.inventory_batch_id
+       JOIN purchase_order_items poi ON poi.id = pri.purchase_order_item_id
+       JOIN medicines m ON m.id = poi.medicine_id
+       WHERE pri.pharmacy_id = $1 AND poi.purchase_order_id = ANY($2::bigint[])
+       ORDER BY pri.id`,
+      [pharmacyId, ids],
+    ),
+    db.query(
+      `SELECT purchase_order_id::int AS "purchaseOrderId", action, details,
+         created_at AS "createdAt"
+       FROM purchase_order_audit_events
+       WHERE pharmacy_id = $1 AND purchase_order_id = ANY($2::bigint[])
+       ORDER BY created_at DESC, id DESC`,
+      [pharmacyId, ids],
+    ),
+  ])
+  const byId = new Map(headers.rows.map((header) => [
+    header.id,
+    { ...header, lines: [], receipts: [], events: [] },
+  ]))
+  for (const line of lines.rows) byId.get(line.purchaseOrderId)?.lines.push(line)
+  const receiptById = new Map()
+  for (const receipt of receiptHeaders.rows) {
+    const order = byId.get(receipt.purchaseOrderId)
+    if (!order) continue
+    receipt.lines = []
+    order.receipts.push(receipt)
+    receiptById.set(receipt.id, receipt)
+  }
+  for (const line of receiptLines.rows) receiptById.get(line.receiptId)?.lines.push(line)
+  for (const event of events.rows) byId.get(event.purchaseOrderId)?.events.push(event)
+  return headers.rows.map((header) => byId.get(header.id))
+}
+
+app.get('/api/owner/suppliers', requireOwner, async (request, response, next) => {
+  try {
+    const result = await pool.query(
+      `SELECT id::int AS id, name, contact_name AS "contactName", phone, email,
+         address, gstin, is_active AS "isActive", created_at AS "createdAt",
+         updated_at AS "updatedAt"
+       FROM suppliers
+       WHERE pharmacy_id = $1
+       ORDER BY is_active DESC, lower(name), id`,
+      [request.user.pharmacyId],
+    )
+    response.json(result.rows)
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.post('/api/owner/suppliers', requireOwner, async (request, response, next) => {
+  const parsed = supplierInput(request.body, { allowActive: true })
+  if (parsed.error) return response.status(400).json({ error: parsed.error })
+  const pharmacyId = request.user.pharmacyId
+  let client
+  try {
+    client = await pool.connect()
+    await client.query('BEGIN')
+    await client.query('SELECT id FROM pharmacies WHERE id = $1 FOR UPDATE', [pharmacyId])
+    const duplicate = await client.query(
+      `SELECT 1 FROM suppliers WHERE pharmacy_id = $1 AND lower(btrim(name)) = lower(btrim($2))`,
+      [pharmacyId, parsed.value.name],
+    )
+    if (duplicate.rowCount) throw new ApiError(409, 'A supplier with this name already exists.', 'SUPPLIER_EXISTS')
+    const result = await client.query(
+      `INSERT INTO suppliers
+         (pharmacy_id, name, contact_name, phone, email, address, gstin, is_active)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+       RETURNING id::int AS id, name, contact_name AS "contactName", phone, email,
+         address, gstin, is_active AS "isActive", created_at AS "createdAt",
+         updated_at AS "updatedAt"`,
+      [pharmacyId, parsed.value.name, parsed.value.contactName, parsed.value.phone,
+        parsed.value.email, parsed.value.address, parsed.value.gstin, parsed.value.isActive],
+    )
+    await client.query('COMMIT')
+    response.status(201).json(result.rows[0])
+  } catch (error) {
+    if (client) await rollbackTransaction(client)
+    if (error instanceof ApiError) {
+      return response.status(error.status).json({ error: error.message, code: error.code })
+    }
+    next(error)
+  } finally {
+    client?.release()
+  }
+})
+
+app.patch('/api/owner/suppliers/:id', requireOwner, async (request, response, next) => {
+  const id = Number(request.params.id)
+  if (!Number.isSafeInteger(id) || id < 1) return response.status(400).json({ error: 'Invalid supplier ID.' })
+  let client
+  try {
+    client = await pool.connect()
+    await client.query('BEGIN')
+    await client.query('SELECT id FROM pharmacies WHERE id = $1 FOR UPDATE', [request.user.pharmacyId])
+    const current = await client.query(
+      `SELECT id, name, contact_name AS "contactName", phone, email, address, gstin,
+         is_active AS "isActive"
+       FROM suppliers WHERE id = $1 AND pharmacy_id = $2 FOR UPDATE`,
+      [id, request.user.pharmacyId],
+    )
+    if (!current.rowCount) throw new ApiError(404, 'Supplier was not found.')
+    const body = request.body
+    if (
+      !body || typeof body !== 'object' || Array.isArray(body) ||
+      Object.keys(body).some((key) => !['name', 'contactName', 'phone', 'email', 'address', 'gstin', 'isActive'].includes(key))
+    ) throw new ApiError(400, 'The supplier includes unsupported fields.')
+    const merged = { ...current.rows[0] }
+    for (const key of ['name', 'contactName', 'phone', 'email', 'address', 'gstin', 'isActive']) {
+      if (Object.hasOwn(body, key)) merged[key] = body[key]
+    }
+    const parsed = supplierInput(merged, { allowActive: true })
+    if (parsed.error) throw new ApiError(400, parsed.error)
+    const duplicate = await client.query(
+      `SELECT 1 FROM suppliers
+       WHERE pharmacy_id = $1 AND id <> $2 AND lower(btrim(name)) = lower(btrim($3))`,
+      [request.user.pharmacyId, id, parsed.value.name],
+    )
+    if (duplicate.rowCount) throw new ApiError(409, 'A supplier with this name already exists.', 'SUPPLIER_EXISTS')
+    const result = await client.query(
+      `UPDATE suppliers SET name = $3, contact_name = $4, phone = $5, email = $6,
+         address = $7, gstin = $8, is_active = $9, updated_at = now()
+       WHERE id = $1 AND pharmacy_id = $2
+       RETURNING id::int AS id, name, contact_name AS "contactName", phone, email,
+         address, gstin, is_active AS "isActive", created_at AS "createdAt",
+         updated_at AS "updatedAt"`,
+      [id, request.user.pharmacyId, parsed.value.name, parsed.value.contactName,
+        parsed.value.phone, parsed.value.email, parsed.value.address, parsed.value.gstin,
+        parsed.value.isActive],
+    )
+    await client.query('COMMIT')
+    response.json(result.rows[0])
+  } catch (error) {
+    if (client) await rollbackTransaction(client)
+    if (error instanceof ApiError) {
+      return response.status(error.status).json({ error: error.message, code: error.code })
+    }
+    next(error)
+  } finally {
+    client?.release()
+  }
+})
+
+app.get('/api/owner/purchase-orders', requireOwner, async (request, response, next) => {
+  try {
+    response.json(await loadPurchaseOrders(pool, request.user.pharmacyId))
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.get('/api/owner/purchase-orders/:id', requireOwner, async (request, response, next) => {
+  const id = Number(request.params.id)
+  if (!Number.isSafeInteger(id) || id < 1) return response.status(400).json({ error: 'Invalid purchase order ID.' })
+  try {
+    const [order] = await loadPurchaseOrders(pool, request.user.pharmacyId, [id])
+    if (!order) return response.status(404).json({ error: 'Purchase order was not found.' })
+    response.json(order)
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.post('/api/owner/purchase-orders', requireOwner, async (request, response, next) => {
+  const parsed = purchaseOrderInput(request.body)
+  if (parsed.error) return response.status(400).json({ error: parsed.error })
+  const pharmacyId = request.user.pharmacyId
+  let client
+  try {
+    client = await pool.connect()
+    await client.query('BEGIN')
+    const supplier = await client.query(
+      `SELECT id FROM suppliers
+       WHERE id = $1 AND pharmacy_id = $2 AND is_active
+       FOR SHARE`,
+      [parsed.value.supplierId, pharmacyId],
+    )
+    if (!supplier.rowCount) throw new ApiError(404, 'Active supplier was not found for this pharmacy.')
+    const medicineIds = parsed.value.lines.map((line) => line.medicineId)
+    const medicines = await client.query(
+      `SELECT id FROM medicines
+       WHERE pharmacy_id = $1 AND is_active AND id = ANY($2::bigint[])
+       ORDER BY id FOR SHARE`,
+      [pharmacyId, medicineIds],
+    )
+    if (medicines.rowCount !== medicineIds.length) {
+      throw new ApiError(404, 'One or more medicines were not found in this pharmacy catalog.')
+    }
+    const poNumber = `PO-${Date.now().toString(36).toUpperCase()}-${randomBytes(4).toString('hex').toUpperCase()}`
+    const inserted = await client.query(
+      `INSERT INTO purchase_orders (pharmacy_id, supplier_id, po_number, created_by)
+       VALUES ($1, $2, $3, $4) RETURNING id::int AS id`,
+      [pharmacyId, parsed.value.supplierId, poNumber, request.user.id],
+    )
+    const orderId = inserted.rows[0].id
+    for (const line of parsed.value.lines) {
+      await client.query(
+        `INSERT INTO purchase_order_items
+           (purchase_order_id, pharmacy_id, medicine_id, ordered_quantity, quoted_unit_cost)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [orderId, pharmacyId, line.medicineId, line.orderedQuantity, line.quotedUnitCostCents / 100],
+      )
+    }
+    await client.query(
+      `INSERT INTO purchase_order_audit_events
+         (purchase_order_id, pharmacy_id, actor_user_id, action, details)
+       VALUES ($1, $2, $3, 'created', $4::jsonb)`,
+      [orderId, pharmacyId, request.user.id, JSON.stringify({ lineCount: parsed.value.lines.length })],
+    )
+    await client.query('COMMIT')
+    const [order] = await loadPurchaseOrders(pool, pharmacyId, [orderId])
+    response.status(201).json(order)
+  } catch (error) {
+    if (client) await rollbackTransaction(client)
+    if (error instanceof ApiError) {
+      return response.status(error.status).json({ error: error.message, code: error.code })
+    }
+    next(error)
+  } finally {
+    client?.release()
+  }
+})
+
+app.patch('/api/owner/purchase-orders/:id', requireOwner, async (request, response, next) => {
+  const id = Number(request.params.id)
+  if (!Number.isSafeInteger(id) || id < 1) return response.status(400).json({ error: 'Invalid purchase order ID.' })
+  const parsed = purchaseOrderInput(request.body)
+  if (parsed.error) return response.status(400).json({ error: parsed.error })
+  const pharmacyId = request.user.pharmacyId
+  let client
+  try {
+    client = await pool.connect()
+    await client.query('BEGIN')
+    const order = await client.query(
+      `SELECT id FROM purchase_orders WHERE id = $1 AND pharmacy_id = $2 AND status = 'draft' FOR UPDATE`,
+      [id, pharmacyId],
+    )
+    if (!order.rowCount) throw new ApiError(404, 'Editable draft purchase order was not found.')
+    const supplier = await client.query(
+      `SELECT id FROM suppliers WHERE id = $1 AND pharmacy_id = $2 AND is_active FOR SHARE`,
+      [parsed.value.supplierId, pharmacyId],
+    )
+    if (!supplier.rowCount) throw new ApiError(404, 'Active supplier was not found for this pharmacy.')
+    const medicineIds = parsed.value.lines.map((line) => line.medicineId)
+    const medicines = await client.query(
+      `SELECT id FROM medicines
+       WHERE pharmacy_id = $1 AND is_active AND id = ANY($2::bigint[])
+       ORDER BY id FOR SHARE`,
+      [pharmacyId, medicineIds],
+    )
+    if (medicines.rowCount !== medicineIds.length) {
+      throw new ApiError(404, 'One or more medicines were not found in this pharmacy catalog.')
+    }
+    await client.query(
+      `UPDATE purchase_orders SET supplier_id = $3, updated_at = now()
+       WHERE id = $1 AND pharmacy_id = $2`,
+      [id, pharmacyId, parsed.value.supplierId],
+    )
+    await client.query('DELETE FROM purchase_order_items WHERE purchase_order_id = $1 AND pharmacy_id = $2', [id, pharmacyId])
+    for (const line of parsed.value.lines) {
+      await client.query(
+        `INSERT INTO purchase_order_items
+           (purchase_order_id, pharmacy_id, medicine_id, ordered_quantity, quoted_unit_cost)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [id, pharmacyId, line.medicineId, line.orderedQuantity, line.quotedUnitCostCents / 100],
+      )
+    }
+    await client.query(
+      `INSERT INTO purchase_order_audit_events
+         (purchase_order_id, pharmacy_id, actor_user_id, action, details)
+       VALUES ($1, $2, $3, 'updated', $4::jsonb)`,
+      [id, pharmacyId, request.user.id, JSON.stringify({ lineCount: parsed.value.lines.length })],
+    )
+    await client.query('COMMIT')
+    const [updated] = await loadPurchaseOrders(pool, pharmacyId, [id])
+    response.json(updated)
+  } catch (error) {
+    if (client) await rollbackTransaction(client)
+    if (error instanceof ApiError) {
+      return response.status(error.status).json({ error: error.message, code: error.code })
+    }
+    next(error)
+  } finally {
+    client?.release()
+  }
+})
+
+async function transitionPurchaseOrder(request, response, next, action) {
+  const id = Number(request.params.id)
+  if (!Number.isSafeInteger(id) || id < 1) return response.status(400).json({ error: 'Invalid purchase order ID.' })
+  const body = request.body ?? {}
+  let reason = ''
+  if (action === 'reject') {
+    reason = typeof body.reason === 'string' ? body.reason.trim() : ''
+    if (Object.keys(body).some((key) => key !== 'reason') || !reason || reason.length > 500) {
+      return response.status(400).json({ error: 'A rejection reason up to 500 characters is required.' })
+    }
+  } else if (action === 'cancel') {
+    reason = typeof body.reason === 'string' ? body.reason.trim() : ''
+    if (Object.keys(body).some((key) => key !== 'reason') || reason.length > 500) {
+      return response.status(400).json({ error: 'The cancellation reason must be 500 characters or fewer.' })
+    }
+  } else if (Object.keys(body).length) {
+    return response.status(400).json({ error: 'This purchase-order action does not accept a request body.' })
+  }
+
+  const pharmacyId = request.user.pharmacyId
+  let client
+  try {
+    client = await pool.connect()
+    await client.query('BEGIN')
+    const order = await client.query(
+      `SELECT id, po_number AS "orderNumber", status, approval_status AS "approvalStatus"
+       FROM purchase_orders WHERE id = $1 AND pharmacy_id = $2 FOR UPDATE`,
+      [id, pharmacyId],
+    )
+    if (!order.rowCount) throw new ApiError(404, 'Purchase order was not found.')
+    const current = order.rows[0]
+    let updateSql
+    let values
+    if (action === 'submit') {
+      if (current.status !== 'draft') throw new ApiError(409, 'Only a draft purchase order can be submitted.', 'PURCHASE_ORDER_CONFLICT')
+      const lineCount = await client.query(
+        'SELECT count(*)::int AS count FROM purchase_order_items WHERE purchase_order_id = $1 AND pharmacy_id = $2',
+        [id, pharmacyId],
+      )
+      if (!lineCount.rows[0].count) throw new ApiError(409, 'Add at least one line before submitting the purchase order.', 'PURCHASE_ORDER_EMPTY')
+      updateSql = `UPDATE purchase_orders SET status = 'submitted', submitted_by = $3,
+        submitted_at = now(), updated_at = now() WHERE id = $1 AND pharmacy_id = $2`
+      values = [id, pharmacyId, request.user.id]
+    } else if (action === 'approve') {
+      if (current.status !== 'submitted' || current.approvalStatus !== 'pending') {
+        throw new ApiError(409, 'Only a submitted purchase order awaiting approval can be approved.', 'PURCHASE_ORDER_CONFLICT')
+      }
+      updateSql = `UPDATE purchase_orders SET status = 'ordered', approval_status = 'approved',
+        approved_by = $3, approved_at = now(), updated_at = now()
+        WHERE id = $1 AND pharmacy_id = $2`
+      values = [id, pharmacyId, request.user.id]
+    } else if (action === 'reject') {
+      if (current.status !== 'submitted' || current.approvalStatus !== 'pending') {
+        throw new ApiError(409, 'Only a submitted purchase order awaiting approval can be rejected.', 'PURCHASE_ORDER_CONFLICT')
+      }
+      updateSql = `UPDATE purchase_orders SET status = 'cancelled', approval_status = 'rejected',
+        rejection_reason = $3, updated_at = now() WHERE id = $1 AND pharmacy_id = $2`
+      values = [id, pharmacyId, reason]
+    } else {
+      if (!['draft', 'submitted', 'ordered'].includes(current.status)) {
+        throw new ApiError(409, 'This purchase order can no longer be cancelled.', 'PURCHASE_ORDER_CONFLICT')
+      }
+      const received = await client.query(
+        `SELECT COALESCE(sum(received_quantity), 0)::int AS quantity
+         FROM purchase_order_items WHERE purchase_order_id = $1 AND pharmacy_id = $2`,
+        [id, pharmacyId],
+      )
+      if (received.rows[0].quantity > 0) {
+        throw new ApiError(409, 'A purchase order with received stock cannot be cancelled.', 'PURCHASE_ORDER_RECEIVED')
+      }
+      updateSql = `UPDATE purchase_orders SET status = 'cancelled', rejection_reason = $3,
+        updated_at = now() WHERE id = $1 AND pharmacy_id = $2`
+      values = [id, pharmacyId, reason || null]
+    }
+
+    await client.query(updateSql, values)
+    await client.query(
+      `INSERT INTO purchase_order_audit_events
+         (purchase_order_id, pharmacy_id, actor_user_id, action, details)
+       VALUES ($1, $2, $3, $4, $5::jsonb)`,
+      [id, pharmacyId, request.user.id, {
+        submit: 'submitted',
+        approve: 'approved',
+        reject: 'rejected',
+        cancel: 'cancelled',
+      }[action],
+        JSON.stringify(reason ? { reason } : {})],
+    )
+    await client.query('COMMIT')
+    const [updated] = await loadPurchaseOrders(pool, pharmacyId, [id])
+    response.json(updated)
+  } catch (error) {
+    if (client) await rollbackTransaction(client)
+    if (error instanceof ApiError) {
+      return response.status(error.status).json({ error: error.message, code: error.code })
+    }
+    next(error)
+  } finally {
+    client?.release()
+  }
+}
+
+app.post('/api/owner/purchase-orders/:id/submit', requireOwner, (request, response, next) =>
+  transitionPurchaseOrder(request, response, next, 'submit'))
+app.post('/api/owner/purchase-orders/:id/approve', requireOwner, (request, response, next) =>
+  transitionPurchaseOrder(request, response, next, 'approve'))
+app.post('/api/owner/purchase-orders/:id/reject', requireOwner, (request, response, next) =>
+  transitionPurchaseOrder(request, response, next, 'reject'))
+app.post('/api/owner/purchase-orders/:id/cancel', requireOwner, (request, response, next) =>
+  transitionPurchaseOrder(request, response, next, 'cancel'))
+
+app.post('/api/owner/purchase-orders/:id/receive', requireOwner, async (request, response, next) => {
+  const id = Number(request.params.id)
+  if (!Number.isSafeInteger(id) || id < 1) return response.status(400).json({ error: 'Invalid purchase order ID.' })
+  const parsed = purchaseReceiptInput(request.body)
+  if (parsed.error) return response.status(400).json({ error: parsed.error })
+  const pharmacyId = request.user.pharmacyId
+  let client
+  try {
+    client = await pool.connect()
+    await client.query('BEGIN')
+    const order = await client.query(
+      `SELECT id, po_number AS "orderNumber", supplier_id AS "supplierId", status, approval_status AS "approvalStatus"
+       FROM purchase_orders WHERE id = $1 AND pharmacy_id = $2 FOR UPDATE`,
+      [id, pharmacyId],
+    )
+    if (!order.rowCount) throw new ApiError(404, 'Purchase order was not found.')
+    if (!['ordered', 'partially_received'].includes(order.rows[0].status) ||
+        order.rows[0].approvalStatus !== 'approved') {
+      throw new ApiError(409, 'Only an approved and ordered purchase order can receive stock.', 'PURCHASE_ORDER_CONFLICT')
+    }
+    const orderLines = await client.query(
+      `SELECT id::int AS id, medicine_id::int AS "medicineId",
+         ordered_quantity AS "orderedQuantity", received_quantity AS "receivedQuantity"
+       FROM purchase_order_items
+       WHERE purchase_order_id = $1 AND pharmacy_id = $2
+       ORDER BY medicine_id, id FOR UPDATE`,
+      [id, pharmacyId],
+    )
+    if (!orderLines.rowCount) throw new ApiError(409, 'This purchase order has no lines.', 'PURCHASE_ORDER_EMPTY')
+    const lineById = new Map(orderLines.rows.map((line) => [line.id, line]))
+    let subtotalCents = 0
+    for (const line of parsed.value.lines) {
+      const orderLine = lineById.get(line.purchaseOrderItemId)
+      if (!orderLine) throw new ApiError(404, 'A received line does not belong to this purchase order.')
+      if (line.quantity > orderLine.orderedQuantity - orderLine.receivedQuantity) {
+        throw new ApiError(409, 'Received quantity exceeds the outstanding purchase-order quantity.', 'RECEIPT_QUANTITY_EXCEEDED', {
+          purchaseOrderItemId: line.purchaseOrderItemId,
+          remainingQuantity: orderLine.orderedQuantity - orderLine.receivedQuantity,
+        })
+      }
+      const lineAmountCents = line.quantity * line.unitCostCents
+      if (!Number.isSafeInteger(lineAmountCents) || lineAmountCents > 999999999999) {
+        throw new ApiError(400, 'A received line total exceeds the supported invoice amount.')
+      }
+      subtotalCents += lineAmountCents
+    }
+    if (subtotalCents > 999999999999) {
+      throw new ApiError(400, 'The receipt subtotal exceeds the supported invoice amount.')
+    }
+    const varianceCents = parsed.value.invoiceTotalCents - subtotalCents - parsed.value.otherChargesCents
+    if (Math.abs(varianceCents) > 999999999999) {
+      throw new ApiError(400, 'Invoice reconciliation variance exceeds the supported amount.')
+    }
+    const medicineIds = [...new Set(parsed.value.lines.map((line) => lineById.get(line.purchaseOrderItemId).medicineId))]
+    const lockedMedicines = await client.query(
+      `SELECT id FROM medicines
+       WHERE pharmacy_id = $1 AND id = ANY($2::bigint[])
+       ORDER BY id FOR UPDATE`,
+      [pharmacyId, medicineIds],
+    )
+    if (lockedMedicines.rowCount !== medicineIds.length) {
+      throw new ApiError(409, 'A purchase-order medicine is no longer available in this pharmacy.')
+    }
+
+    const receiptNumber = `RC-${id}-${randomBytes(4).toString('hex').toUpperCase()}`
+    const reconciliationStatus = Math.abs(varianceCents) <= 1 ? 'balanced' : 'variance'
+    const receipt = await client.query(
+      `INSERT INTO purchase_order_receipts
+         (purchase_order_id, pharmacy_id, receipt_number, supplier_invoice_number,
+          supplier_invoice_date, supplier_invoice_total, item_subtotal, other_charges,
+          reconciliation_variance, reconciliation_status, reconciliation_note, received_by)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+       RETURNING id::int AS id`,
+      [id, pharmacyId, receiptNumber, parsed.value.supplierInvoiceNumber,
+        parsed.value.supplierInvoiceDate, parsed.value.invoiceTotalCents / 100,
+        subtotalCents / 100, parsed.value.otherChargesCents / 100,
+        varianceCents / 100, reconciliationStatus, parsed.value.reconciliationNote,
+        request.user.id],
+    )
+    const receiptId = receipt.rows[0].id
+    const auditLines = []
+    for (const line of parsed.value.lines) {
+      const orderLine = lineById.get(line.purchaseOrderItemId)
+      const batch = await client.query(
+        `INSERT INTO inventory_batches
+           (medicine_id, supplier_id, batch_number, quantity_received, quantity_remaining,
+            purchase_price, purchase_cost_known, expiry_date)
+         VALUES ($1, $2, $3, $4, $4, $5, true, $6)
+         RETURNING id::int AS id`,
+        [orderLine.medicineId, order.rows[0].supplierId, line.batchNumber, line.quantity,
+          line.unitCostCents / 100, line.expiryDate],
+      )
+      const stock = await client.query(
+        `UPDATE medicines SET stock = stock + $3, updated_at = now()
+         WHERE id = $1 AND pharmacy_id = $2 AND stock <= 2147483647 - $3
+         RETURNING id`,
+        [orderLine.medicineId, pharmacyId, line.quantity],
+      )
+      if (!stock.rowCount) throw new ApiError(409, 'The received quantity would exceed the medicine stock limit.', 'STOCK_LIMIT')
+      await client.query(
+        `UPDATE purchase_order_items SET received_quantity = received_quantity + $2
+         WHERE id = $1 AND pharmacy_id = $3`,
+        [line.purchaseOrderItemId, line.quantity, pharmacyId],
+      )
+      await client.query(
+        `INSERT INTO stock_movements
+           (medicine_id, inventory_batch_id, actor_user_id, movement_type, quantity_change, note)
+         VALUES ($1, $2, $3, 'purchase', $4, $5)`,
+        [orderLine.medicineId, batch.rows[0].id, request.user.id, line.quantity,
+          `PO ${order.rows[0].orderNumber}, invoice ${parsed.value.supplierInvoiceNumber}`],
+      )
+      await client.query(
+        `INSERT INTO purchase_order_receipt_items
+           (receipt_id, purchase_order_item_id, pharmacy_id, inventory_batch_id, quantity_received, unit_cost)
+         VALUES ($1, $2, $3, $4, $5, $6)`,
+        [receiptId, line.purchaseOrderItemId, pharmacyId, batch.rows[0].id,
+          line.quantity, line.unitCostCents / 100],
+      )
+      auditLines.push({
+        purchaseOrderItemId: line.purchaseOrderItemId,
+        medicineId: orderLine.medicineId,
+        quantity: line.quantity,
+        batchNumber: line.batchNumber,
+        inventoryBatchId: batch.rows[0].id,
+      })
+    }
+    const refreshedLines = await client.query(
+      `SELECT ordered_quantity, received_quantity
+       FROM purchase_order_items WHERE purchase_order_id = $1 AND pharmacy_id = $2`,
+      [id, pharmacyId],
+    )
+    const isComplete = refreshedLines.rows.every((line) => line.received_quantity === line.ordered_quantity)
+    const hasReceived = refreshedLines.rows.some((line) => line.received_quantity > 0)
+    const nextStatus = isComplete ? 'received' : hasReceived ? 'partially_received' : 'ordered'
+    await client.query(
+      `UPDATE purchase_orders SET status = $3, updated_at = now()
+       WHERE id = $1 AND pharmacy_id = $2`,
+      [id, pharmacyId, nextStatus],
+    )
+    await client.query(
+      `INSERT INTO purchase_order_audit_events
+         (purchase_order_id, pharmacy_id, actor_user_id, action, details)
+       VALUES ($1, $2, $3, 'received', $4::jsonb)`,
+      [id, pharmacyId, request.user.id, JSON.stringify({
+        receiptId,
+        receiptNumber,
+        supplierInvoiceNumber: parsed.value.supplierInvoiceNumber,
+        lines: auditLines,
+        invoiceVariance: varianceCents / 100,
+        reconciliationStatus,
+      })],
+    )
+    await client.query('COMMIT')
+    const [updated] = await loadPurchaseOrders(pool, pharmacyId, [id])
+    response.status(201).json({ order: updated, receiptId, receiptNumber })
+  } catch (error) {
+    if (client) await rollbackTransaction(client)
+    if (error instanceof ApiError) {
+      return response.status(error.status).json({ error: error.message, code: error.code, ...error.details })
+    }
+    if (error.code === '23505') {
+      return response.status(409).json({ error: 'That batch number is already recorded for this medicine.', code: 'BATCH_EXISTS' })
+    }
+    next(error)
+  } finally {
+    client?.release()
+  }
+})
+
+app.patch('/api/owner/purchase-orders/:id/receipts/:receiptId', requireOwner, async (request, response, next) => {
+  const orderId = Number(request.params.id)
+  const receiptId = Number(request.params.receiptId)
+  if (!Number.isSafeInteger(orderId) || orderId < 1 || !Number.isSafeInteger(receiptId) || receiptId < 1) {
+    return response.status(400).json({ error: 'Invalid purchase order or receipt ID.' })
+  }
+  const parsed = purchaseReceiptCorrectionInput(request.body)
+  if (parsed.error) return response.status(400).json({ error: parsed.error })
+  const pharmacyId = request.user.pharmacyId
+  let client
+  try {
+    client = await pool.connect()
+    await client.query('BEGIN')
+    const order = await client.query(
+      `SELECT id, po_number AS "orderNumber", status
+       FROM purchase_orders WHERE id = $1 AND pharmacy_id = $2 FOR UPDATE`,
+      [orderId, pharmacyId],
+    )
+    if (!order.rowCount) throw new ApiError(404, 'Purchase order was not found.')
+    if (!['ordered', 'partially_received', 'received'].includes(order.rows[0].status)) {
+      throw new ApiError(409, 'Receipts cannot be corrected for a cancelled or unapproved purchase order.', 'PURCHASE_ORDER_CONFLICT')
+    }
+    const receipt = await client.query(
+      `SELECT id, supplier_invoice_total::float8 AS "supplierInvoiceTotal",
+         other_charges::float8 AS "otherCharges"
+       FROM purchase_order_receipts
+       WHERE id = $1 AND purchase_order_id = $2 AND pharmacy_id = $3
+       FOR UPDATE`,
+      [receiptId, orderId, pharmacyId],
+    )
+    if (!receipt.rowCount) throw new ApiError(404, 'Receipt was not found for this purchase order.')
+    const scopedLines = await client.query(
+      `SELECT pri.id::int AS id, pri.purchase_order_item_id::int AS "purchaseOrderItemId",
+         pri.inventory_batch_id::int AS "inventoryBatchId", poi.medicine_id::int AS "medicineId"
+       FROM purchase_order_receipt_items pri
+       JOIN purchase_order_items poi
+         ON poi.id = pri.purchase_order_item_id AND poi.pharmacy_id = pri.pharmacy_id
+       WHERE pri.receipt_id = $1 AND pri.pharmacy_id = $2`,
+      [receiptId, pharmacyId],
+    )
+    const correctionIds = new Set(parsed.value.lines.map((line) => line.receiptItemId))
+    if (parsed.value.lines.some((line) => !scopedLines.rows.some((existing) => existing.id === line.receiptItemId))) {
+      throw new ApiError(404, 'A corrected receipt line was not found in this receipt.')
+    }
+    const medicineIds = [...new Set(scopedLines.rows.map((line) => line.medicineId))].sort((a, b) => a - b)
+    const lockedMedicines = await client.query(
+      `SELECT id::int AS id, stock FROM medicines
+       WHERE pharmacy_id = $1 AND id = ANY($2::bigint[])
+       ORDER BY id FOR UPDATE`,
+      [pharmacyId, medicineIds],
+    )
+    if (lockedMedicines.rowCount !== medicineIds.length) {
+      throw new ApiError(409, 'A receipt medicine is no longer available in this pharmacy.')
+    }
+    const stockByMedicine = new Map(lockedMedicines.rows.map((medicine) => [medicine.id, medicine.stock]))
+    const lockedLines = await client.query(
+      `SELECT pri.id::int AS id, pri.purchase_order_item_id::int AS "purchaseOrderItemId",
+         pri.inventory_batch_id::int AS "inventoryBatchId",
+         pri.quantity_received AS "oldQuantity", pri.unit_cost::float8 AS "unitCost",
+         poi.medicine_id::int AS "medicineId", poi.ordered_quantity AS "orderedQuantity",
+         poi.received_quantity AS "orderReceivedQuantity",
+         ib.quantity_received AS "batchReceivedQuantity",
+         ib.quantity_remaining AS "batchRemainingQuantity"
+       FROM purchase_order_receipt_items pri
+       JOIN purchase_order_items poi
+         ON poi.id = pri.purchase_order_item_id AND poi.pharmacy_id = pri.pharmacy_id
+       JOIN inventory_batches ib ON ib.id = pri.inventory_batch_id
+       WHERE pri.receipt_id = $1 AND pri.pharmacy_id = $2
+       ORDER BY poi.medicine_id, pri.id
+       FOR UPDATE OF pri, poi, ib`,
+      [receiptId, pharmacyId],
+    )
+    const lineById = new Map(lockedLines.rows.map((line) => [line.id, line]))
+    const correctionById = new Map(parsed.value.lines.map((line) => [line.receiptItemId, line.quantity]))
+    const changes = []
+    for (const receiptLineId of correctionIds) {
+      const line = lineById.get(receiptLineId)
+      const newQuantity = correctionById.get(receiptLineId)
+      const delta = newQuantity - line.oldQuantity
+      const nextOrderReceived = line.orderReceivedQuantity + delta
+      if (nextOrderReceived < 0 || nextOrderReceived > line.orderedQuantity) {
+        throw new ApiError(409, 'Corrected quantity would exceed the purchase-order quantity.', 'RECEIPT_QUANTITY_EXCEEDED')
+      }
+      if (delta < 0 && line.batchRemainingQuantity < -delta) {
+        throw new ApiError(409, 'Cannot reverse stock that has already been sold or otherwise consumed.', 'RECEIPT_STOCK_CONSUMED', {
+          receiptItemId: receiptLineId,
+          reversibleQuantity: line.batchRemainingQuantity,
+        })
+      }
+      const nextStock = stockByMedicine.get(line.medicineId) + delta
+      if (nextStock < 0 || nextStock > 2147483647) {
+        throw new ApiError(409, 'The receipt correction would exceed the medicine stock limit.', 'STOCK_LIMIT')
+      }
+      stockByMedicine.set(line.medicineId, nextStock)
+      changes.push({ line, newQuantity, delta })
+    }
+
+    const auditLines = []
+    for (const { line, newQuantity, delta } of changes) {
+      if (delta !== 0) {
+        await client.query(
+          `UPDATE inventory_batches
+           SET quantity_received = quantity_received + $2,
+               quantity_remaining = quantity_remaining + $2
+           WHERE id = $1`,
+          [line.inventoryBatchId, delta],
+        )
+        await client.query(
+          `UPDATE medicines SET stock = stock + $3, updated_at = now()
+           WHERE id = $1 AND pharmacy_id = $2`,
+          [line.medicineId, pharmacyId, delta],
+        )
+        await client.query(
+          `INSERT INTO stock_movements
+             (medicine_id, inventory_batch_id, actor_user_id, movement_type, quantity_change, note)
+           VALUES ($1, $2, $3, 'adjustment', $4, $5)`,
+          [line.medicineId, line.inventoryBatchId, request.user.id, delta,
+            `PO ${order.rows[0].orderNumber} receipt correction: ${parsed.value.reconciliationNote}`],
+        )
+        await client.query(
+          `UPDATE purchase_order_items SET received_quantity = received_quantity + $2
+           WHERE id = $1 AND pharmacy_id = $3`,
+          [line.purchaseOrderItemId, delta, pharmacyId],
+        )
+        await client.query(
+          `UPDATE purchase_order_receipt_items SET quantity_received = $2 WHERE id = $1`,
+          [line.id, newQuantity],
+        )
+      }
+      auditLines.push({
+        receiptItemId: line.id,
+        purchaseOrderItemId: line.purchaseOrderItemId,
+        medicineId: line.medicineId,
+        oldQuantity: line.oldQuantity,
+        newQuantity,
+        quantityChange: delta,
+      })
+    }
+
+    const subtotal = await client.query(
+      `SELECT COALESCE(sum(quantity_received * unit_cost), 0)::numeric AS subtotal
+       FROM purchase_order_receipt_items
+       WHERE receipt_id = $1 AND pharmacy_id = $2`,
+      [receiptId, pharmacyId],
+    )
+    if (Number(subtotal.rows[0].subtotal) > 9999999999.99) {
+      throw new ApiError(400, 'Corrected receipt subtotal exceeds the supported invoice amount.')
+    }
+    const subtotalCents = priceToCents(subtotal.rows[0].subtotal)
+    const invoiceTotalCents = parsed.value.supplierInvoiceTotalCents ??
+      priceToCents(receipt.rows[0].supplierInvoiceTotal)
+    const otherChargesCents = parsed.value.otherChargesCents ??
+      priceToCents(receipt.rows[0].otherCharges)
+    const varianceCents = invoiceTotalCents - subtotalCents - otherChargesCents
+    if (Math.abs(varianceCents) > 999999999999) {
+      throw new ApiError(400, 'Invoice reconciliation variance exceeds the supported amount.')
+    }
+    const reconciliationStatus = Math.abs(varianceCents) <= 1 ? 'balanced' : 'variance'
+    await client.query(
+      `UPDATE purchase_order_receipts
+       SET item_subtotal = $3, supplier_invoice_total = $4, other_charges = $5,
+           reconciliation_variance = $6, reconciliation_status = $7,
+           reconciliation_note = $8
+       WHERE id = $1 AND pharmacy_id = $2`,
+      [receiptId, pharmacyId, subtotalCents / 100, invoiceTotalCents / 100,
+        otherChargesCents / 100, varianceCents / 100, reconciliationStatus,
+        parsed.value.reconciliationNote],
+    )
+    const orderLines = await client.query(
+      `SELECT ordered_quantity, received_quantity
+       FROM purchase_order_items WHERE purchase_order_id = $1 AND pharmacy_id = $2`,
+      [orderId, pharmacyId],
+    )
+    const isComplete = orderLines.rows.every((line) => line.received_quantity === line.ordered_quantity)
+    const hasReceived = orderLines.rows.some((line) => line.received_quantity > 0)
+    const nextStatus = isComplete ? 'received' : hasReceived ? 'partially_received' : 'ordered'
+    await client.query(
+      `UPDATE purchase_orders SET status = $3, updated_at = now()
+       WHERE id = $1 AND pharmacy_id = $2`,
+      [orderId, pharmacyId, nextStatus],
+    )
+    await client.query(
+      `INSERT INTO purchase_order_audit_events
+         (purchase_order_id, pharmacy_id, actor_user_id, action, details)
+       VALUES ($1, $2, $3, 'receipt_corrected', $4::jsonb)`,
+      [orderId, pharmacyId, request.user.id, JSON.stringify({
+        receiptId,
+        lines: auditLines,
+        reconciliationNote: parsed.value.reconciliationNote,
+        invoiceVariance: varianceCents / 100,
+      })],
+    )
+    await client.query('COMMIT')
+    const [updated] = await loadPurchaseOrders(pool, pharmacyId, [orderId])
+    response.json(updated)
+  } catch (error) {
+    if (client) await rollbackTransaction(client)
+    if (error instanceof ApiError) {
+      return response.status(error.status).json({ error: error.message, code: error.code, ...error.details })
+    }
+    next(error)
+  } finally {
+    client?.release()
+  }
+})
+
 app.get('/api/owner/stock-movements', requireOwner, async (request, response, next) => {
   try {
     const result = await pool.query(
       `SELECT sm.id::int AS id, sm.movement_type AS type, sm.quantity_change AS "quantityChange",
-        sm.note, sm.created_at AS "createdAt", m.id::int AS "medicineId",
+        sm.note, sm.created_at AS "createdAt", sm.actor_user_id::int AS "actorUserId",
+        actor.full_name AS "actorName", actor.email AS "actorEmail", m.id::int AS "medicineId",
         m.name AS "medicineName", m.sku
        FROM stock_movements sm
        JOIN medicines m ON m.id = sm.medicine_id
+       LEFT JOIN user_accounts actor ON actor.id = sm.actor_user_id
        WHERE m.pharmacy_id = $1
        ORDER BY sm.created_at DESC, sm.id DESC
        LIMIT 100`,
@@ -5680,9 +8714,9 @@ async function declineOwnerOrder(request, response, next) {
       if (!restoredBatch.rowCount) throw new Error(`Original inventory batch ${allocation.batchId} was not found.`)
       await client.query(
         `INSERT INTO stock_movements
-          (medicine_id, inventory_batch_id, movement_type, quantity_change, note)
-         VALUES ($1, $2, 'return', $3, $4)`,
-        [allocation.medicineId, allocation.batchId, allocation.quantity, `Order ${id} declined: ${reason}`],
+          (medicine_id, inventory_batch_id, actor_user_id, movement_type, quantity_change, note)
+         VALUES ($1, $2, $3, 'return', $4, $5)`,
+        [allocation.medicineId, allocation.batchId, request.user.id, allocation.quantity, `Order ${id} declined: ${reason}`],
       )
     }
     for (const [medicineId, quantity] of allocatedByMedicine) {
@@ -5905,7 +8939,7 @@ async function purgeExpiredPrescriptionFiles() {
     client = await pool.connect()
     await client.query('BEGIN')
     const expired = await client.query(
-      `SELECT id, storage_key
+      `SELECT id, storage_key, storage_provider
        FROM prescriptions
        WHERE storage_key IS NOT NULL AND retention_until <= CURRENT_DATE
        ORDER BY retention_until, id
@@ -5914,7 +8948,12 @@ async function purgeExpiredPrescriptionFiles() {
     )
     for (const prescription of expired.rows) {
       try {
-        await unlink(await ensurePrivatePrescriptionStorage(prescription.storage_key))
+        if (prescription.storage_provider === 's3') {
+          if (!objectStorage) throw new ApiError(503, 'Prescription storage is not available.', 'OBJECT_STORAGE_UNAVAILABLE')
+          await objectStorage.delete(prescription.storage_key)
+        } else {
+          await unlink(await ensurePrivatePrescriptionStorage(prescription.storage_key))
+        }
       } catch (error) {
         if (error.code !== 'ENOENT') throw error
       }
@@ -5941,7 +8980,7 @@ async function purgeExpiredPrescriptionFiles() {
 }
 
 app.use((error, _request, response, _next) => {
-  console.error('Pharma Plus API error:', error)
+  console.error('Pharma Plus API request failed:', safeErrorDetails(error))
   if (error instanceof multer.MulterError) {
     const status = error.code === 'LIMIT_FILE_SIZE' ? 413 : 400
     return response.status(status).json({
@@ -5955,6 +8994,10 @@ app.use((error, _request, response, _next) => {
   }
   if (error.status === 404) {
     return response.status(404).json({ error: 'The requested product image was not found.' })
+  }
+  if (error.name === 'NoSuchKey' || error.name === 'NotFound' ||
+      error.$metadata?.httpStatusCode === 404) {
+    return response.status(404).json({ error: 'The requested stored file was not found.' })
   }
   if (error.code === '23505') {
     return response.status(409).json({ error: 'That SKU or category already exists.' })
@@ -6130,40 +9173,70 @@ async function processMedicineAlerts() {
     await client.query('COMMIT')
   } catch (error) {
     if (client) await rollbackTransaction(client)
-    console.error('Medicine reminder/stock alert check failed:', error)
+    console.error('Medicine reminder/stock alert check failed:', safeErrorDetails(error))
   } finally {
     client?.release()
   }
 }
 
 try {
+  logTestStartup('checking disposable database identity')
+  if (process.env.PHARMA_TEST_EXPECTED_DATABASE || process.env.PHARMA_TEST_RUN_ID) {
+    await assertTestDatabaseIdentity(
+      pool,
+      process.env.PHARMA_TEST_EXPECTED_DATABASE,
+      process.env.PHARMA_TEST_RUN_ID,
+    )
+  }
+  logTestStartup('database identity confirmed')
+  await assertRuntimeDatabaseIdentity(pool)
+  if (objectStorage) await objectStorage.checkReady()
   await ensureAdminAccount()
+  logTestStartup('admin initialization complete')
   await pool.query('SELECT 1')
-  void purgeExpiredPrescriptionFiles().catch((error) => console.error('Prescription retention cleanup failed:', error))
+  logTestStartup('database connectivity confirmed')
+  void purgeExpiredPrescriptionFiles().catch((error) => console.error('Prescription retention cleanup failed:', safeErrorDetails(error)))
   const retentionTimer = setInterval(
-    () => void purgeExpiredPrescriptionFiles().catch((error) => console.error('Prescription retention cleanup failed:', error)),
+    () => void purgeExpiredPrescriptionFiles().catch((error) => console.error('Prescription retention cleanup failed:', safeErrorDetails(error))),
     60 * 60 * 1000,
   )
   retentionTimer.unref()
   await prepareDeliveryCodes()
+  logTestStartup('delivery-code preparation complete')
   const reminderTimer = setInterval(
     () => void processMedicineAlerts(),
     60 * 1000,
   )
   reminderTimer.unref()
-  app.listen(port, '127.0.0.1', () => {
-    console.log(`Pharma Plus API listening on http://127.0.0.1:${port}`)
+  const httpServer = app.listen(port, apiBindHost, () => {
+    console.log(`Pharma Plus API listening on http://${apiBindHost}:${port}`)
+    logTestStartup('HTTP listener ready')
   })
+  let shuttingDown = false
+  const shutdown = (signal) => {
+    if (shuttingDown) return
+    shuttingDown = true
+    console.log(`Pharma Plus API received ${signal}; shutting down gracefully`)
+    httpServer.close(async () => {
+      await pool.end()
+      process.exit(0)
+    })
+    setTimeout(() => {
+      void pool.end().finally(() => process.exit(1))
+    }, 10_000).unref()
+  }
+  process.once('SIGTERM', () => shutdown('SIGTERM'))
+  process.once('SIGINT', () => shutdown('SIGINT'))
   if (mobileLanEnabled) {
     const keyPath = fileURLToPath(new URL('../.devcerts/server.key', import.meta.url))
     const certPath = fileURLToPath(new URL('../.devcerts/server.crt', import.meta.url))
     const [key, cert] = await Promise.all([readFile(keyPath), readFile(certPath)])
-    createHttpsServer({ key, cert }, app).listen(mobilePort, '0.0.0.0', () => {
-      console.log(`Secure mobile API listening on https://0.0.0.0:${mobilePort}`)
+    createHttpsServer({ key, cert }, app).listen(mobilePort, mobileApiBindHost, () => {
+      console.log(`Secure mobile API listening on https://${mobileApiBindHost}:${mobilePort}`)
     })
   }
 } catch (error) {
-  console.error('Could not start the Pharma Plus API. Check the PostgreSQL connection and mobile TLS certificate:', error)
+  console.error('Could not start the Pharma Plus API:', safeErrorDetails(error))
   await pool.end()
   process.exitCode = 1
 }

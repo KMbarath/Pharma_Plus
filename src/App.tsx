@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
-import { motion } from 'framer-motion'
+import { createPortal } from 'react-dom'
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import ArrowLeft from 'lucide-react/icons/arrow-left'
 import ArrowUpRight from 'lucide-react/icons/arrow-up-right'
 import BadgeAlert from 'lucide-react/icons/badge-alert'
@@ -23,10 +24,14 @@ import ClipboardList from 'lucide-react/icons/clipboard-list'
 import LogOut from 'lucide-react/icons/log-out'
 import LogIn from 'lucide-react/icons/log-in'
 import LayoutGrid from 'lucide-react/icons/layout-grid'
+import MoreHorizontal from 'lucide-react/icons/more-horizontal'
 import PackageCheck from 'lucide-react/icons/package-check'
 import MapPin from 'lucide-react/icons/map-pin'
 import Phone from 'lucide-react/icons/phone'
 import Mail from 'lucide-react/icons/mail'
+import MessageCircle from 'lucide-react/icons/message-circle'
+import ImagePlus from 'lucide-react/icons/image-plus'
+import Send from 'lucide-react/icons/send'
 import CalendarDays from 'lucide-react/icons/calendar-days'
 import Package from 'lucide-react/icons/package'
 import CircleCheck from 'lucide-react/icons/circle-check'
@@ -95,6 +100,7 @@ type InventoryRecord = {
   price: number
   stock: number
   availableQuantity: number
+  availableStock?: number
   reorderLevel: number
   expiry: string | null
   sku: string | null
@@ -117,6 +123,9 @@ type StockMovement = {
   quantityChange: number
   note: string | null
   createdAt: string
+  actorUserId: number | null
+  actorName: string | null
+  actorEmail: string | null
   medicineId: number
   medicineName: string
   sku: string | null
@@ -149,6 +158,143 @@ type InventoryCountLine = {
   countedSellableQuantity: string
 }
 
+type SupplierRecord = {
+  id: number
+  name: string
+  contactName: string | null
+  phone: string | null
+  email: string | null
+  address: string | null
+  gstin: string | null
+  isActive: boolean
+}
+
+type PurchaseOrderLine = {
+  id: number
+  medicineId: number
+  medicineName: string
+  orderedQuantity: number
+  receivedQuantity: number
+  remainingQuantity: number
+  quotedUnitCost: number
+}
+
+type PurchaseOrderReceipt = {
+  id: number
+  receiptNumber: string
+  supplierInvoiceNumber: string
+  supplierInvoiceDate: string
+  supplierInvoiceTotal: number
+  itemSubtotal: number
+  otherCharges: number
+  reconciliationVariance: number
+  reconciliationStatus: string
+  reconciliationNote: string | null
+  receivedAt: string
+  lines: Array<{
+    id: number
+    medicineName: string
+    batchNumber: string
+    quantity: number
+    unitCost: number
+    expiryDate: string | null
+  }>
+}
+
+type PurchaseOrderRecord = {
+  id: number
+  orderNumber: string
+  status: string
+  approvalStatus: string
+  supplierId: number
+  supplierName: string
+  supplierPhone: string | null
+  supplierEmail: string | null
+  createdAt: string
+  submittedAt: string | null
+  approvedAt: string | null
+  rejectionReason: string | null
+  lines: PurchaseOrderLine[]
+  receipts: PurchaseOrderReceipt[]
+}
+
+type OwnerFinanceRow = {
+  periodStart: string | null
+  channel: 'ONLINE' | 'POS'
+  orderCount: number
+  paidOrderCount: number
+  pendingOrderCount: number
+  failedOrderCount: number
+  refundedOrderCount: number
+  paidMerchandiseRevenue: number
+  paidDiscounts: number
+  paidTax: number
+  paidDeliveryFees: number
+  pendingAmount: number
+  failedAmount: number
+  refundedAmount: number
+  cogs: number | null
+  grossProfit: number | null
+  grossMarginPercent: number | null
+}
+
+type OwnerFinanceTotals = Omit<OwnerFinanceRow, 'periodStart' | 'channel'>
+
+type OwnerInvoice = {
+  id: number
+  orderId: number
+  orderNumber: string
+  channel: 'ONLINE' | 'POS'
+  paymentStatus: string
+  invoiceNumber: string
+  currency: string
+  subtotal: number
+  discountAmount: number
+  discountCode: string | null
+  taxAmount: number
+  deliveryFee: number
+  total: number
+  issuedAt: string
+  customerName: string | null
+}
+
+type OwnerInvoiceDetails = OwnerInvoice & {
+  taxBreakdown: Array<{ rate: number; taxableAmount: number; taxAmount: number }>
+  items: Array<{
+    medicineId: number | null
+    name: string
+    sku: string | null
+    hsnCode: string | null
+    quantity: number
+    quantityUnit: string
+    packQuantity: number | null
+    packUnit: string | null
+    baseUnitQuantity: number | null
+    unitPrice: number
+    discountAmount: number
+    taxableAmount: number
+    gstRate: number
+    taxAmount: number
+    lineTotal: number
+  }>
+  pharmacy: Record<string, string | null>
+  customer: Record<string, string | null>
+}
+
+type OwnerDiscount = {
+  id: number
+  code: string
+  campaignName: string | null
+  description: string | null
+  discountType: 'percentage' | 'fixed'
+  discountValue: number
+  minimumOrder: number
+  startsAt: string | null
+  expiresAt: string | null
+  isActive: boolean
+  createdAt: string
+}
+
 type StockMovementSummary = StockMovement & {
   changeCount: number
 }
@@ -164,7 +310,7 @@ function summarizeRecentStockMovements(movements: StockMovement[]): StockMovemen
     }
 
     const timestamp = Date.parse(movement.createdAt)
-    const key = `${movement.medicineId}:${movement.type}:${movement.note ?? ''}`
+    const key = `${movement.medicineId}:${movement.type}:${movement.note ?? ''}:${movement.actorUserId ?? 'unknown'}`
     const existing = adjustmentGroups.get(key)
     const previousTimestamp = existing ? Date.parse(existing.createdAt) : Number.NaN
     if (
@@ -219,11 +365,14 @@ type StockReceiptForm = {
   expiryDate: string
 }
 
-type AccountRole = 'customer' | 'pharmacy_owner' | 'admin'
+type StaffRole = 'cashier' | 'inventory' | 'pharmacist'
+type AccountRole = 'customer' | 'pharmacy_owner' | 'pharmacy_staff' | 'admin'
 
 type AccountUser = {
   id: number
   role: AccountRole
+  staffRole: StaffRole | null
+  mustChangePassword: boolean
   fullName: string
   email: string
   phone: string | null
@@ -239,6 +388,7 @@ type AccountUser = {
 
 type AccountSession = {
   token: string
+  expiresAt?: string
   user: AccountUser
 }
 
@@ -253,6 +403,21 @@ type CustomerAddress = {
   latitude: number | null
   longitude: number | null
   isDefault: boolean
+}
+
+type PharmacyStaffRecord = {
+  id: number
+  fullName: string
+  email: string
+  phone: string | null
+  role: StaffRole
+  isActive: boolean
+  pharmacistRegistrationNumber: string | null
+  credentialStatus: 'not_required' | 'pending' | 'verified' | 'rejected'
+  credentialVerifiedAt: string | null
+  credentialVerificationNote: string | null
+  createdAt: string
+  updatedAt: string
 }
 
 type PrescriptionItem = {
@@ -282,6 +447,37 @@ type PharmacyChoice = {
   name: string
   city: string | null
   state: string | null
+}
+
+type MedicineEnquiryAttachment = {
+  id: number
+  mimeType: string
+  fileSize: number
+  createdAt: string
+}
+
+type MedicineEnquiryMessage = {
+  id: number
+  body: string
+  senderRole: AccountRole
+  senderName: string
+  createdAt: string
+  attachments: MedicineEnquiryAttachment[]
+}
+
+type MedicineEnquirySummary = {
+  id: number
+  status: 'open' | 'answered'
+  createdAt: string
+  updatedAt: string
+  pharmacyName: string
+  lastMessage: string | null
+  lastSenderRole: AccountRole | null
+  messageCount: number
+}
+
+type MedicineEnquiry = Omit<MedicineEnquirySummary, 'lastMessage' | 'lastSenderRole' | 'messageCount'> & {
+  messages: MedicineEnquiryMessage[]
 }
 
 type ProductComparisonListing = {
@@ -493,6 +689,7 @@ type CheckoutQuote = {
 }
 
 const SESSION_STORAGE_KEY = 'pharma-plus-session-token'
+const SESSION_EXPIRY_KEY = 'pharma-plus-session-expires-at'
 
 type CustomerProfile = {
   user: AccountUser
@@ -546,6 +743,22 @@ type SessionResponse = {
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? ''
 const apiUrl = (path: string) => `${API_BASE_URL}${path}`
+const normalizeMobileNumber = (value: string) => value.replace(/\D/g, '').slice(0, 10)
+const mobileNetworkHelp = API_BASE_URL
+  ? 'Check that your phone and the Mac running the Pharma Plus API are on the same Wi-Fi, then start `npm run api:mobile` on the Mac.'
+  : 'Check that the Pharma Plus API is running and accessible.'
+
+async function apiFetch(path: string, init: RequestInit = {}) {
+  try {
+    return await fetch(apiUrl(path), init)
+  } catch (error) {
+    if (error instanceof TypeError) {
+      throw new Error(`Cannot reach the Pharma Plus API. ${mobileNetworkHelp}`)
+    }
+    throw error
+  }
+}
+
 const productImageSource = (imageUrl: string | null | undefined) => {
   if (!imageUrl) return '/pharma-plus-icon.png'
   if (/^(https?:|data:|blob:)/i.test(imageUrl)) return imageUrl
@@ -611,12 +824,13 @@ const sessionStorageToken = () => localStorage.getItem(SESSION_STORAGE_KEY)
 
 function saveAccountSession(session: AccountSession) {
   localStorage.setItem(SESSION_STORAGE_KEY, session.token)
+  if (session.expiresAt) localStorage.setItem(SESSION_EXPIRY_KEY, session.expiresAt)
 }
 
 function authenticatedApiFetch(path: string, token: string, init: RequestInit = {}) {
   const headers = new Headers(init.headers)
   headers.set('Authorization', `Bearer ${token}`)
-  return fetch(apiUrl(path), { ...init, headers })
+  return apiFetch(path, { ...init, headers })
 }
 
 function getOrderIdempotencyKey(customerId: number, cart: CartItem[], paymentMethod: string) {
@@ -652,8 +866,9 @@ function ownerApiFetch(path: string, token: string, init: RequestInit = {}) {
   return authenticatedApiFetch(path, token, init)
 }
 
-function useRetryingPolling(load: () => Promise<boolean>) {
+function useRetryingPolling(load: () => Promise<boolean>, enabled = true) {
   useEffect(() => {
+    if (!enabled) return
     let cancelled = false
     let timer = 0
     let retryDelay = 2000
@@ -675,13 +890,14 @@ function useRetryingPolling(load: () => Promise<boolean>) {
       cancelled = true
       window.clearTimeout(timer)
     }
-  }, [load])
+  }, [enabled, load])
 }
 
 function useUnreadNotificationCount(
   path: string,
   token: string,
   fetcher: typeof authenticatedApiFetch,
+  enabled = true,
 ) {
   const [unreadCount, setUnreadCount] = useState(0)
   const [error, setError] = useState('')
@@ -698,7 +914,7 @@ function useUnreadNotificationCount(
       return false
     }
   }, [fetcher, path, token])
-  useRetryingPolling(loadUnreadCount)
+  useRetryingPolling(loadUnreadCount, enabled)
   return { unreadCount, error }
 }
 
@@ -750,15 +966,30 @@ const categories = [
   { name: 'Medical Devices', icon: '🩺' },
 ]
 
-const sidebarItems: Array<{ label: string; icon: LucideIcon }> = [
-  { label: 'Home', icon: LayoutGrid },
-  { label: 'Orders', icon: ClipboardList },
-  { label: 'Prescriptions', icon: ClipboardList },
-  { label: 'Notifications', icon: BellRing },
-  { label: 'Medicines', icon: Pill },
-  { label: 'Delivery', icon: Truck },
-  { label: 'Verification', icon: BadgeAlert },
+type OwnerNavigationItem = {
+  label: string
+  section: string
+  icon: LucideIcon
+  group?: 'business' | 'clinical'
+}
+
+const sidebarItems: OwnerNavigationItem[] = [
+  { label: 'Home', section: 'home', icon: LayoutGrid },
+  { label: 'Orders', section: 'orders', icon: ClipboardList },
+  { label: 'Inventory', section: 'medicines', icon: Pill },
+  { label: 'POS', section: 'pos', icon: ShoppingBag },
+  { label: 'Finance', section: 'finance', icon: ClipboardList, group: 'business' },
+  { label: 'Prescriptions', section: 'prescriptions', icon: ClipboardList, group: 'clinical' },
+  { label: 'Medicine enquiries', section: 'medicine-enquiries', icon: MessageCircle, group: 'clinical' },
+  { label: 'Notifications', section: 'notifications', icon: BellRing, group: 'clinical' },
+  { label: 'Suppliers', section: 'suppliers', icon: Users, group: 'business' },
+  { label: 'Purchases', section: 'purchases', icon: PackageCheck, group: 'business' },
+  { label: 'Delivery', section: 'delivery', icon: Truck, group: 'business' },
+  { label: 'Verification', section: 'verification', icon: BadgeAlert, group: 'clinical' },
+  { label: 'Staff', section: 'staff', icon: Users, group: 'clinical' },
 ]
+
+const mobilePrimarySections = new Set(['home', 'orders', 'medicines', 'pos'])
 
 const customerTabs = ['Home', 'Search', 'Favorites', 'Cart', 'Profile']
 
@@ -776,9 +1007,9 @@ function App() {
   const refreshCatalog = async () => {
     try {
       const [medicinesResponse, categoriesResponse, pharmaciesResponse] = await Promise.all([
-        fetch(apiUrl('/api/catalog/medicines')),
-        fetch(apiUrl('/api/catalog/categories')),
-        fetch(apiUrl('/api/catalog/pharmacies')),
+        apiFetch('/api/catalog/medicines'),
+        apiFetch('/api/catalog/categories'),
+        apiFetch('/api/catalog/pharmacies'),
       ])
       const [medicinesResult, categoriesResult, pharmaciesResult] = await Promise.all([
         medicinesResponse.json(),
@@ -1063,6 +1294,13 @@ function ApplicationRoutes({
         setAuthReady(true)
         return
       }
+      const expiresAt = localStorage.getItem(SESSION_EXPIRY_KEY)
+      if (expiresAt && new Date(expiresAt).getTime() <= Date.now()) {
+        localStorage.removeItem(SESSION_STORAGE_KEY)
+        localStorage.removeItem(SESSION_EXPIRY_KEY)
+        setAuthReady(true)
+        return
+      }
       try {
         const response = await authenticatedApiFetch('/api/auth/session', token)
         const result = await response.json().catch(() => {
@@ -1070,6 +1308,7 @@ function ApplicationRoutes({
         }) as SessionResponse
         if (response.status === 401) {
           localStorage.removeItem(SESSION_STORAGE_KEY)
+          localStorage.removeItem(SESSION_EXPIRY_KEY)
           return
         }
         if (!response.ok) throw new Error(result.error || 'Could not restore your sign-in.')
@@ -1099,7 +1338,12 @@ function ApplicationRoutes({
     }
     setAccountSession(session)
     setAuthError('')
-    navigate(session.user.role === 'pharmacy_owner' ? '/dashboard' : '/', { replace: true })
+    navigate(
+      session.user.role === 'pharmacy_owner' || session.user.role === 'pharmacy_staff'
+        ? '/dashboard'
+        : '/',
+      { replace: true },
+    )
   }
 
   const signOut = async () => {
@@ -1112,6 +1356,7 @@ function ApplicationRoutes({
       }
     }
     localStorage.removeItem(SESSION_STORAGE_KEY)
+    localStorage.removeItem(SESSION_EXPIRY_KEY)
     setCustomerSettings(defaultCustomerSettings)
     setAccountSession(null)
     navigate('/welcome', { replace: true })
@@ -1146,7 +1391,24 @@ function ApplicationRoutes({
     return <AdminPage session={accountSession} onSignOut={() => void signOut()} />
   }
 
-  if (accountSession.user.role === 'pharmacy_owner') {
+  if (accountSession.user.role === 'pharmacy_staff' && accountSession.user.mustChangePassword) {
+    return (
+      <div className="app-shell auth-shell">
+        <div className="app-frame auth-frame">
+          <StaffPasswordChangeGate
+            session={accountSession}
+            onUpdated={(session) => {
+              saveAccountSession(session)
+              setAccountSession(session)
+            }}
+            onSignOut={() => void signOut()}
+          />
+        </div>
+      </div>
+    )
+  }
+
+  if (accountSession.user.role === 'pharmacy_owner' || accountSession.user.role === 'pharmacy_staff') {
     return (
       <div className="app-shell owner-app-shell">
         <div className="app-frame owner-app-frame">
@@ -1173,6 +1435,7 @@ function ApplicationRoutes({
             element={
               <CustomerHomePage
                 session={accountSession}
+                locale={customerSettings.language}
                 categories={storeCategories}
                 products={products}
                 pharmacies={pharmacies}
@@ -1209,6 +1472,17 @@ function ApplicationRoutes({
                 subtotal={subtotal}
                 total={total}
                 updateCartQuantity={onUpdateCartQuantity}
+              />
+            }
+          />
+          <Route
+            path="/medicine-enquiries"
+            element={
+              <CustomerMedicineEnquiriesPage
+                session={accountSession}
+                locale={customerSettings.language}
+                pharmacies={pharmacies}
+                selectedPharmacyId={selectedPharmacyId}
               />
             }
           />
@@ -1284,6 +1558,7 @@ function ApplicationRoutes({
 
 function CustomerHomePage({
   session,
+  locale,
   categories,
   products,
   pharmacies,
@@ -1297,6 +1572,7 @@ function CustomerHomePage({
   catalogError,
 }: {
   session: AccountSession
+  locale: CustomerLocale
   categories: Array<{ name: string; icon: string }>
   products: Product[]
   pharmacies: PharmacyChoice[]
@@ -1428,6 +1704,17 @@ function CustomerHomePage({
         {favoritesError && <p className="owner-form-error" role="alert">{favoritesError}</p>}
       </section>
 
+      <section className="customer-enquiry-prompt">
+        <span className="customer-enquiry-prompt-icon"><MessageCircle className="icon" aria-hidden="true" /></span>
+        <div>
+          <strong>{customerText(locale, 'enquiry.promptTitle')}</strong>
+          <small>{customerText(locale, 'enquiry.promptDescription')}</small>
+        </div>
+        <button type="button" onClick={() => navigate('/medicine-enquiries')}>
+          {customerText(locale, 'enquiry.ask')} <ArrowUpRight className="icon" />
+        </button>
+      </section>
+
       <section className="home-promo-banner">
         <div><small>EVERYDAY HEALTH ESSENTIALS</small><h2>Care from your<br />neighborhood pharmacy</h2><button type="button" onClick={() => onSelectCategory('All medicines')}>Shop now <ArrowUpRight className="icon" /></button></div>
         <span className="promo-bag" aria-hidden="true"><Plus className="icon" /><Pill className="icon" /></span>
@@ -1487,7 +1774,7 @@ function CustomerBottomNav() {
   const navIcons = [Home, Search, Heart, ShoppingBag, User]
   const navPaths = ['/', '/?focus=search', '/favorites', '/cart', '/profile']
 
-  return (
+  return createPortal(
     <nav className="bottom-nav" aria-label="Customer navigation">
       {customerTabs.map((tab, index) => {
         const Icon = navIcons[index]
@@ -1495,7 +1782,9 @@ function CustomerBottomNav() {
           ? location.pathname === '/' && location.search === ''
           : tab === 'Search'
             ? location.pathname === '/' && new URLSearchParams(location.search).get('focus') === 'search'
-            : location.pathname === navPaths[index]
+            : tab === 'Profile'
+              ? location.pathname === '/profile' || location.pathname === '/medicine-enquiries'
+              : location.pathname === navPaths[index]
         return (
           <button
             key={tab}
@@ -1504,13 +1793,425 @@ function CustomerBottomNav() {
             aria-current={active ? 'page' : undefined}
             onClick={() => navigate(navPaths[index])}
           >
-            <NavigationItemIcon icon={Icon} active={active} layoutId="customer-navigation-active" />
+            <NavigationItemIcon icon={Icon} active={active} />
             <span className="nav-label">{tab}</span>
           </button>
         )
       })}
-    </nav>
+    </nav>,
+    document.body,
   )
+}
+
+function CustomerMedicineEnquiriesPage({
+  session,
+  locale,
+  pharmacies: initialPharmacies,
+  selectedPharmacyId,
+}: {
+  session: AccountSession
+  locale: CustomerLocale
+  pharmacies: PharmacyChoice[]
+  selectedPharmacyId: string
+}) {
+  const cameraInput = useRef<HTMLInputElement>(null)
+  const galleryInput = useRef<HTMLInputElement>(null)
+  const [fetchedPharmacies, setFetchedPharmacies] = useState<PharmacyChoice[] | null>(null)
+  const pharmacies = initialPharmacies.length ? initialPharmacies : fetchedPharmacies ?? []
+  const [pharmacyOverride, setPharmacyOverride] = useState('')
+  const pharmacyId = pharmacyOverride || selectedPharmacyId
+  const [question, setQuestion] = useState('')
+  const [selectedImage, setSelectedImage] = useState<{ file: File; preview: string } | null>(null)
+  const [enquiries, setEnquiries] = useState<MedicineEnquirySummary[]>([])
+  const [enquiry, setEnquiry] = useState<MedicineEnquiry | null>(null)
+  const [selectedId, setSelectedId] = useState<number | null>(null)
+  const [reply, setReply] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const text = (key: Parameters<typeof customerText>[1]) => customerText(locale, key)
+
+  const selectedImagePreview = selectedImage?.preview
+  useEffect(() => () => {
+    if (selectedImagePreview) URL.revokeObjectURL(selectedImagePreview)
+  }, [selectedImagePreview])
+
+  const loadEnquiries = useCallback(async () => {
+    try {
+      const response = await authenticatedApiFetch('/api/me/medicine-enquiries', session.token)
+      const result = await response.json() as MedicineEnquirySummary[] & { error?: string }
+      if (!response.ok) throw new Error(result.error || 'Could not load your medicine enquiries.')
+      setEnquiries(result)
+      setError('')
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Could not load your medicine enquiries.')
+    } finally {
+      setLoading(false)
+    }
+  }, [session.token])
+
+  const loadThread = async (id: number) => {
+    try {
+      const response = await authenticatedApiFetch(`/api/me/medicine-enquiries/${id}`, session.token)
+      const result = await response.json() as MedicineEnquiry & { error?: string }
+      if (!response.ok) throw new Error(result.error || 'Could not open this enquiry.')
+      setEnquiry(result)
+      setSelectedId(id)
+      setError('')
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Could not open this enquiry.')
+    }
+  }
+
+  useEffect(() => {
+    void loadEnquiries()
+  }, [loadEnquiries])
+
+  useEffect(() => {
+    if (!initialPharmacies.length) {
+      let cancelled = false
+      void apiFetch('/api/catalog/pharmacies').then(async (response) => {
+        const result = await response.json() as PharmacyChoice[] & { error?: string }
+        if (!response.ok) throw new Error(result.error || 'Could not load approved pharmacies.')
+        if (!cancelled) setFetchedPharmacies(result)
+      }).catch((requestError: unknown) => {
+        if (!cancelled) setError(requestError instanceof Error ? requestError.message : 'Could not load approved pharmacies.')
+      })
+      return () => { cancelled = true }
+    }
+  }, [initialPharmacies.length])
+
+  const submitEnquiry = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!selectedImage) {
+      setError('Choose a JPEG, PNG, or WebP image to attach.')
+      return
+    }
+    if (selectedImage.file.size > 5 * 1024 * 1024) {
+      setError('Enquiry images must be 5 MB or smaller.')
+      return
+    }
+    setBusy(true)
+    setError('')
+    try {
+      const form = new FormData()
+      form.set('pharmacyId', pharmacyId)
+      form.set('message', question)
+      form.set('file', selectedImage.file)
+      const response = await authenticatedApiFetch('/api/me/medicine-enquiries', session.token, {
+        method: 'POST',
+        body: form,
+      })
+      const result = await response.json() as { id?: number; error?: string }
+      if (!response.ok || !result.id) throw new Error(result.error || 'Could not send your enquiry.')
+      setQuestion('')
+      setSelectedImage(null)
+      if (cameraInput.current) cameraInput.current.value = ''
+      if (galleryInput.current) galleryInput.current.value = ''
+      await loadEnquiries()
+      await loadThread(result.id)
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Could not send your enquiry.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const submitReply = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!enquiry) return
+    setBusy(true)
+    setError('')
+    try {
+      const response = await authenticatedApiFetch(`/api/me/medicine-enquiries/${enquiry.id}/messages`, session.token, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message: reply }),
+      })
+      const result = await response.json() as { error?: string }
+      if (!response.ok) throw new Error(result.error || 'Could not send your reply.')
+      setReply('')
+      await loadEnquiries()
+      await loadThread(enquiry.id)
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Could not send your reply.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <motion.main initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} className="screen customer-screen customer-enquiries-screen">
+      <header className="customer-page-header">
+        <BackButton fallback="/" />
+        <div><h1>{text('enquiry.title')}</h1><p>{text('enquiry.disclaimer')}</p></div>
+      </header>
+      {error && <p className="owner-form-error" role="alert">{error}</p>}
+      <div className="customer-enquiries-layout">
+        <form className="medicine-enquiry-form" onSubmit={submitEnquiry}>
+          <div className="medicine-enquiry-heading">
+            <span className="medicine-enquiry-icon"><MessageCircle className="icon" aria-hidden="true" /></span>
+            <div><h2>{text('enquiry.start')}</h2><p>{text('enquiry.imageGuidance')}</p></div>
+          </div>
+          <label>
+            {text('enquiry.selectPharmacy')}
+            <select required value={pharmacyId} onChange={(event) => setPharmacyOverride(event.target.value)}>
+              <option value="">{text('enquiry.selectPharmacy')}</option>
+              {pharmacies.map((pharmacy) => (
+                <option key={pharmacy.id} value={pharmacy.id}>
+                  {pharmacy.name}{pharmacy.city ? ` · ${pharmacy.city}` : ''}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            {text('enquiry.question')}
+            <textarea required minLength={1} maxLength={2000} value={question} onChange={(event) => setQuestion(event.target.value)} placeholder={text('enquiry.questionPlaceholder')} />
+          </label>
+          <input
+            ref={cameraInput}
+            className="medicine-enquiry-file-input"
+            type="file"
+            accept="image/jpeg,image/png,image/webp"
+            capture="environment"
+            aria-label={text('enquiry.camera')}
+            onChange={(event) => {
+              const file = event.target.files?.[0]
+              if (file) setSelectedImage({ file, preview: URL.createObjectURL(file) })
+            }}
+          />
+          <input
+            ref={galleryInput}
+            className="medicine-enquiry-file-input"
+            type="file"
+            accept="image/jpeg,image/png,image/webp"
+            aria-label={text('enquiry.gallery')}
+            onChange={(event) => {
+              const file = event.target.files?.[0]
+              if (file) setSelectedImage({ file, preview: URL.createObjectURL(file) })
+            }}
+          />
+          <div className="medicine-enquiry-image-actions">
+            <button type="button" className="medicine-enquiry-secondary-button" onClick={() => cameraInput.current?.click()}><Camera className="icon" />{text('enquiry.camera')}</button>
+            <button type="button" className="medicine-enquiry-secondary-button" onClick={() => galleryInput.current?.click()}><ImagePlus className="icon" />{text('enquiry.gallery')}</button>
+          </div>
+          {selectedImage && (
+            <div className="medicine-enquiry-local-preview">
+              <img src={selectedImage.preview} alt="Selected medicine image preview" />
+              <div><strong>{selectedImage.file.name}</strong><small>{(selectedImage.file.size / 1024).toFixed(0)} KB</small></div>
+              <button type="button" aria-label="Remove selected image" onClick={() => setSelectedImage(null)}><X className="icon" /></button>
+            </div>
+          )}
+          {pharmacies.length === 0 && <p className="medicine-enquiry-hint">{text('enquiry.noPharmacies')}</p>}
+          <button type="submit" className="accept-action" disabled={busy || pharmacies.length === 0}>
+            <Send className="icon" />{busy ? text('enquiry.sending') : text('enquiry.send')}
+          </button>
+        </form>
+
+        <section className="medicine-enquiry-list-panel" aria-labelledby="medicine-enquiry-history-title">
+          <div className="medicine-enquiry-panel-heading">
+            <h2 id="medicine-enquiry-history-title">{text('enquiry.history')}</h2>
+            <button type="button" className="text-action" onClick={() => void loadEnquiries()} disabled={loading}>Refresh</button>
+          </div>
+          {loading ? <p className="medicine-enquiry-hint">Loading…</p> : enquiries.length ? (
+            <div className="medicine-enquiry-list">
+              {enquiries.map((item) => (
+                <button type="button" key={item.id} className={selectedId === item.id ? 'medicine-enquiry-list-item selected' : 'medicine-enquiry-list-item'} onClick={() => void loadThread(item.id)}>
+                  <span className="medicine-enquiry-list-icon"><MessageCircle className="icon" /></span>
+                  <span className="medicine-enquiry-list-copy"><strong>{item.pharmacyName}</strong><small>{item.lastMessage || text('enquiry.selectThread')}</small><time>{new Date(item.updatedAt).toLocaleString()}</time></span>
+                  <span className={`medicine-enquiry-status ${item.status}`}>{text(item.status === 'answered' ? 'enquiry.answered' : 'enquiry.open')}</span>
+                </button>
+              ))}
+            </div>
+          ) : <p className="medicine-enquiry-hint">{text('enquiry.noHistory')}</p>}
+        </section>
+
+        <section className="medicine-enquiry-thread-panel" aria-label={text('enquiry.title')}>
+          {enquiry ? (
+            <>
+              <div className="medicine-enquiry-panel-heading">
+                <div><h2>{enquiry.pharmacyName}</h2><small>{text(enquiry.status === 'answered' ? 'enquiry.answered' : 'enquiry.open')}</small></div>
+              </div>
+              <MedicineEnquiryMessages
+                messages={enquiry.messages}
+                token={session.token}
+                endpoint="/api/me/medicine-enquiries/attachments"
+              />
+              <form className="medicine-enquiry-reply" onSubmit={submitReply}>
+                <label htmlFor="customer-enquiry-reply">{text('enquiry.reply')}</label>
+                <textarea id="customer-enquiry-reply" required maxLength={2000} value={reply} onChange={(event) => setReply(event.target.value)} placeholder={text('enquiry.replyPlaceholder')} />
+                <button type="submit" className="accept-action" disabled={busy}><Send className="icon" />{text('enquiry.sendReply')}</button>
+              </form>
+            </>
+          ) : <p className="medicine-enquiry-hint">{text('enquiry.selectThread')}</p>}
+        </section>
+      </div>
+      <CustomerBottomNav />
+    </motion.main>
+  )
+}
+
+function PharmacyMedicineEnquiriesScreen({ token }: { token: string }) {
+  const [enquiries, setEnquiries] = useState<MedicineEnquirySummary[]>([])
+  const [enquiry, setEnquiry] = useState<MedicineEnquiry | null>(null)
+  const [reply, setReply] = useState('')
+  const [loading, setLoading] = useState(true)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  const loadEnquiries = useCallback(async () => {
+    try {
+      const response = await ownerApiFetch('/api/owner/medicine-enquiries', token)
+      const result = await response.json() as MedicineEnquirySummary[] & { error?: string }
+      if (!response.ok) throw new Error(result.error || 'Could not load pharmacy medicine enquiries.')
+      setEnquiries(result)
+      setError('')
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Could not load pharmacy medicine enquiries.')
+    } finally {
+      setLoading(false)
+    }
+  }, [token])
+
+  const loadThread = async (id: number) => {
+    try {
+      const response = await ownerApiFetch(`/api/owner/medicine-enquiries/${id}`, token)
+      const result = await response.json() as MedicineEnquiry & { error?: string }
+      if (!response.ok) throw new Error(result.error || 'Could not open this enquiry.')
+      setEnquiry(result)
+      setError('')
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Could not open this enquiry.')
+    }
+  }
+
+  useEffect(() => {
+    void loadEnquiries()
+  }, [loadEnquiries])
+
+  const sendReply = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!enquiry) return
+    setBusy(true)
+    setError('')
+    try {
+      const response = await ownerApiFetch(`/api/owner/medicine-enquiries/${enquiry.id}/messages`, token, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message: reply }),
+      })
+      const result = await response.json() as { error?: string }
+      if (!response.ok) throw new Error(result.error || 'Could not send the pharmacy reply.')
+      setReply('')
+      await loadEnquiries()
+      await loadThread(enquiry.id)
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Could not send the pharmacy reply.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <section className="owner-medicine-enquiries">
+      <div className="owner-medicine-enquiries-heading">
+        <div><h3>Customer medicine enquiries</h3><p>Respond to customers who selected this pharmacy.</p></div>
+        <button type="button" className="quiet-action" disabled={loading} onClick={() => void loadEnquiries()}>Refresh</button>
+      </div>
+      <p className="medicine-enquiry-disclaimer">Replies do not authorize dispensing prescription-only medicines. Follow the existing prescription verification process.</p>
+      {error && <p className="owner-form-error" role="alert">{error}</p>}
+      <div className="owner-medicine-enquiries-layout">
+        <section className="medicine-enquiry-list-panel" aria-label="Customer enquiries">
+          {loading ? <p className="medicine-enquiry-hint">Loading enquiries…</p> : enquiries.length ? (
+            <div className="medicine-enquiry-list">
+              {enquiries.map((item) => (
+                <button type="button" key={item.id} className={enquiry?.id === item.id ? 'medicine-enquiry-list-item selected' : 'medicine-enquiry-list-item'} onClick={() => void loadThread(item.id)}>
+                  <span className="medicine-enquiry-list-icon"><MessageCircle className="icon" /></span>
+                  <span className="medicine-enquiry-list-copy"><strong>{item.lastSenderRole === 'customer' ? 'Customer follow-up' : 'Customer enquiry'} · #{item.id}</strong><small>{item.lastMessage}</small><time>{new Date(item.updatedAt).toLocaleString()}</time></span>
+                  <span className={`medicine-enquiry-status ${item.status}`}>{item.status === 'answered' ? 'Answered' : 'Needs reply'}</span>
+                </button>
+              ))}
+            </div>
+          ) : <p className="medicine-enquiry-hint">No customer enquiries yet.</p>}
+        </section>
+        <section className="medicine-enquiry-thread-panel" aria-label="Selected customer enquiry">
+          {enquiry ? (
+            <>
+              <div className="medicine-enquiry-panel-heading"><div><h2>Enquiry #{enquiry.id}</h2><small>{enquiry.status === 'answered' ? 'Answered' : 'Awaiting pharmacy reply'}</small></div></div>
+              <MedicineEnquiryMessages
+                messages={enquiry.messages}
+                token={token}
+                endpoint="/api/owner/medicine-enquiries/attachments"
+              />
+              <form className="medicine-enquiry-reply" onSubmit={sendReply}>
+                <label htmlFor="owner-enquiry-reply">Pharmacy reply</label>
+                <textarea id="owner-enquiry-reply" required maxLength={2000} value={reply} onChange={(event) => setReply(event.target.value)} placeholder="Write a reply…" />
+                <button type="submit" className="accept-action" disabled={busy}><Send className="icon" />{busy ? 'Sending…' : 'Send reply'}</button>
+              </form>
+            </>
+          ) : <p className="medicine-enquiry-hint">Select an enquiry to view its messages.</p>}
+        </section>
+      </div>
+    </section>
+  )
+}
+
+function MedicineEnquiryMessages({
+  messages,
+  token,
+  endpoint,
+}: {
+  messages: MedicineEnquiryMessage[]
+  token: string
+  endpoint: string
+}) {
+  return (
+    <div className="medicine-enquiry-messages" aria-live="polite">
+      {messages.map((message) => (
+        <article className={`medicine-enquiry-message ${message.senderRole === 'customer' ? 'from-customer' : 'from-pharmacy'}`} key={message.id}>
+          <header><strong>{message.senderName}</strong><time>{new Date(message.createdAt).toLocaleString()}</time></header>
+          <p>{message.body}</p>
+          {message.attachments.map((attachment) => (
+            <MedicineEnquiryAttachmentImage key={attachment.id} attachment={attachment} token={token} endpoint={endpoint} />
+          ))}
+        </article>
+      ))}
+    </div>
+  )
+}
+
+function MedicineEnquiryAttachmentImage({
+  attachment,
+  token,
+  endpoint,
+}: {
+  attachment: MedicineEnquiryAttachment
+  token: string
+  endpoint: string
+}) {
+  const [source, setSource] = useState('')
+  const [unavailable, setUnavailable] = useState(false)
+  useEffect(() => {
+    let cancelled = false
+    let objectUrl = ''
+    void authenticatedApiFetch(`${endpoint}/${attachment.id}/file`, token).then(async (response) => {
+      if (!response.ok) throw new Error('Image request failed.')
+      const object = await response.blob()
+      objectUrl = URL.createObjectURL(object)
+      if (!cancelled) setSource(objectUrl)
+      else URL.revokeObjectURL(objectUrl)
+    }).catch(() => {
+      if (!cancelled) setUnavailable(true)
+    })
+    return () => {
+      cancelled = true
+      if (objectUrl) URL.revokeObjectURL(objectUrl)
+    }
+  }, [attachment.id, endpoint, token])
+  if (unavailable) return <p className="medicine-enquiry-image-error">Image unavailable</p>
+  return source
+    ? <img className="medicine-enquiry-attachment" src={source} alt="Customer-provided medicine image" />
+    : <span className="medicine-enquiry-image-loading">Loading private image…</span>
 }
 
 function NavigationItemIcon({
@@ -1520,19 +2221,18 @@ function NavigationItemIcon({
 }: {
   icon: LucideIcon
   active: boolean
-  layoutId: string
+  layoutId?: string
 }) {
   return (
     <span className="nav-icon-slot">
-      {active ? (
-        <motion.span
-          layoutId={layoutId}
-          className="nav-active-bubble"
-          transition={{ type: 'spring', stiffness: 420, damping: 32 }}
-        >
-          <span><Icon className="icon" aria-hidden="true" /></span>
-        </motion.span>
-      ) : <Icon className="icon" aria-hidden="true" />}
+      <motion.span
+        className={active ? 'nav-icon-bubble active' : 'nav-icon-bubble'}
+        layoutId={layoutId}
+        animate={{ scale: active ? 1 : 0.94 }}
+        transition={{ type: 'spring', stiffness: 360, damping: 28 }}
+      >
+        <Icon className="icon" aria-hidden="true" />
+      </motion.span>
     </span>
   )
 }
@@ -2022,8 +2722,10 @@ function CustomerOrdersPage({ session }: { session: AccountSession }) {
       setDeliveryCodes(Object.fromEntries(codes.filter(([, code]) => code)))
       setError('')
       return true
-    } catch {
-      setError('Could not refresh orders. Showing the last known statuses; retrying automatically.')
+    } catch (requestError) {
+      setError(requestError instanceof Error
+        ? `${requestError.message} Showing the last known order status and retrying automatically.`
+        : 'Could not refresh orders. Showing the last known status and retrying automatically.')
       return false
     } finally {
       setLoading(false)
@@ -2169,7 +2871,7 @@ function CustomerProductComparePage({
           params.set('latitude', String(coordinates.latitude))
           params.set('longitude', String(coordinates.longitude))
         }
-        const response = await fetch(apiUrl(`/api/catalog/compare?${params.toString()}`))
+        const response = await apiFetch(`/api/catalog/compare?${params.toString()}`)
         const result = await response.json()
         if (!response.ok) throw new Error(result.error || 'Could not compare pharmacy listings.')
         if (!cancelled) setComparison(result as ProductComparison)
@@ -2198,7 +2900,7 @@ function CustomerProductComparePage({
         params.set('longitude', String(origin.longitude))
       }
       const query = params.size ? `?${params.toString()}` : ''
-      const response = await fetch(apiUrl(`/api/pharmacies/${pharmacyId}${query}`))
+      const response = await apiFetch(`/api/pharmacies/${pharmacyId}${query}`)
       const result = await response.json()
       if (!response.ok) throw new Error(result.error || 'Could not load pharmacy details.')
       setPharmacyDetails((current) => ({ ...current, [pharmacyId]: result }))
@@ -2895,6 +3597,7 @@ function CustomerProfilePage({
           <div className="profile-shortcuts">
             <button type="button" onClick={() => navigate('/orders')}><ShoppingBag className="icon" /><span><strong>My orders</strong><small>Track deliveries and order again</small></span><ArrowUpRight className="icon" /></button>
             <button type="button" onClick={() => navigate('/favorites')}><Heart className="icon" /><span><strong>Saved medicines</strong><small>Your favorite pharmacy products</small></span><ArrowUpRight className="icon" /></button>
+            <button type="button" onClick={() => navigate('/medicine-enquiries')}><MessageCircle className="icon" /><span><strong>{customerText(settings.language, 'enquiry.title')}</strong><small>{customerText(settings.language, 'enquiry.promptDescription')}</small></span><ArrowUpRight className="icon" /></button>
           </div>
           {editingProfile ? (
             <form className="profile-edit-card" onSubmit={saveProfile}>
@@ -2904,7 +3607,7 @@ function CustomerProfilePage({
               </div>
               <div className="profile-input-grid">
                 <label>Full name<input required minLength={2} value={profileForm.fullName} onChange={(event) => setProfileForm({ ...profileForm, fullName: event.target.value })} /></label>
-                <label>Phone number<input type="tel" autoComplete="tel" value={profileForm.phone} onChange={(event) => setProfileForm({ ...profileForm, phone: event.target.value })} /></label>
+                <label>Phone number (10 digits)<input type="tel" inputMode="numeric" autoComplete="tel" maxLength={10} pattern="[6-9][0-9]{9}" placeholder="9876543210" value={profileForm.phone} onChange={(event) => setProfileForm({ ...profileForm, phone: normalizeMobileNumber(event.target.value) })} /></label>
               </div>
               <button type="submit" className="accept-action" disabled={busy || locating}>{busy ? 'Saving…' : 'Save profile'}</button>
             </form>
@@ -2982,7 +3685,7 @@ function CustomerProfilePage({
                 </div>
                 <div className="profile-input-grid">
                   <label>Label<input required maxLength={60} placeholder="Home, work..." value={addressForm.label} onChange={(event) => setAddressForm({ ...addressForm, label: event.target.value })} /></label>
-                  <label>Contact phone<input type="tel" autoComplete="tel" value={addressForm.contactPhone} onChange={(event) => setAddressForm({ ...addressForm, contactPhone: event.target.value })} /></label>
+                  <label>Contact phone (10 digits)<input type="tel" inputMode="numeric" autoComplete="tel" maxLength={10} pattern="[6-9][0-9]{9}" placeholder="9876543210" value={addressForm.contactPhone} onChange={(event) => setAddressForm({ ...addressForm, contactPhone: normalizeMobileNumber(event.target.value) })} /></label>
                   <label className="profile-field-wide">Street address<input autoComplete="street-address" placeholder="House number and street (optional when using GPS)" value={addressForm.address} onChange={(event) => setAddressForm({ ...addressForm, address: event.target.value })} /></label>
                   <label>City<input autoComplete="address-level2" value={addressForm.city} onChange={(event) => setAddressForm({ ...addressForm, city: event.target.value })} /></label>
                   <label>State<input autoComplete="address-level1" value={addressForm.state} onChange={(event) => setAddressForm({ ...addressForm, state: event.target.value })} /></label>
@@ -3272,7 +3975,7 @@ function ProductDetailPage({
       setProductLoading(true)
       setProductError('')
       try {
-        const response = await fetch(apiUrl(`/api/medicines/${productId}`))
+        const response = await apiFetch(`/api/medicines/${productId}`)
         const result = await response.json() as {
           medicine?: Product & {
             availableStock: number
@@ -3311,7 +4014,7 @@ function ProductDetailPage({
       if (!Number.isSafeInteger(productId) || productId < 1) return
       try {
         const [reviewsResponse, eligibilityResponse] = await Promise.all([
-          fetch(apiUrl(`/api/catalog/medicines/${productId}/reviews`)),
+          apiFetch(`/api/catalog/medicines/${productId}/reviews`),
           authenticatedApiFetch(`/api/customer/medicines/${productId}/review-eligibility`, session.token),
         ])
         const [reviewResult, eligibilityResult] = await Promise.all([reviewsResponse.json(), eligibilityResponse.json()])
@@ -3358,7 +4061,7 @@ function ProductDetailPage({
       setReviewComment(result.comment)
       setReviewMessage(ownReview ? 'Your verified-purchase review was updated.' : 'Thanks — your verified-purchase review was saved.')
       onReviewsChanged()
-      const reviewsResponse = await fetch(apiUrl(`/api/catalog/medicines/${product.id}/reviews`))
+      const reviewsResponse = await apiFetch(`/api/catalog/medicines/${product.id}/reviews`)
       const reviewsResult = await reviewsResponse.json()
       if (!reviewsResponse.ok) throw new Error(reviewsResult.error || 'Your review was saved, but the list could not be refreshed.')
       setReviews(reviewsResult.reviews)
@@ -3723,7 +4426,7 @@ function CheckoutPage({
       setUpiQrError('')
       setUpiQrStatus('loading')
       try {
-        const response = await fetch(apiUrl(`/api/pharmacies/${upiQrPharmacyId}/upi-qr`))
+        const response = await apiFetch(`/api/pharmacies/${upiQrPharmacyId}/upi-qr`)
         if (response.status === 404) {
           if (!cancelled) {
             setUpiQrStatus('missing')
@@ -4108,6 +4811,7 @@ function AccountTypeSelectionPage() {
         Continue <ArrowUpRight className="icon" />
       </button>
       <p className="account-type-sign-in">Already have an account? <button type="button" onClick={() => navigate(`/auth?mode=signin&role=${role}`)}>Sign in</button></p>
+      <p className="account-type-sign-in">Pharmacy team member? <button type="button" onClick={() => navigate('/auth?mode=signin&role=pharmacy_staff')}>Staff sign in</button></p>
       <div className="account-type-decoration" aria-hidden="true"><Pill className="icon" /><span /></div>
     </main>
   )
@@ -4122,8 +4826,17 @@ function AuthenticationPage({
 }) {
   const [searchParams] = useSearchParams()
   const requestedRole = searchParams.get('role')
-  const [role, setRole] = useState<AccountRole>(requestedRole === 'admin' ? 'admin' : requestedRole === 'pharmacy_owner' ? 'pharmacy_owner' : 'customer')
-  const [isSignUp, setIsSignUp] = useState(searchParams.get('mode') === 'signup' && requestedRole !== 'admin')
+  const [role, setRole] = useState<AccountRole>(
+    requestedRole === 'admin' ? 'admin'
+      : requestedRole === 'pharmacy_owner' ? 'pharmacy_owner'
+        : requestedRole === 'pharmacy_staff' ? 'pharmacy_staff'
+          : 'customer',
+  )
+  const [isSignUp, setIsSignUp] = useState(
+    searchParams.get('mode') === 'signup' &&
+    requestedRole !== 'admin' &&
+    requestedRole !== 'pharmacy_staff',
+  )
   const [form, setForm] = useState({
     fullName: '',
     pharmacyName: '',
@@ -4174,7 +4887,7 @@ function AuthenticationPage({
           drugLicenseNumber: form.drugLicenseNumber,
           password: form.password,
         }
-      const response = await fetch(apiUrl(isSignUp ? '/api/auth/signup' : '/api/auth/login'), {
+      const response = await apiFetch(isSignUp ? '/api/auth/signup' : '/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(isSignUp
@@ -4251,6 +4964,16 @@ function AuthenticationPage({
             <span><strong>Pharmacy owner</strong><small>Manage your pharmacy</small></span>
             <span className="auth-role-check">{role === 'pharmacy_owner' ? <Check className="icon" /> : null}</span>
           </button>
+          <button
+            type="button"
+            className={role === 'pharmacy_staff' ? 'auth-role-card selected' : 'auth-role-card'}
+            aria-pressed={role === 'pharmacy_staff'}
+            onClick={() => { setRole('pharmacy_staff'); setIsSignUp(false); setRequestError('') }}
+          >
+            <span className="auth-role-icon"><Users className="icon" /></span>
+            <span><strong>Pharmacy staff</strong><small>Sign in with an account from your pharmacy owner</small></span>
+            <span className="auth-role-check">{role === 'pharmacy_staff' ? <Check className="icon" /> : null}</span>
+          </button>
           <button type="button" className={role === 'admin' ? 'auth-role-card selected' : 'auth-role-card'} aria-pressed={role === 'admin'} onClick={() => { setRole('admin'); setIsSignUp(false); setRequestError('') }}>
             <span className="auth-role-icon"><LayoutGrid className="icon" /></span>
             <span><strong>Administrator</strong><small>View platform operations</small></span>
@@ -4260,7 +4983,7 @@ function AuthenticationPage({
 
         <div className="auth-mode-switch" aria-label="Sign-in method">
           <button type="button" className={!isSignUp ? 'active' : ''} aria-pressed={!isSignUp} onClick={() => setMode(false)}>Sign in</button>
-          {role !== 'admin' && <button type="button" className={isSignUp ? 'active' : ''} aria-pressed={isSignUp} onClick={() => setMode(true)}>Create account</button>}
+          {role !== 'admin' && role !== 'pharmacy_staff' && <button type="button" className={isSignUp ? 'active' : ''} aria-pressed={isSignUp} onClick={() => setMode(true)}>Create account</button>}
         </div>
 
         {connectionError && <p className="auth-error" role="alert">{connectionError}</p>}
@@ -4279,8 +5002,9 @@ function AuthenticationPage({
                 </label>
               )}
               <label>
-                Phone number{role === 'customer' ? ' (optional)' : ''}
-                <input type="tel" autoComplete="tel" required={role === 'pharmacy_owner'} placeholder="+91" value={form.phone} onChange={(event) => setForm({ ...form, phone: event.target.value })} />
+                Phone number (10 digits){role === 'customer' ? ' (optional)' : ''}
+                <input type="tel" inputMode="numeric" autoComplete="tel" maxLength={10} pattern="[6-9][0-9]{9}" required={role === 'pharmacy_owner'} placeholder="9876543210" value={form.phone} onChange={(event) => setForm({ ...form, phone: normalizeMobileNumber(event.target.value) })} />
+                <small>Enter 10 digits without the +91 country code.</small>
               </label>
               {role === 'pharmacy_owner' && (
                 <>
@@ -4329,9 +5053,265 @@ function AuthenticationPage({
             {!busy && <ArrowUpRight className="icon" />}
           </button>
         </form>
-        <p className="auth-privacy-note">Your account opens only the {role === 'customer' ? 'customer' : role === 'admin' ? 'administrator' : 'pharmacy owner'} workspace.</p>
+        <p className="auth-privacy-note">Your account opens only the {role === 'customer' ? 'customer' : role === 'admin' ? 'administrator' : role === 'pharmacy_staff' ? 'pharmacy staff' : 'pharmacy owner'} workspace.</p>
       </section>
     </main>
+  )
+}
+
+function StaffPasswordChangeGate({
+  session,
+  onUpdated,
+  onSignOut,
+}: {
+  session: AccountSession
+  onUpdated: (session: AccountSession) => void
+  onSignOut: () => void
+}) {
+  const [currentPassword, setCurrentPassword] = useState('')
+  const [newPassword, setNewPassword] = useState('')
+  const [confirmation, setConfirmation] = useState('')
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (newPassword.length < 12 || newPassword !== confirmation) {
+      setError('Use a new password of at least 12 characters and confirm it exactly.')
+      return
+    }
+    setBusy(true)
+    setError('')
+    try {
+      const response = await authenticatedApiFetch('/api/auth/password', session.token, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ currentPassword, newPassword }),
+      })
+      const result = await response.json() as SessionResponse
+      if (!response.ok) throw new Error(result.error || 'Could not change your password.')
+      onUpdated({ ...session, user: result.user })
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Could not change your password.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <main className="staff-password-gate">
+      <div className="brand-mark">P+</div>
+      <p className="eyebrow">STAFF ACCOUNT SETUP</p>
+      <h1>Choose your personal password</h1>
+      <p>Your pharmacy owner created this account with a temporary password. Change it before opening the pharmacy workspace.</p>
+      {error && <p className="owner-form-error" role="alert">{error}</p>}
+      <form className="staff-password-form" onSubmit={(event) => void submit(event)}>
+        <label>Temporary password<input type="password" autoComplete="current-password" required value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} /></label>
+        <label>New password<input type="password" autoComplete="new-password" minLength={12} required value={newPassword} onChange={(event) => setNewPassword(event.target.value)} /></label>
+        <label>Confirm new password<input type="password" autoComplete="new-password" minLength={12} required value={confirmation} onChange={(event) => setConfirmation(event.target.value)} /></label>
+        <button type="submit" className="primary-cta dark" disabled={busy}>{busy ? 'Saving…' : 'Set my password'}</button>
+      </form>
+      <button type="button" className="quiet-action" onClick={onSignOut}>Sign out</button>
+    </main>
+  )
+}
+
+function StaffManagementScreen({ token }: { token: string }) {
+  const [staff, setStaff] = useState<PharmacyStaffRecord[]>([])
+  const [fullName, setFullName] = useState('')
+  const [email, setEmail] = useState('')
+  const [phone, setPhone] = useState('')
+  const [role, setRole] = useState<StaffRole>('cashier')
+  const [registration, setRegistration] = useState('')
+  const [password, setPassword] = useState('')
+  const [error, setError] = useState('')
+  const [message, setMessage] = useState('')
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+
+  const loadStaff = useCallback(async () => {
+    try {
+      const response = await ownerApiFetch('/api/owner/staff', token)
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.error || 'Could not load pharmacy staff.')
+      setStaff(result as PharmacyStaffRecord[])
+      setError('')
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Could not load pharmacy staff.')
+    } finally {
+      setLoading(false)
+    }
+  }, [token])
+
+  useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect
+    void loadStaff()
+  }, [loadStaff])
+
+  const createStaff = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setSaving(true)
+    setError('')
+    setMessage('')
+    try {
+      const response = await ownerApiFetch('/api/owner/staff', token, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fullName,
+          email,
+          phone,
+          role,
+          password,
+          ...(role === 'pharmacist' ? { pharmacistRegistrationNumber: registration } : {}),
+        }),
+      })
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.error || 'Could not create the staff account.')
+      setFullName('')
+      setEmail('')
+      setPhone('')
+      setRole('cashier')
+      setRegistration('')
+      setPassword('')
+      setMessage('Staff account created. Share the temporary password securely; the staff member must replace it at first sign-in.')
+      await loadStaff()
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Could not create the staff account.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <section className="staff-management-screen">
+      <article className="staff-intro-card">
+        <h3>Pharmacy team access</h3>
+        <p>Each account is linked to this pharmacy. Cashiers can use POS, inventory staff can manage stock and purchasing, and pharmacist-only actions require an owner-recorded credential check.</p>
+      </article>
+      {error && <p className="owner-form-error" role="alert">{error}</p>}
+      {message && <p className="success-message" role="status">{message}</p>}
+      <form className="staff-create-form" onSubmit={(event) => void createStaff(event)}>
+        <h3>Add staff account</h3>
+        <div className="staff-form-grid">
+          <label>Full name<input required minLength={2} maxLength={120} value={fullName} onChange={(event) => setFullName(event.target.value)} /></label>
+          <label>Email<input type="email" required value={email} onChange={(event) => setEmail(event.target.value)} /></label>
+          <label>Phone (optional)<input type="tel" maxLength={40} value={phone} onChange={(event) => setPhone(event.target.value)} /></label>
+          <label>Role<select value={role} onChange={(event) => setRole(event.target.value as StaffRole)}><option value="cashier">Cashier</option><option value="inventory">Inventory</option><option value="pharmacist">Pharmacist</option></select></label>
+          {role === 'pharmacist' && <label>Pharmacist registration number<input required minLength={2} maxLength={120} value={registration} onChange={(event) => setRegistration(event.target.value)} /></label>}
+          <label>Temporary password<input type="password" required minLength={12} maxLength={128} autoComplete="new-password" value={password} onChange={(event) => setPassword(event.target.value)} /></label>
+        </div>
+        {role === 'pharmacist' && <p className="staff-credential-warning">Pharmacist access stays pending until you verify the registration with the relevant professional register and record that decision.</p>}
+        <button type="submit" className="primary-cta dark" disabled={saving}>{saving ? 'Creating…' : 'Create staff account'}</button>
+      </form>
+      <section className="staff-list-section">
+        <h3>Staff accounts</h3>
+        {loading ? <p>Loading staff…</p> : staff.length
+          ? <div className="staff-list">{staff.map((member) => <StaffMemberCard key={member.id} staff={member} token={token} onUpdated={loadStaff} />)}</div>
+          : <p className="compact-empty">No staff accounts have been added to this pharmacy.</p>}
+      </section>
+    </section>
+  )
+}
+
+function StaffMemberCard({
+  staff,
+  token,
+  onUpdated,
+}: {
+  staff: PharmacyStaffRecord
+  token: string
+  onUpdated: () => Promise<void>
+}) {
+  const [fullName, setFullName] = useState(staff.fullName)
+  const [email, setEmail] = useState(staff.email)
+  const [phone, setPhone] = useState(staff.phone ?? '')
+  const [role, setRole] = useState<StaffRole>(staff.role)
+  const [registration, setRegistration] = useState(staff.pharmacistRegistrationNumber ?? '')
+  const [verificationNote, setVerificationNote] = useState('')
+  const [error, setError] = useState('')
+  const [message, setMessage] = useState('')
+  const [saving, setSaving] = useState(false)
+
+  const updateStaff = async (updates: Record<string, unknown>, successMessage: string) => {
+    setSaving(true)
+    setError('')
+    setMessage('')
+    try {
+      const response = await ownerApiFetch(`/api/owner/staff/${staff.id}`, token, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(updates),
+      })
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.error || 'Could not update this staff account.')
+      setMessage(successMessage)
+      await onUpdated()
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Could not update this staff account.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const saveDetails = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    void updateStaff({
+      fullName,
+      email,
+      phone: phone || null,
+      role,
+      pharmacistRegistrationNumber: role === 'pharmacist' ? registration : null,
+    }, 'Staff details saved. Access changes require signing in again.')
+  }
+
+  return (
+    <article className="staff-card">
+      <header className="staff-card-header">
+        <div><h4>{staff.fullName}</h4><p>{staff.email}</p></div>
+        <span className={staff.isActive ? 'staff-status active' : 'staff-status inactive'}>{staff.isActive ? 'Active' : 'Deactivated'}</span>
+      </header>
+      {error && <p className="owner-form-error" role="alert">{error}</p>}
+      {message && <p className="success-message" role="status">{message}</p>}
+      <form className="staff-form-grid" onSubmit={saveDetails}>
+        <label>Full name<input required minLength={2} maxLength={120} value={fullName} onChange={(event) => setFullName(event.target.value)} /></label>
+        <label>Email<input type="email" required value={email} onChange={(event) => setEmail(event.target.value)} /></label>
+        <label>Phone<input type="tel" maxLength={40} value={phone} onChange={(event) => setPhone(event.target.value)} /></label>
+        <label>Role<select value={role} onChange={(event) => setRole(event.target.value as StaffRole)}><option value="cashier">Cashier</option><option value="inventory">Inventory</option><option value="pharmacist">Pharmacist</option></select></label>
+        {role === 'pharmacist' && <label>Registration number<input required minLength={2} maxLength={120} value={registration} onChange={(event) => setRegistration(event.target.value)} /></label>}
+        <button type="submit" className="quiet-action" disabled={saving}>Save details</button>
+      </form>
+      {role === 'pharmacist' && (
+        <div className="staff-credential-panel">
+          <p>Credential status: <strong>{staff.credentialStatus.replace('_', ' ')}</strong>{staff.credentialVerifiedAt ? ` · checked ${new Date(staff.credentialVerifiedAt).toLocaleDateString()}` : ''}</p>
+          <form onSubmit={(event) => {
+            event.preventDefault()
+            void updateStaff({
+              credentialDecision: 'verified',
+              credentialVerificationNote: verificationNote,
+            }, 'Pharmacist credential marked verified. The staff member must sign in again.')
+          }}>
+            <label>Verification evidence note<input required minLength={5} maxLength={500} value={verificationNote} onChange={(event) => setVerificationNote(event.target.value)} placeholder="Where/how the professional registration was checked" /></label>
+            <div className="staff-credential-actions">
+              {staff.credentialStatus !== 'verified' && <button type="submit" className="primary-cta dark" disabled={saving}>Verify pharmacist credential</button>}
+              <button type="button" className="quiet-action danger-action" disabled={saving} onClick={() => void updateStaff({
+                credentialDecision: 'rejected',
+                credentialVerificationNote: verificationNote,
+              }, 'Pharmacist credential rejected. The staff member cannot perform pharmacist-only actions.')}>Reject credential</button>
+            </div>
+          </form>
+          {staff.credentialVerificationNote && <small>Owner note: {staff.credentialVerificationNote}</small>}
+        </div>
+      )}
+      <button
+        type="button"
+        className={staff.isActive ? 'quiet-action danger-action' : 'quiet-action'}
+        disabled={saving}
+        onClick={() => void updateStaff({ isActive: !staff.isActive }, staff.isActive ? 'Staff access revoked.' : 'Staff account reactivated.')}
+      >
+        {staff.isActive ? 'Deactivate and revoke sessions' : 'Reactivate account'}
+      </button>
+    </article>
   )
 }
 
@@ -4358,28 +5338,183 @@ function DashboardPage({
 }) {
   const { section, orderId } = useParams()
   const navigate = useNavigate()
+  const location = useLocation()
+  const shouldReduceMotion = useReducedMotion()
+  const moreButtonRef = useRef<HTMLButtonElement>(null)
+  const moreDialogRef = useRef<HTMLElement>(null)
+  const isOwner = ownerSession.user.role === 'pharmacy_owner'
+  const staffHomeSection = ownerSession.user.staffRole === 'inventory'
+    ? 'medicines'
+    : ownerSession.user.staffRole === 'pharmacist' ? 'prescriptions' : 'pos'
+  const defaultSection = isOwner ? 'home' : staffHomeSection
+  const activeSection = orderId ? 'orders' : section ?? defaultSection
+  const visibleSidebarItems = isOwner
+    ? sidebarItems
+    : sidebarItems.filter(({ label }) => {
+      if (ownerSession.user.staffRole === 'cashier') return label === 'POS'
+      if (ownerSession.user.staffRole === 'inventory') return ['Inventory', 'Suppliers', 'Purchases'].includes(label)
+      return ['POS', 'Prescriptions', 'Medicine enquiries'].includes(label)
+    })
+  const mobilePrimaryItems = visibleSidebarItems.filter(({ section: itemSection }) => mobilePrimarySections.has(itemSection))
+  const moreItems = visibleSidebarItems.filter(({ group }) => group)
+  const moreBusinessItems = moreItems.filter(({ group }) => group === 'business')
+  const moreClinicalItems = moreItems.filter(({ group }) => group === 'clinical')
+  const [openedMoreAt, setOpenedMoreAt] = useState<string | null>(null)
+  const isMoreMenuOpen = openedMoreAt === location.pathname
+  const moreSectionActive = moreItems.some(({ section: itemSection }) => itemSection === activeSection)
+  const [keyboardOpen, setKeyboardOpen] = useState(false)
   const { unreadCount: notificationCount, error: notificationError } = useUnreadNotificationCount(
     '/api/owner/notifications',
     ownerSession.token,
     ownerApiFetch,
+    isOwner,
   )
   const [fontScale, setFontScale] = useState(() => {
     const saved = Number(localStorage.getItem(`pharma-plus-owner-font-${ownerSession.user.id}`))
     return Number.isFinite(saved) && saved >= 0.9 && saved <= 1.2 ? saved : 1
   })
-  const activeSection = section ?? 'home'
   const sectionTitles: Record<string, string> = {
     home: `Welcome, ${ownerSession.user.fullName}`,
     orders: 'Orders',
+    pos: 'Walk-in point of sale',
+    finance: 'Sales, invoices & discounts',
     prescriptions: 'Prescription review',
+    'medicine-enquiries': 'Medicine enquiries',
     notifications: 'Notifications',
     medicines: 'Medicines',
+    suppliers: 'Suppliers',
+    purchases: 'Purchase orders',
     delivery: 'Delivery',
     verification: 'Pharmacy verification',
+    staff: 'Staff and permissions',
   }
 
+  useEffect(() => {
+    const viewport = window.visualViewport
+    if (!viewport) return
+    const updateKeyboardState = () => {
+      setKeyboardOpen(window.innerHeight - viewport.height > 150 && viewport.scale <= 1.1)
+    }
+    updateKeyboardState()
+    viewport.addEventListener('resize', updateKeyboardState)
+    viewport.addEventListener('scroll', updateKeyboardState)
+    return () => {
+      viewport.removeEventListener('resize', updateKeyboardState)
+      viewport.removeEventListener('scroll', updateKeyboardState)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!isMoreMenuOpen) return
+    const previousOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    moreDialogRef.current?.querySelector<HTMLButtonElement>('.owner-more-close')?.focus()
+
+    const closeOnBack = () => setOpenedMoreAt(null)
+    const handleKeyboard = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        setOpenedMoreAt(null)
+        moreButtonRef.current?.focus()
+        return
+      }
+      if (event.key !== 'Tab' || !moreDialogRef.current) return
+      const focusable = moreDialogRef.current.querySelectorAll<HTMLElement>(
+        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      )
+      if (!focusable.length) return
+      const first = focusable[0]
+      const last = focusable[focusable.length - 1]
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault()
+        last.focus()
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault()
+        first.focus()
+      }
+    }
+    window.addEventListener('popstate', closeOnBack)
+    document.addEventListener('keydown', handleKeyboard)
+    return () => {
+      window.removeEventListener('popstate', closeOnBack)
+      document.removeEventListener('keydown', handleKeyboard)
+      document.body.style.overflow = previousOverflow
+      if ((window.history.state as { ownerMoreMenu?: boolean } | null)?.ownerMoreMenu) {
+        window.history.back()
+      }
+    }
+  }, [isMoreMenuOpen, setOpenedMoreAt])
+
+  useEffect(() => {
+    if (!isOwner && !section) navigate(`/dashboard/${defaultSection}`, { replace: true })
+  }, [defaultSection, isOwner, navigate, section])
+
+  const openMoreMenu = () => {
+    const state = window.history.state
+    const currentState = state && typeof state === 'object' ? state as Record<string, unknown> : {}
+    window.history.pushState({ ...currentState, ownerMoreMenu: true }, '')
+    setOpenedMoreAt(location.pathname)
+  }
+
+  const dismissMoreMenu = () => {
+    setOpenedMoreAt(null)
+    moreButtonRef.current?.focus()
+  }
+
+  const mobileNavigation = (
+    <nav
+      className={`owner-mobile-nav${keyboardOpen ? ' keyboard-open' : ''}`}
+      aria-label="Primary pharmacy navigation"
+      style={{ fontSize: `${14 * fontScale}px` }}
+    >
+      {mobilePrimaryItems.map(({ label, section: itemSection, icon: Icon }) => {
+        const isActive = activeSection === itemSection
+        return (
+          <NavLink
+            key={itemSection}
+            end={itemSection === 'home'}
+            to={itemSection === 'home' ? '/dashboard' : `/dashboard/${itemSection}`}
+            aria-current={isActive ? 'page' : undefined}
+            className={isActive ? 'owner-mobile-nav-item active' : 'owner-mobile-nav-item'}
+            onClick={() => setOpenedMoreAt(null)}
+          >
+            {({ isActive: routeIsActive }) => (
+              <>
+                {routeIsActive && <motion.span layoutId="owner-mobile-active" className="owner-mobile-active-indicator" transition={shouldReduceMotion ? { duration: 0 } : { type: 'spring', stiffness: 430, damping: 36 }} />}
+                <motion.span className="owner-mobile-nav-icon" animate={{ scale: routeIsActive ? 1.05 : 1 }} whileTap={shouldReduceMotion ? undefined : { scale: 0.9 }} transition={shouldReduceMotion ? { duration: 0 } : { duration: 0.2 }}>
+                  <Icon className="icon" aria-hidden="true" />
+                </motion.span>
+                <span className="nav-label">{label}</span>
+              </>
+            )}
+          </NavLink>
+        )
+      })}
+      {moreItems.length > 0 && (
+        <motion.button
+          ref={moreButtonRef}
+          type="button"
+          className={`owner-mobile-nav-item owner-mobile-more${moreSectionActive || isMoreMenuOpen ? ' active' : ''}`}
+          aria-expanded={isMoreMenuOpen}
+          aria-haspopup="dialog"
+          aria-controls="owner-more-dialog"
+          onClick={isMoreMenuOpen ? dismissMoreMenu : openMoreMenu}
+          whileTap={shouldReduceMotion ? undefined : { scale: 0.94 }}
+        >
+          {(moreSectionActive || isMoreMenuOpen) && <motion.span layoutId="owner-mobile-active" className="owner-mobile-active-indicator" transition={shouldReduceMotion ? { duration: 0 } : { type: 'spring', stiffness: 430, damping: 36 }} />}
+          <motion.span className="owner-mobile-nav-icon" animate={{ scale: moreSectionActive || isMoreMenuOpen ? 1.05 : 1 }} transition={shouldReduceMotion ? { duration: 0 } : { duration: 0.2 }}>
+            <MoreHorizontal className="icon" aria-hidden="true" />
+          </motion.span>
+          <span className="nav-label">More</span>
+          {isOwner && notificationCount > 0 && <span className="owner-mobile-nav-count">{notificationCount > 9 ? '9+' : notificationCount}</span>}
+        </motion.button>
+      )}
+    </nav>
+  )
+
   return (
-    <motion.div initial={{ opacity: 0, y: 18 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -18 }} className="screen dashboard-screen" style={{ zoom: fontScale }}>
+    <>
+    <motion.div initial={shouldReduceMotion ? false : { opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={shouldReduceMotion ? undefined : { opacity: 0, y: -12 }} transition={{ duration: shouldReduceMotion ? 0 : 0.22, ease: 'easeOut' }} className="screen dashboard-screen" style={{ zoom: fontScale }}>
       <div className="dashboard-shell">
         <aside className="sidebar">
           <div className="brand-block">
@@ -4389,18 +5524,24 @@ function DashboardPage({
               <strong>{ownerSession.user.pharmacyName}</strong>
             </div>
           </div>
-          <nav className="sidebar-nav">
-            {sidebarItems.map(({ label, icon: Icon }) => (
+          <nav className="sidebar-nav" aria-label="Pharmacy workspace">
+            {visibleSidebarItems.map(({ label, section: itemSection, icon: Icon }) => (
               <NavLink
                 key={label}
-                end={label === 'Home'}
-                to={label === 'Home' ? '/dashboard' : `/dashboard/${label.toLowerCase()}`}
+                end={itemSection === 'home'}
+                to={itemSection === 'home' ? '/dashboard' : `/dashboard/${itemSection}`}
                 className={({ isActive }) => (isActive ? 'sidebar-item active' : 'sidebar-item')}
               >
                 {({ isActive }) => (
                   <>
-                    <NavigationItemIcon icon={Icon} active={isActive} layoutId="owner-navigation-active" />
+                    <span className="owner-nav-icon-slot">
+                      {isActive && <motion.span layoutId="owner-desktop-active" className="owner-nav-active-indicator" transition={shouldReduceMotion ? { duration: 0 } : { type: 'spring', stiffness: 440, damping: 36 }} />}
+                      <motion.span className="owner-nav-icon" animate={{ scale: isActive ? 1.04 : 1 }} transition={shouldReduceMotion ? { duration: 0 } : { duration: 0.2 }}>
+                        <Icon className="icon" aria-hidden="true" />
+                      </motion.span>
+                    </span>
                     <span className="nav-label">{label}</span>
+                    {label === 'Notifications' && notificationCount > 0 && <span className="owner-nav-count">{notificationCount > 9 ? '9+' : notificationCount}</span>}
                   </>
                 )}
               </NavLink>
@@ -4408,7 +5549,7 @@ function DashboardPage({
           </nav>
         </aside>
 
-        <main className="dashboard-main">
+        <motion.main layout className="dashboard-main" transition={shouldReduceMotion ? { duration: 0 } : { layout: { duration: 0.22, ease: 'easeOut' } }}>
           <header className="dashboard-header">
             <div>
               {activeSection !== 'home' && <BackButton fallback="/dashboard" />}
@@ -4421,17 +5562,24 @@ function DashboardPage({
                 setFontScale(nextScale)
                 localStorage.setItem(`pharma-plus-owner-font-${ownerSession.user.id}`, String(nextScale))
               }} /><strong>{Math.round(fontScale * 100)}%</strong></label>
-              <button className="icon-button light notification-button" aria-label={`View notifications${notificationCount ? `, ${notificationCount} unread` : ''}`} onClick={() => navigate('/dashboard/notifications')}>
+              {isOwner && <button className="icon-button light notification-button" aria-label={`View notifications${notificationCount ? `, ${notificationCount} unread` : ''}`} onClick={() => navigate('/dashboard/notifications')}>
                 <BellRing className="icon" />
                 {notificationCount > 0 && <span className="notification-badge">{notificationCount > 9 ? '9+' : notificationCount}</span>}
-              </button>
+              </button>}
               <span className="owner-email">{ownerSession.user.fullName} · {ownerSession.user.email}</span>
               <button className="quiet-action owner-logout" onClick={onSignOut}><LogOut className="icon" /> Sign out</button>
             </div>
           </header>
-          {notificationError && <p className="owner-form-error notification-poll-error" role="status">{notificationError}</p>}
+          {isOwner && notificationError && <p className="owner-form-error notification-poll-error" role="status">{notificationError}</p>}
 
-          {activeSection === 'home' && (
+          <motion.div
+            key={activeSection}
+            className="dashboard-route-content"
+            initial={shouldReduceMotion ? false : { opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: shouldReduceMotion ? 0 : 0.2, ease: 'easeOut' }}
+          >
+          {isOwner && activeSection === 'home' && (
             <PharmacyOverviewScreen
               session={ownerSession}
               onOpenInventory={(filter) => navigate(`/dashboard/medicines${filter ? `?${filter}` : ''}`)}
@@ -4440,20 +5588,863 @@ function DashboardPage({
             />
           )}
 
-          {activeSection === 'orders' && <PharmacyOrdersScreen token={ownerSession.token} orderId={orderId} />}
+          {isOwner && activeSection === 'orders' && <PharmacyOrdersScreen token={ownerSession.token} orderId={orderId} />}
+          {activeSection === 'pos' && <PharmacyPosScreen token={ownerSession.token} />}
+          {isOwner && activeSection === 'finance' && <PharmacyFinanceScreen token={ownerSession.token} />}
           {activeSection === 'prescriptions' && <PharmacyPrescriptionScreen token={ownerSession.token} />}
-          {activeSection === 'delivery' && (
+          {(isOwner || ownerSession.user.staffRole === 'pharmacist') && activeSection === 'medicine-enquiries' && <PharmacyMedicineEnquiriesScreen token={ownerSession.token} />}
+          {isOwner && activeSection === 'delivery' && (
             <>
               <MarketplaceSettingsScreen token={ownerSession.token} />
               <PharmacyOrdersScreen token={ownerSession.token} orderId={orderId} />
             </>
           )}
-          {activeSection === 'notifications' && <OrderNotificationsPage session={ownerSession} isOwner />}
+          {isOwner && activeSection === 'notifications' && <OrderNotificationsPage session={ownerSession} isOwner />}
           {activeSection === 'medicines' && <PharmacyMedicinesScreen onCatalogChange={onCatalogChange} token={ownerSession.token} />}
-          {activeSection === 'verification' && <PharmacyVerificationScreen token={ownerSession.token} />}
-        </main>
+          {(isOwner || ownerSession.user.staffRole === 'inventory') && activeSection === 'suppliers' && <PharmacySuppliersScreen token={ownerSession.token} />}
+          {(isOwner || ownerSession.user.staffRole === 'inventory') && activeSection === 'purchases' && <PharmacyPurchaseOrdersScreen token={ownerSession.token} canApprove={isOwner} />}
+          {isOwner && activeSection === 'verification' && <PharmacyVerificationScreen token={ownerSession.token} />}
+          {isOwner && activeSection === 'staff' && <StaffManagementScreen token={ownerSession.token} />}
+          </motion.div>
+        </motion.main>
       </div>
     </motion.div>
+    {typeof document !== 'undefined' && createPortal(mobileNavigation, document.body)}
+    {typeof document !== 'undefined' && createPortal(
+      <AnimatePresence>
+        {isMoreMenuOpen && (
+          <motion.div
+            className="owner-more-backdrop"
+            initial={shouldReduceMotion ? false : { opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={shouldReduceMotion ? undefined : { opacity: 0 }}
+            transition={{ duration: shouldReduceMotion ? 0 : 0.2 }}
+            onClick={(event) => {
+              if (event.target === event.currentTarget) dismissMoreMenu()
+            }}
+          >
+            <motion.section
+              ref={moreDialogRef}
+              id="owner-more-dialog"
+              className="owner-more-sheet"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="owner-more-title"
+              initial={shouldReduceMotion ? false : { y: 32, opacity: 0 }}
+              animate={{ y: 0, opacity: 1 }}
+              exit={shouldReduceMotion ? undefined : { y: 32, opacity: 0 }}
+              transition={shouldReduceMotion ? { duration: 0 } : { type: 'spring', stiffness: 390, damping: 34, mass: 0.8 }}
+              onMouseDown={(event) => event.stopPropagation()}
+            >
+              <div className="owner-more-drag-handle" aria-hidden="true"><span /></div>
+              <header className="owner-more-header">
+                <div><p className="owner-more-eyebrow">PHARMACY WORKSPACE</p><h2 id="owner-more-title">More tools</h2></div>
+                <button type="button" className="owner-more-close" aria-label="Close more tools" onClick={dismissMoreMenu}><X className="icon" /></button>
+              </header>
+              {moreBusinessItems.length > 0 && (
+                <section className="owner-more-group" aria-labelledby="owner-more-business">
+                  <h3 id="owner-more-business">Business operations</h3>
+                  <div className="owner-more-grid">
+                    {moreBusinessItems.map(({ label, section: itemSection, icon: Icon }) => (
+                      <NavLink key={itemSection} to={`/dashboard/${itemSection}`} className={activeSection === itemSection ? 'owner-more-item active' : 'owner-more-item'} onClick={dismissMoreMenu}>
+                        <span className="owner-more-icon"><Icon className="icon" aria-hidden="true" /></span>
+                        <span>{label}</span>
+                      </NavLink>
+                    ))}
+                  </div>
+                </section>
+              )}
+              {moreClinicalItems.length > 0 && (
+                <section className="owner-more-group" aria-labelledby="owner-more-clinical">
+                  <h3 id="owner-more-clinical">Clinical &amp; management</h3>
+                  <div className="owner-more-grid">
+                    {moreClinicalItems.map(({ label, section: itemSection, icon: Icon }) => (
+                      <NavLink key={itemSection} to={`/dashboard/${itemSection}`} className={activeSection === itemSection ? 'owner-more-item active' : 'owner-more-item'} onClick={dismissMoreMenu}>
+                        <span className="owner-more-icon"><Icon className="icon" aria-hidden="true" /></span>
+                        <span>{label}</span>
+                        {itemSection === 'notifications' && notificationCount > 0 && <span className="owner-more-count" aria-label={`${notificationCount} unread notifications`}>{notificationCount > 99 ? '99+' : notificationCount}</span>}
+                      </NavLink>
+                    ))}
+                  </div>
+                </section>
+              )}
+            </motion.section>
+          </motion.div>
+        )}
+      </AnimatePresence>,
+      document.body,
+    )}
+    </>
+  )
+}
+
+function PharmacyFinanceScreen({ token }: { token: string }) {
+  const [initialDates] = useState(() => {
+    const now = new Date()
+    return {
+      today: now.toISOString().slice(0, 10),
+      monthAgo: new Date(now.getTime() - 29 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10),
+    }
+  })
+  const [period, setPeriod] = useState<'day' | 'week' | 'month'>('day')
+  const [channel, setChannel] = useState<'all' | 'ONLINE' | 'POS'>('all')
+  const [from, setFrom] = useState(initialDates.monthAgo)
+  const [to, setTo] = useState(initialDates.today)
+  const [report, setReport] = useState<{
+    pharmacy: { id: number; name: string }
+    financialDefinition: string
+    totals: OwnerFinanceTotals
+    series: OwnerFinanceRow[]
+  } | null>(null)
+  const [invoices, setInvoices] = useState<OwnerInvoice[]>([])
+  const [discounts, setDiscounts] = useState<OwnerDiscount[]>([])
+  const [selectedInvoice, setSelectedInvoice] = useState<OwnerInvoiceDetails | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const [message, setMessage] = useState('')
+  const [discountForm, setDiscountForm] = useState({
+    code: '', campaignName: '', description: '', discountType: 'percentage' as 'percentage' | 'fixed',
+    discountValue: '', minimumOrder: '0', startsAt: '', expiresAt: '',
+  })
+
+  const loadFinance = useCallback(async () => {
+    try {
+      const query = new URLSearchParams({ period, channel, from, to })
+      const [analyticsResponse, invoicesResponse, discountsResponse] = await Promise.all([
+        ownerApiFetch(`/api/owner/analytics?${query}`, token),
+        ownerApiFetch('/api/owner/invoices', token),
+        ownerApiFetch('/api/owner/discounts', token),
+      ])
+      const [analyticsResult, invoiceResult, discountResult] = await Promise.all([
+        analyticsResponse.json(), invoicesResponse.json(), discountsResponse.json(),
+      ])
+      if (!analyticsResponse.ok) throw new Error(analyticsResult.error || 'Could not load sales analytics.')
+      if (!invoicesResponse.ok) throw new Error(invoiceResult.error || 'Could not load invoices.')
+      if (!discountsResponse.ok) throw new Error(discountResult.error || 'Could not load discounts.')
+      setReport(analyticsResult)
+      setInvoices(invoiceResult)
+      setDiscounts(discountResult)
+      setError('')
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Could not load pharmacy finances.')
+    } finally {
+      setLoading(false)
+    }
+  }, [channel, from, period, to, token])
+
+  useEffect(() => {
+    let cancelled = false
+    const timer = window.setTimeout(() => {
+      if (!cancelled) void loadFinance()
+    }, 0)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [loadFinance])
+
+  const submitDiscount = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setSaving(true)
+    setError('')
+    setMessage('')
+    try {
+      const response = await ownerApiFetch('/api/owner/discounts', token, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...discountForm,
+          code: discountForm.code.trim().toUpperCase(),
+          discountValue: Number(discountForm.discountValue),
+          minimumOrder: Number(discountForm.minimumOrder),
+          startsAt: discountForm.startsAt ? new Date(discountForm.startsAt).toISOString() : null,
+          expiresAt: discountForm.expiresAt ? new Date(discountForm.expiresAt).toISOString() : null,
+        }),
+      })
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.error || 'Could not create discount.')
+      setDiscountForm({
+        code: '', campaignName: '', description: '', discountType: 'percentage',
+        discountValue: '', minimumOrder: '0', startsAt: '', expiresAt: '',
+      })
+      setMessage(`Discount ${result.code} created.`)
+      await loadFinance()
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Could not create discount.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const toggleDiscount = async (discount: OwnerDiscount) => {
+    setError('')
+    setMessage('')
+    try {
+      const response = await ownerApiFetch(`/api/owner/discounts/${discount.id}`, token, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ isActive: !discount.isActive }),
+      })
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.error || 'Could not update discount.')
+      setMessage(`${discount.code} ${result.isActive ? 'activated' : 'deactivated'}.`)
+      await loadFinance()
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Could not update discount.')
+    }
+  }
+
+  const showInvoice = async (invoiceId: number) => {
+    setError('')
+    try {
+      const response = await ownerApiFetch(`/api/owner/invoices/${invoiceId}`, token)
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.error || 'Could not open invoice.')
+      setSelectedInvoice(result)
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Could not open invoice.')
+    }
+  }
+
+  const currency = (amount: number | null) => amount === null
+    ? 'Not available'
+    : new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' }).format(amount)
+  const formatFinancePeriod = (value: string | null) => {
+    if (!value) return 'Not available'
+    const datePart = /^\d{4}-\d{2}-\d{2}$/.test(value)
+      ? value
+      : value.match(/^(\d{4}-\d{2}-\d{2})/)?.[1] ?? ''
+    if (!datePart) return 'Not available'
+    const date = new Date(`${datePart}T00:00:00`)
+    if (Number.isNaN(date.getTime())) return 'Not available'
+    return date.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })
+  }
+
+  return (
+    <section className="finance-workspace">
+      {error && <p className="owner-form-error" role="alert">{error}</p>}
+      {message && <p className="owner-form-success" role="status">{message}</p>}
+
+      <section className="finance-panel">
+        <div className="purchase-form-title">
+          <div><h3>Sales & gross margin</h3><p>Revenue includes paid merchandise only, net of discounts and excluding tax and delivery.</p></div>
+          <button type="button" className="quiet-action" onClick={() => void loadFinance()} disabled={loading}>Refresh report</button>
+        </div>
+        <div className="finance-filters">
+          <label>From<input type="date" value={from} max={to} onChange={(event) => setFrom(event.target.value)} /></label>
+          <label>To<input type="date" value={to} min={from} onChange={(event) => setTo(event.target.value)} /></label>
+          <label>Group by<select value={period} onChange={(event) => setPeriod(event.target.value as typeof period)}>
+            <option value="day">Day</option><option value="week">Week</option><option value="month">Month</option>
+          </select></label>
+          <label>Channel<select value={channel} onChange={(event) => setChannel(event.target.value as typeof channel)}>
+            <option value="all">All sales</option><option value="ONLINE">Online</option><option value="POS">POS</option>
+          </select></label>
+        </div>
+        {loading && !report ? <p>Loading financial report…</p> : report && (
+          <>
+            <p className="finance-definition">Pharmacy: <strong>{report.pharmacy.name}</strong></p>
+            <p className="finance-definition">{report.financialDefinition}</p>
+            <div className="finance-summary-grid">
+              <article><span>Paid merchandise revenue</span><strong>{currency(report.totals.paidMerchandiseRevenue)}</strong></article>
+              <article><span>Cost of goods sold</span><strong>{currency(report.totals.cogs)}</strong></article>
+              <article><span>Gross profit</span><strong>{currency(report.totals.grossProfit)}</strong></article>
+              <article><span>Gross margin</span><strong>{report.totals.grossMarginPercent === null ? 'Not available' : `${report.totals.grossMarginPercent.toFixed(2)}%`}</strong></article>
+              <article><span>Pending payments</span><strong>{currency(report.totals.pendingAmount)}</strong></article>
+              <article><span>Failed payments</span><strong>{currency(report.totals.failedAmount)}</strong></article>
+              <article><span>Refunded payments</span><strong>{currency(report.totals.refundedAmount)}</strong></article>
+            </div>
+            <p className="finance-footnote">Gross profit is withheld if any paid sale lacks a known cost for its allocated batch. Estimates exclude operating costs and are not net profit.</p>
+            <div className="finance-table-wrap">
+              <table className="finance-table">
+                <thead><tr><th>Period</th><th>Channel</th><th>Orders</th><th>Paid sales</th><th>Revenue</th><th>Discount</th><th>Tax</th><th>COGS</th><th>Gross profit</th><th>Margin</th><th>Pending</th><th>Failed</th><th>Refunded</th></tr></thead>
+                <tbody>{report.series.map((row) => (
+                  <tr key={`${row.periodStart}-${row.channel}`}>
+                    <td>{formatFinancePeriod(row.periodStart)}</td>
+                    <td>{row.channel}</td><td>{row.orderCount}</td><td>{row.paidOrderCount}</td>
+                    <td>{currency(row.paidMerchandiseRevenue)}</td><td>{currency(row.paidDiscounts)}</td>
+                    <td>{currency(row.paidTax)}</td><td>{currency(row.cogs)}</td>
+                    <td>{currency(row.grossProfit)}</td>
+                    <td>{row.grossMarginPercent === null ? '—' : `${row.grossMarginPercent.toFixed(2)}%`}</td>
+                    <td>{currency(row.pendingAmount)}</td><td>{currency(row.failedAmount)}</td><td>{currency(row.refundedAmount)}</td>
+                  </tr>
+                ))}</tbody>
+              </table>
+              {!report.series.length && <p>No orders found for this date range.</p>}
+            </div>
+          </>
+        )}
+      </section>
+
+      <section className="finance-panel">
+        <div className="purchase-form-title"><div><h3>Pharmacy invoices</h3><p>Invoices snapshot customer, pharmacy, item, discount, tax and delivery details.</p></div></div>
+        {invoices.length ? <div className="finance-invoice-list">{invoices.map((invoice) => (
+          <article key={invoice.id}>
+            <div><strong>{invoice.invoiceNumber}</strong><span>{invoice.orderNumber} · {invoice.channel} · {invoice.paymentStatus}</span>
+              <small>{invoice.customerName || 'Walk-in customer'} · {new Date(invoice.issuedAt).toLocaleString()}</small></div>
+            <strong>{currency(invoice.total)}</strong>
+            <button type="button" className="quiet-action" onClick={() => void showInvoice(invoice.id)}>View / print</button>
+          </article>
+        ))}</div> : <p>{loading ? 'Loading invoices…' : 'No invoices have been issued.'}</p>}
+      </section>
+
+      <section className="finance-panel">
+        <div className="purchase-form-title"><div><h3>Discount campaigns</h3><p>Codes created here apply only to this pharmacy. Existing platform campaigns remain global.</p></div></div>
+        <form className="purchase-form finance-discount-form" onSubmit={(event) => void submitDiscount(event)}>
+          <div className="purchase-form-grid">
+            <label>Code<input required minLength={3} maxLength={32} pattern="[A-Za-z0-9][A-Za-z0-9_-]{2,31}" value={discountForm.code} onChange={(event) => setDiscountForm({ ...discountForm, code: event.target.value.toUpperCase() })} /></label>
+            <label>Campaign name<input maxLength={120} value={discountForm.campaignName} onChange={(event) => setDiscountForm({ ...discountForm, campaignName: event.target.value })} /></label>
+            <label>Discount type<select value={discountForm.discountType} onChange={(event) => setDiscountForm({ ...discountForm, discountType: event.target.value as typeof discountForm.discountType })}><option value="percentage">Percentage</option><option value="fixed">Fixed amount</option></select></label>
+            <label>Value{discountForm.discountType === 'percentage' ? ' (%)' : ' (₹)'}<input required type="number" min="0.01" max={discountForm.discountType === 'percentage' ? 100 : undefined} step="0.01" value={discountForm.discountValue} onChange={(event) => setDiscountForm({ ...discountForm, discountValue: event.target.value })} /></label>
+            <label>Minimum cart (₹)<input type="number" min="0" step="0.01" value={discountForm.minimumOrder} onChange={(event) => setDiscountForm({ ...discountForm, minimumOrder: event.target.value })} /></label>
+            <label>Starts<input type="datetime-local" value={discountForm.startsAt} onChange={(event) => setDiscountForm({ ...discountForm, startsAt: event.target.value })} /></label>
+            <label>Expires<input type="datetime-local" value={discountForm.expiresAt} onChange={(event) => setDiscountForm({ ...discountForm, expiresAt: event.target.value })} /></label>
+            <label className="purchase-form-wide">Description<textarea maxLength={500} value={discountForm.description} onChange={(event) => setDiscountForm({ ...discountForm, description: event.target.value })} /></label>
+          </div>
+          <button className="primary-cta dark" type="submit" disabled={saving}>{saving ? 'Creating…' : 'Create discount'}</button>
+        </form>
+        <div className="finance-invoice-list">{discounts.map((discount) => (
+          <article key={discount.id}>
+            <div><strong>{discount.code} {!discount.isActive && <span className="purchase-muted-badge">Inactive</span>}</strong>
+              <span>{discount.campaignName || 'Pharmacy campaign'} · {discount.discountType === 'percentage' ? `${discount.discountValue}%` : currency(discount.discountValue)} off</span>
+              <small>Minimum cart {currency(discount.minimumOrder)}{discount.expiresAt ? ` · Expires ${new Date(discount.expiresAt).toLocaleString()}` : ''}</small></div>
+            <button type="button" className="quiet-action" onClick={() => void toggleDiscount(discount)}>{discount.isActive ? 'Deactivate' : 'Activate'}</button>
+          </article>
+        ))}</div>
+      </section>
+
+      {selectedInvoice && (
+        <section className="finance-panel finance-invoice-print">
+          <div className="purchase-form-title no-print">
+            <div><h3>Invoice {selectedInvoice.invoiceNumber}</h3><p>Order {selectedInvoice.orderNumber} · {selectedInvoice.paymentStatus}</p></div>
+            <div><button type="button" className="primary-cta dark" onClick={() => window.print()}>Print / Save PDF</button>
+              <button type="button" className="quiet-action" onClick={() => setSelectedInvoice(null)}>Close</button></div>
+          </div>
+          <div className="finance-invoice-heading">
+            <div><h2>{selectedInvoice.pharmacy.legalName || selectedInvoice.pharmacy.name || 'Pharmacy'}</h2>
+              <p>{[selectedInvoice.pharmacy.address, selectedInvoice.pharmacy.city, selectedInvoice.pharmacy.state, selectedInvoice.pharmacy.postalCode].filter(Boolean).join(', ')}</p>
+              <p>{selectedInvoice.pharmacy.phone}{selectedInvoice.pharmacy.gstin ? ` · GSTIN ${selectedInvoice.pharmacy.gstin}` : ''}</p></div>
+            <div><strong>{selectedInvoice.invoiceNumber}</strong><p>{new Date(selectedInvoice.issuedAt).toLocaleString()}</p></div>
+          </div>
+          <div className="finance-invoice-customer"><strong>Bill to</strong><p>{selectedInvoice.customer.name || selectedInvoice.customerName || 'Walk-in customer'}</p>
+            <p>{selectedInvoice.customer.phone || ''} {selectedInvoice.customer.email || ''}</p><p>{selectedInvoice.customer.address || selectedInvoice.customer.fulfillmentMethod || ''}</p></div>
+          <div className="finance-table-wrap"><table className="finance-table">
+            <thead><tr><th>Item</th><th>Qty</th><th>Unit price</th><th>Discount</th><th>Taxable</th><th>GST</th><th>Tax</th><th>Total</th></tr></thead>
+            <tbody>{selectedInvoice.items.map((item, index) => <tr key={`${item.medicineId}-${index}`}>
+              <td>{item.name}{item.hsnCode ? <small>HSN {item.hsnCode}</small> : null}</td>
+              <td>{item.quantity} {item.quantityUnit}</td><td>{currency(item.unitPrice)}</td>
+              <td>{currency(item.discountAmount)}</td><td>{currency(item.taxableAmount)}</td>
+              <td>{item.gstRate}%</td><td>{currency(item.taxAmount)}</td><td>{currency(item.lineTotal)}</td>
+            </tr>)}</tbody>
+          </table></div>
+          <div className="finance-invoice-total">
+            <span>Subtotal <strong>{currency(selectedInvoice.subtotal)}</strong></span>
+            <span>Discount{selectedInvoice.discountCode ? ` (${selectedInvoice.discountCode})` : ''} <strong>−{currency(selectedInvoice.discountAmount)}</strong></span>
+            <span>Tax <strong>{currency(selectedInvoice.taxAmount)}</strong></span>
+            <span>Delivery <strong>{currency(selectedInvoice.deliveryFee)}</strong></span>
+            <span className="invoice-grand-total">Total <strong>{currency(selectedInvoice.total)}</strong></span>
+          </div>
+        </section>
+      )}
+    </section>
+  )
+}
+
+function PharmacySuppliersScreen({ token }: { token: string }) {
+  const [suppliers, setSuppliers] = useState<SupplierRecord[]>([])
+  const [editingId, setEditingId] = useState<number | null>(null)
+  const [form, setForm] = useState({
+    name: '', contactName: '', phone: '', email: '', address: '', gstin: '', isActive: true,
+  })
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const [message, setMessage] = useState('')
+
+  const loadSuppliers = useCallback(async () => {
+    try {
+      const response = await ownerApiFetch('/api/owner/suppliers', token)
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.error || 'Could not load suppliers.')
+      setSuppliers(result)
+      setError('')
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Could not load suppliers.')
+    } finally {
+      setLoading(false)
+    }
+  }, [token])
+
+  useEffect(() => { void loadSuppliers() }, [loadSuppliers])
+
+  const reset = () => {
+    setEditingId(null)
+    setForm({ name: '', contactName: '', phone: '', email: '', address: '', gstin: '', isActive: true })
+  }
+
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setSaving(true)
+    setError('')
+    setMessage('')
+    try {
+      const response = await ownerApiFetch(
+        editingId ? `/api/owner/suppliers/${editingId}` : '/api/owner/suppliers',
+        token,
+        {
+          method: editingId ? 'PATCH' : 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(form),
+        },
+      )
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.error || 'Could not save supplier.')
+      reset()
+      setMessage(editingId ? 'Supplier details updated.' : 'Supplier added to this pharmacy.')
+      await loadSuppliers()
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Could not save supplier.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const edit = (supplier: SupplierRecord) => {
+    setEditingId(supplier.id)
+    setForm({
+      name: supplier.name,
+      contactName: supplier.contactName || '',
+      phone: supplier.phone || '',
+      email: supplier.email || '',
+      address: supplier.address || '',
+      gstin: supplier.gstin || '',
+      isActive: supplier.isActive,
+    })
+    setMessage('')
+  }
+
+  return (
+    <section className="purchase-workspace">
+      <div className="pharmacy-page-heading">
+        <div><h3>Pharmacy suppliers</h3><p>Supplier records belong to this pharmacy and cannot be viewed by other owners.</p></div>
+      </div>
+      {error && <p className="owner-form-error" role="alert">{error}</p>}
+      {message && <p className="verification-success" role="status">{message}</p>}
+      <form className="purchase-form" onSubmit={(event) => void submit(event)}>
+        <h4>{editingId ? 'Edit supplier' : 'Add supplier'}</h4>
+        <div className="purchase-form-grid">
+          <label>Supplier name<input required maxLength={160} value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} /></label>
+          <label>Contact person<input maxLength={120} value={form.contactName} onChange={(event) => setForm({ ...form, contactName: event.target.value })} /></label>
+          <label>Phone<input type="tel" value={form.phone} onChange={(event) => setForm({ ...form, phone: event.target.value })} /></label>
+          <label>Email<input type="email" value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} /></label>
+          <label>GSTIN<input maxLength={15} value={form.gstin} onChange={(event) => setForm({ ...form, gstin: event.target.value.toUpperCase() })} /></label>
+          <label className="purchase-form-wide">Address<textarea maxLength={500} value={form.address} onChange={(event) => setForm({ ...form, address: event.target.value })} /></label>
+          {editingId !== null && <label className="purchase-active-toggle"><input type="checkbox" checked={form.isActive} onChange={(event) => setForm({ ...form, isActive: event.target.checked })} /> Active for new purchase orders</label>}
+        </div>
+        <div className="purchase-form-actions">
+          {editingId !== null && <button className="quiet-action" type="button" onClick={reset}>Cancel edit</button>}
+          <button className="primary-cta dark" type="submit" disabled={saving}>{saving ? 'Saving…' : editingId ? 'Save supplier' : 'Add supplier'}</button>
+        </div>
+        <small>Enter at least one contact method: phone or email.</small>
+      </form>
+
+      <section className="purchase-list-panel">
+        <h4>Supplier directory <span>{suppliers.length}</span></h4>
+        {loading ? <p>Loading suppliers…</p> : suppliers.length ? suppliers.map((supplier) => (
+          <article className="supplier-row" key={supplier.id}>
+            <div>
+              <h5>{supplier.name} {!supplier.isActive && <span className="purchase-muted-badge">Inactive</span>}</h5>
+              <p>{supplier.contactName || 'Contact'} · {supplier.phone || supplier.email || 'No contact'}{supplier.phone && supplier.email ? ` · ${supplier.email}` : ''}</p>
+              {supplier.gstin && <small>GSTIN {supplier.gstin}</small>}
+            </div>
+            <button type="button" className="quiet-action" onClick={() => edit(supplier)}><Pencil className="icon" /> Edit</button>
+          </article>
+        )) : <p>No suppliers added yet.</p>}
+      </section>
+    </section>
+  )
+}
+
+function PharmacyPurchaseOrdersScreen({ token, canApprove = true }: { token: string; canApprove?: boolean }) {
+  type DraftLine = { medicineId: string; orderedQuantity: string; quotedUnitCost: string }
+  type ReceiptDraftLine = { quantity: string; batchNumber: string; expiryDate: string; unitCost: string }
+  const emptyDraftLine = (): DraftLine => ({ medicineId: '', orderedQuantity: '1', quotedUnitCost: '0' })
+  const [today] = useState(() => new Date().toISOString().slice(0, 10))
+  const [suppliers, setSuppliers] = useState<SupplierRecord[]>([])
+  const [medicines, setMedicines] = useState<InventoryRecord[]>([])
+  const [orders, setOrders] = useState<PurchaseOrderRecord[]>([])
+  const [supplierId, setSupplierId] = useState('')
+  const [draftLines, setDraftLines] = useState<DraftLine[]>([emptyDraftLine()])
+  const [editingOrderId, setEditingOrderId] = useState<number | null>(null)
+  const [receiptOrderId, setReceiptOrderId] = useState<number | null>(null)
+  const [receiptLines, setReceiptLines] = useState<Record<number, ReceiptDraftLine>>({})
+  const [correctionReceipt, setCorrectionReceipt] = useState<{ orderId: number; receiptId: number } | null>(null)
+  const [correctionLines, setCorrectionLines] = useState<Record<number, string>>({})
+  const [correctionNote, setCorrectionNote] = useState('')
+  const [receiptInvoice, setReceiptInvoice] = useState({
+    supplierInvoiceNumber: '', supplierInvoiceDate: today, supplierInvoiceTotal: '',
+    otherCharges: '0', reconciliationNote: '',
+  })
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const [message, setMessage] = useState('')
+
+  const loadData = useCallback(async () => {
+    try {
+      const [supplierResponse, medicineResponse, orderResponse] = await Promise.all([
+        ownerApiFetch('/api/owner/suppliers', token),
+        ownerApiFetch('/api/medicines', token),
+        ownerApiFetch('/api/owner/purchase-orders', token),
+      ])
+      const [supplierResult, medicineResult, orderResult] = await Promise.all([
+        supplierResponse.json(), medicineResponse.json(), orderResponse.json(),
+      ])
+      if (!supplierResponse.ok) throw new Error(supplierResult.error || 'Could not load suppliers.')
+      if (!medicineResponse.ok) throw new Error(medicineResult.error || 'Could not load medicines.')
+      if (!orderResponse.ok) throw new Error(orderResult.error || 'Could not load purchase orders.')
+      setSuppliers(supplierResult)
+      setMedicines(medicineResult)
+      setOrders(orderResult)
+      setError('')
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Could not load purchasing data.')
+    } finally {
+      setLoading(false)
+    }
+  }, [token])
+
+  useEffect(() => { void loadData() }, [loadData])
+
+  const resetDraft = () => {
+    setEditingOrderId(null)
+    setSupplierId('')
+    setDraftLines([emptyDraftLine()])
+  }
+
+  const saveDraft = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setSaving(true)
+    setError('')
+    setMessage('')
+    try {
+      const response = await ownerApiFetch(
+        editingOrderId ? `/api/owner/purchase-orders/${editingOrderId}` : '/api/owner/purchase-orders',
+        token,
+        {
+          method: editingOrderId ? 'PATCH' : 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            supplierId: Number(supplierId),
+            lines: draftLines.map((line) => ({
+              medicineId: Number(line.medicineId),
+              orderedQuantity: Number(line.orderedQuantity),
+              quotedUnitCost: Number(line.quotedUnitCost),
+            })),
+          }),
+        },
+      )
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.error || 'Could not save purchase order.')
+      resetDraft()
+      setMessage(editingOrderId ? 'Draft purchase order updated.' : `Draft ${result.orderNumber} created.`)
+      await loadData()
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Could not save purchase order.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const editDraft = (order: PurchaseOrderRecord) => {
+    setEditingOrderId(order.id)
+    setSupplierId(String(order.supplierId))
+    setDraftLines(order.lines.map((line) => ({
+      medicineId: String(line.medicineId),
+      orderedQuantity: String(line.orderedQuantity),
+      quotedUnitCost: String(line.quotedUnitCost),
+    })))
+    setReceiptOrderId(null)
+    setMessage('')
+  }
+
+  const runAction = async (order: PurchaseOrderRecord, action: 'submit' | 'approve' | 'reject' | 'cancel') => {
+    const reason = action === 'reject'
+      ? window.prompt('Reason for rejecting this purchase order:')?.trim() || ''
+      : action === 'cancel'
+        ? window.prompt('Optional cancellation reason:')?.trim() || ''
+        : ''
+    if (action === 'reject' && !reason) return
+    setSaving(true)
+    setError('')
+    setMessage('')
+    try {
+      const response = await ownerApiFetch(`/api/owner/purchase-orders/${order.id}/${action}`, token, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(action === 'reject' || (action === 'cancel' && reason) ? { reason } : {}),
+      })
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.error || `Could not ${action} purchase order.`)
+      const actionLabel = {
+        submit: 'submitted for approval',
+        approve: 'approved',
+        reject: 'rejected',
+        cancel: 'cancelled',
+      }[action]
+      setMessage(`${order.orderNumber} ${actionLabel}.`)
+      await loadData()
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : `Could not ${action} purchase order.`)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const startReceipt = (order: PurchaseOrderRecord) => {
+    setReceiptOrderId(order.id)
+    setEditingOrderId(null)
+    setReceiptLines(Object.fromEntries(order.lines
+      .filter((line) => line.remainingQuantity > 0)
+      .map((line) => [line.id, {
+        quantity: '0',
+        batchNumber: '',
+        expiryDate: '',
+        unitCost: String(line.quotedUnitCost),
+      }])))
+    setReceiptInvoice({
+      supplierInvoiceNumber: '',
+      supplierInvoiceDate: today,
+      supplierInvoiceTotal: '',
+      otherCharges: '0',
+      reconciliationNote: '',
+    })
+    setError('')
+    setMessage('')
+  }
+
+  const receiptOrder = orders.find((order) => order.id === receiptOrderId)
+  const lowStockMedicines = medicines.filter((medicine) => medicine.stock <= medicine.reorderLevel)
+  const receiptSubtotal = receiptOrder?.lines.reduce((sum, line) => {
+    const draft = receiptLines[line.id]
+    return sum + (Number(draft?.quantity) || 0) * (Number(draft?.unitCost) || 0)
+  }, 0) ?? 0
+
+  const submitReceipt = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!receiptOrder) return
+    const lines = receiptOrder.lines
+      .filter((line) => Number(receiptLines[line.id]?.quantity) > 0)
+      .map((line) => ({
+        purchaseOrderItemId: line.id,
+        quantity: Number(receiptLines[line.id].quantity),
+        batchNumber: receiptLines[line.id].batchNumber,
+        expiryDate: receiptLines[line.id].expiryDate,
+        unitCost: Number(receiptLines[line.id].unitCost),
+      }))
+    setSaving(true)
+    setError('')
+    setMessage('')
+    try {
+      const response = await ownerApiFetch(`/api/owner/purchase-orders/${receiptOrder.id}/receive`, token, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...receiptInvoice,
+          supplierInvoiceTotal: receiptInvoice.supplierInvoiceTotal === ''
+            ? Number((receiptSubtotal + (Number(receiptInvoice.otherCharges) || 0)).toFixed(2))
+            : Number(receiptInvoice.supplierInvoiceTotal),
+          otherCharges: Number(receiptInvoice.otherCharges) || 0,
+          lines,
+        }),
+      })
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.error || 'Could not receive stock.')
+      setReceiptOrderId(null)
+      setMessage(`${result.receiptNumber} recorded. Invoice reconciliation: ${result.order.receipts[0]?.reconciliationStatus || 'saved'}.`)
+      await loadData()
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Could not receive stock.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const startCorrection = (orderId: number, receipt: PurchaseOrderReceipt) => {
+    setCorrectionReceipt({ orderId, receiptId: receipt.id })
+    setCorrectionLines(Object.fromEntries(receipt.lines.map((line) => [line.id, String(line.quantity)])))
+    setCorrectionNote('')
+  }
+
+  const addLowStockSuggestion = (medicine: InventoryRecord) => {
+    const suggestedQuantity = Math.max(1, medicine.reorderLevel * 2 - medicine.stock)
+    setDraftLines((items) => {
+      const existing = items.findIndex((line) => Number(line.medicineId) === medicine.id)
+      if (existing < 0) {
+        return [...items, {
+          medicineId: String(medicine.id),
+          orderedQuantity: String(suggestedQuantity),
+          quotedUnitCost: '0',
+        }]
+      }
+      return items.map((line, index) => index === existing
+        ? { ...line, orderedQuantity: String(suggestedQuantity) }
+        : line)
+    })
+  }
+
+  const submitCorrection = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!correctionReceipt) return
+    setSaving(true)
+    setError('')
+    setMessage('')
+    try {
+      const response = await ownerApiFetch(
+        `/api/owner/purchase-orders/${correctionReceipt.orderId}/receipts/${correctionReceipt.receiptId}`,
+        token,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            reconciliationNote: correctionNote,
+            lines: Object.entries(correctionLines).map(([receiptItemId, quantity]) => ({
+              receiptItemId: Number(receiptItemId),
+              quantity: Number(quantity),
+            })),
+          }),
+        },
+      )
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.error || 'Could not correct receipt.')
+      setCorrectionReceipt(null)
+      setMessage(`Receipt correction saved for ${result.orderNumber}.`)
+      await loadData()
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Could not correct receipt.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <section className="purchase-workspace">
+      <div className="pharmacy-page-heading">
+        <div><h3>Purchase orders & stock receipt</h3><p>Create a low-stock purchase draft, approve it, then receive stock into traceable batches.</p></div>
+      </div>
+      {error && <p className="owner-form-error" role="alert">{error}</p>}
+      {message && <p className="verification-success" role="status">{message}</p>}
+      <form className="purchase-form" onSubmit={(event) => void saveDraft(event)}>
+        <h4>{editingOrderId ? `Edit draft ${orders.find((order) => order.id === editingOrderId)?.orderNumber || ''}` : 'Create purchase draft'}</h4>
+        {lowStockMedicines.length > 0 && (
+          <div className="purchase-low-stock">
+            <strong>Low-stock suggestions</strong>
+            <small>Suggested quantities are planning aids only. Confirm the order with your supplier.</small>
+            {lowStockMedicines.map((medicine) => <div key={medicine.id}>
+              <span>{medicine.name} · {medicine.stock}/{medicine.reorderLevel} in stock</span>
+              <button type="button" className="quiet-action" onClick={() => addLowStockSuggestion(medicine)}>Add suggestion</button>
+            </div>)}
+          </div>
+        )}
+        <div className="purchase-form-grid">
+          <label>Supplier
+            <select required value={supplierId} onChange={(event) => setSupplierId(event.target.value)}>
+              <option value="">Select a supplier</option>
+              {suppliers.filter((supplier) => supplier.isActive).map((supplier) => <option key={supplier.id} value={supplier.id}>{supplier.name}</option>)}
+            </select>
+          </label>
+        </div>
+        <div className="purchase-draft-lines">
+          {draftLines.map((line, index) => (
+            <div className="purchase-draft-line" key={index}>
+              <label>Medicine
+                <select required value={line.medicineId} onChange={(event) => setDraftLines((items) => items.map((item, itemIndex) => itemIndex === index ? { ...item, medicineId: event.target.value } : item))}>
+                  <option value="">Choose medicine</option>
+                  {medicines.map((medicine) => <option key={medicine.id} value={medicine.id}>{medicine.name} · stock {medicine.stock}</option>)}
+                </select>
+              </label>
+              <label>Order quantity<input type="number" min="1" max="1000000" required value={line.orderedQuantity} onChange={(event) => setDraftLines((items) => items.map((item, itemIndex) => itemIndex === index ? { ...item, orderedQuantity: event.target.value } : item))} /></label>
+              <label>Quoted unit cost (₹)<input type="number" min="0" step="0.01" required value={line.quotedUnitCost} onChange={(event) => setDraftLines((items) => items.map((item, itemIndex) => itemIndex === index ? { ...item, quotedUnitCost: event.target.value } : item))} /></label>
+              {draftLines.length > 1 && <button type="button" className="quiet-action danger-action" aria-label="Remove purchase line" onClick={() => setDraftLines((items) => items.filter((_, itemIndex) => itemIndex !== index))}><X className="icon" /></button>}
+            </div>
+          ))}
+        </div>
+        <div className="purchase-form-actions">
+          <button type="button" className="quiet-action" onClick={() => setDraftLines((items) => [...items, emptyDraftLine()])}><Plus className="icon" /> Add medicine</button>
+          {editingOrderId !== null && <button type="button" className="quiet-action" onClick={resetDraft}>Cancel edit</button>}
+          <button className="primary-cta dark" type="submit" disabled={saving || !suppliers.some((supplier) => supplier.isActive)}>{saving ? 'Saving…' : editingOrderId ? 'Save draft' : 'Create draft'}</button>
+        </div>
+      </form>
+
+      {receiptOrder && (
+        <form className="purchase-form receipt-form" onSubmit={(event) => void submitReceipt(event)}>
+          <div className="purchase-form-title"><h4>Receive {receiptOrder.orderNumber}</h4><button type="button" className="quiet-action" onClick={() => setReceiptOrderId(null)}>Close</button></div>
+          <div className="purchase-form-grid">
+            <label>Supplier invoice number<input required maxLength={120} value={receiptInvoice.supplierInvoiceNumber} onChange={(event) => setReceiptInvoice({ ...receiptInvoice, supplierInvoiceNumber: event.target.value })} /></label>
+            <label>Invoice date<input type="date" required max={today} value={receiptInvoice.supplierInvoiceDate} onChange={(event) => setReceiptInvoice({ ...receiptInvoice, supplierInvoiceDate: event.target.value })} /></label>
+            <label>Invoice total (₹)<input type="number" min="0" step="0.01" value={receiptInvoice.supplierInvoiceTotal} placeholder={receiptSubtotal.toFixed(2)} onChange={(event) => setReceiptInvoice({ ...receiptInvoice, supplierInvoiceTotal: event.target.value })} /></label>
+            <label>Other charges (₹)<input type="number" min="0" step="0.01" value={receiptInvoice.otherCharges} onChange={(event) => setReceiptInvoice({ ...receiptInvoice, otherCharges: event.target.value })} /></label>
+            <label className="purchase-form-wide">Reconciliation note<textarea maxLength={500} value={receiptInvoice.reconciliationNote} onChange={(event) => setReceiptInvoice({ ...receiptInvoice, reconciliationNote: event.target.value })} placeholder="Optional tax, freight, or invoice variance note" /></label>
+          </div>
+          <div className="purchase-draft-lines">
+            {receiptOrder.lines.filter((line) => line.remainingQuantity > 0).map((line) => {
+              const draft = receiptLines[line.id]
+              return <div className="purchase-receipt-line" key={line.id}>
+                <strong>{line.medicineName}<small>{line.remainingQuantity} outstanding · quoted ₹{line.quotedUnitCost.toFixed(2)}</small></strong>
+                <label>Receive qty<input type="number" min="0" max={line.remainingQuantity} value={draft?.quantity || '0'} onChange={(event) => setReceiptLines((items) => ({ ...items, [line.id]: { ...items[line.id], quantity: event.target.value } }))} /></label>
+                <label>Batch no.<input maxLength={100} value={draft?.batchNumber || ''} onChange={(event) => setReceiptLines((items) => ({ ...items, [line.id]: { ...items[line.id], batchNumber: event.target.value } }))} /></label>
+                <label>Expiry<input type="date" min={today} value={draft?.expiryDate || ''} onChange={(event) => setReceiptLines((items) => ({ ...items, [line.id]: { ...items[line.id], expiryDate: event.target.value } }))} /></label>
+                <label>Actual unit cost (₹)<input type="number" min="0" step="0.01" value={draft?.unitCost || ''} onChange={(event) => setReceiptLines((items) => ({ ...items, [line.id]: { ...items[line.id], unitCost: event.target.value } }))} /></label>
+              </div>
+            })}
+          </div>
+          <div className="purchase-form-actions"><button type="button" className="quiet-action" onClick={() => setReceiptOrderId(null)}>Cancel</button><button type="submit" className="primary-cta dark" disabled={saving}>{saving ? 'Recording…' : 'Record receipt & update stock'}</button></div>
+          <small>Each receipt creates a distinct dated batch and a purchase stock movement. Partial receipts keep the remaining PO quantity open.</small>
+        </form>
+      )}
+
+      <section className="purchase-list-panel">
+        <h4>Purchase orders <span>{orders.length}</span></h4>
+        {loading ? <p>Loading purchase orders…</p> : orders.length ? orders.map((order) => (
+          <article className="purchase-order-card" key={order.id}>
+            <div className="purchase-order-heading">
+              <div><h5>{order.orderNumber} <span className={`purchase-status ${order.status}`}>{order.status.replaceAll('_', ' ')}</span></h5><p>{order.supplierName} · approval {order.approvalStatus}</p></div>
+              <div className="purchase-order-actions">
+                {order.status === 'draft' && <><button type="button" className="quiet-action" onClick={() => editDraft(order)}><Pencil className="icon" /> Edit</button><button type="button" className="quiet-action" disabled={saving} onClick={() => void runAction(order, 'submit')}>Submit</button></>}
+                {canApprove && order.status === 'submitted' && <><button type="button" className="primary-cta dark" disabled={saving} onClick={() => void runAction(order, 'approve')}>Approve</button><button type="button" className="quiet-action danger-action" disabled={saving} onClick={() => void runAction(order, 'reject')}>Reject</button></>}
+                {['ordered', 'partially_received'].includes(order.status) && <button type="button" className="primary-cta dark" disabled={saving} onClick={() => startReceipt(order)}>Receive stock</button>}
+                {canApprove && ['draft', 'submitted', 'ordered'].includes(order.status) && <button type="button" className="quiet-action danger-action" disabled={saving} onClick={() => void runAction(order, 'cancel')}>Cancel</button>}
+              </div>
+            </div>
+            <div className="purchase-order-lines">
+              {order.lines.map((line) => <p key={line.id}><strong>{line.medicineName}</strong> · {line.receivedQuantity}/{line.orderedQuantity} received · {line.remainingQuantity} remaining · quoted ₹{line.quotedUnitCost.toFixed(2)}</p>)}
+            </div>
+            {order.rejectionReason && <p className="purchase-rejection">Reason: {order.rejectionReason}</p>}
+            {order.receipts.map((receipt) => <details className="purchase-receipt-summary" key={receipt.id}>
+              <summary>{receipt.receiptNumber} · invoice {receipt.supplierInvoiceNumber} · {receipt.reconciliationStatus} · variance ₹{receipt.reconciliationVariance.toFixed(2)}</summary>
+              <p>Invoice date {receipt.supplierInvoiceDate} · total ₹{receipt.supplierInvoiceTotal.toFixed(2)} · item subtotal ₹{receipt.itemSubtotal.toFixed(2)} · other charges ₹{receipt.otherCharges.toFixed(2)}</p>
+              {receipt.reconciliationNote && <p>Note: {receipt.reconciliationNote}</p>}
+              {receipt.lines.map((line) => <p key={line.id}>{line.medicineName} · batch {line.batchNumber} · {line.quantity} · expires {line.expiryDate || 'not recorded'} · ₹{line.unitCost.toFixed(2)}</p>)}
+              <button type="button" className="quiet-action" onClick={() => startCorrection(order.id, receipt)}>Correct receipt</button>
+              {correctionReceipt?.receiptId === receipt.id && correctionReceipt.orderId === order.id && (
+                <form className="receipt-correction-form" onSubmit={(event) => void submitCorrection(event)}>
+                  <strong>Correct received quantities</strong>
+                  {receipt.lines.map((line) => <label key={line.id}>{line.medicineName} · {line.batchNumber}
+                    <input type="number" min="0" max="1000000" required value={correctionLines[line.id] ?? '0'} onChange={(event) => setCorrectionLines((items) => ({ ...items, [line.id]: event.target.value }))} />
+                  </label>)}
+                  <label>Correction reason<textarea required maxLength={500} value={correctionNote} onChange={(event) => setCorrectionNote(event.target.value)} /></label>
+                  <small>Stock already sold or consumed cannot be reversed. Every correction is written to the purchase audit history.</small>
+                  <div className="purchase-form-actions">
+                    <button type="button" className="quiet-action" onClick={() => setCorrectionReceipt(null)}>Cancel</button>
+                    <button type="submit" className="primary-cta dark" disabled={saving}>{saving ? 'Saving…' : 'Save correction'}</button>
+                  </div>
+                </form>
+              )}
+            </details>)}
+          </article>
+        )) : <p>No purchase orders created yet.</p>}
+      </section>
+    </section>
   )
 }
 
@@ -4882,6 +6873,7 @@ function PharmacyOverviewScreen({
                 <strong>{movement.medicineName}</strong>
                 <small>
                   {movement.type === 'adjustment' ? 'Manual stock adjustment' : movement.note || movement.type}
+                  {' · '}{movement.actorName || movement.actorEmail || 'actor not recorded'}
                   {movement.changeCount > 1 ? ` · ${movement.changeCount} edits` : ''}
                   {' · '}{new Date(movement.createdAt).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}
                 </small>
@@ -5057,6 +7049,385 @@ function OwnerReturnReviewCard({
   )
 }
 
+type PosInvoice = {
+  invoiceNumber: string
+  currency: string
+  subtotal: number
+  taxAmount: number
+  total: number
+  taxBreakdown: Array<{ rate: number; taxableAmount: number; taxAmount: number }>
+  items: Array<{
+    medicineId: number
+    name: string
+    sku: string | null
+    hsnCode: string | null
+    quantity: number
+    quantityUnit: string
+    packQuantity: number | null
+    packUnit: string | null
+    baseUnitQuantity: number | null
+    unitPrice: number
+    taxableAmount: number
+    gstRate: number
+    taxAmount: number
+    lineTotal: number
+  }>
+  pharmacy: {
+    name: string
+    legalName: string | null
+    phone: string | null
+    address: string | null
+    city: string | null
+    state: string | null
+    postalCode: string | null
+    gstin: string | null
+  }
+  issuedAt: string
+}
+
+type PosSaleSummary = {
+  id: number
+  orderNumber: string
+  total: number
+  paymentMethod: string
+  paymentStatus: string
+  createdAt: string
+  invoiceNumber: string | null
+}
+
+type PosPrescription = {
+  id: number
+  customerName: string
+  validUntil: string
+  items: Array<{ medicineId: number; medicineName: string; remainingQuantity: number }>
+}
+
+function PharmacyPosScreen({ token }: { token: string }) {
+  const [inventory, setInventory] = useState<InventoryRecord[]>([])
+  const [sales, setSales] = useState<PosSaleSummary[]>([])
+  const [prescriptions, setPrescriptions] = useState<PosPrescription[]>([])
+  const [prescriptionAccessDenied, setPrescriptionAccessDenied] = useState(false)
+  const [cart, setCart] = useState<Array<{ medicine: InventoryRecord; quantity: number; prescriptionId: string }>>([])
+  const [search, setSearch] = useState('')
+  const [paymentMethod, setPaymentMethod] = useState<'cash' | 'upi' | 'other'>('cash')
+  const [paymentReference, setPaymentReference] = useState('')
+  const [invoice, setInvoice] = useState<PosInvoice | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const [message, setMessage] = useState('')
+  const idempotencyKey = useRef<string | null>(null)
+
+  const loadPosData = useCallback(async () => {
+    try {
+      const [inventoryResponse, salesResponse, prescriptionResponse] = await Promise.all([
+        ownerApiFetch('/api/medicines', token),
+        ownerApiFetch('/api/owner/pos/sales', token),
+        ownerApiFetch('/api/owner/pos/prescriptions', token),
+      ])
+      const [inventoryResult, salesResult, prescriptionResult] = await Promise.all([
+        inventoryResponse.json(),
+        salesResponse.json(),
+        prescriptionResponse.json(),
+      ])
+      if (!inventoryResponse.ok) throw new Error(inventoryResult.error || 'Could not load pharmacy inventory.')
+      if (!salesResponse.ok) throw new Error(salesResult.error || 'Could not load recent POS sales.')
+      if (!prescriptionResponse.ok && prescriptionResponse.status !== 403) {
+        throw new Error(prescriptionResult.error || 'Could not load approved prescriptions.')
+      }
+      setInventory(inventoryResult as InventoryRecord[])
+      setSales(salesResult as PosSaleSummary[])
+      setPrescriptions(prescriptionResponse.ok ? prescriptionResult as PosPrescription[] : [])
+      setPrescriptionAccessDenied(prescriptionResponse.status === 403)
+      setError('')
+      return true
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Could not load point-of-sale data.')
+      return false
+    } finally {
+      setLoading(false)
+    }
+  }, [token])
+
+  useEffect(() => {
+    // This effect synchronizes the POS screen with live server inventory and saved sales.
+    // oxlint-disable-next-line react/set-state-in-effect
+    void loadPosData()
+  }, [loadPosData])
+
+  useEffect(() => {
+    idempotencyKey.current = null
+  }, [cart, paymentMethod, paymentReference])
+
+  const matchingMedicines = inventory
+    .filter((medicine) => {
+      const term = search.trim().toLocaleLowerCase()
+      return !term || [medicine.name, medicine.sku, medicine.genericName, medicine.brandName]
+        .some((value) => value?.toLocaleLowerCase().includes(term))
+    })
+    .slice(0, 30)
+
+  const addMedicine = (medicine: InventoryRecord) => {
+    const available = medicine.availableQuantity ?? medicine.availableStock ?? medicine.stock
+    if (!medicine.available || available < 1) {
+      setError(`${medicine.name} has no sellable stock.`)
+      return
+    }
+    setError('')
+    const existing = cart.find((line) => line.medicine.id === medicine.id)
+    if (existing) {
+      if (existing.quantity >= available) {
+        setError(`Only ${available} packs of ${medicine.name} are available.`)
+        return
+      }
+      setCart(cart.map((line) => line.medicine.id === medicine.id
+        ? { ...line, quantity: line.quantity + 1 }
+        : line))
+      return
+    }
+    setCart([...cart, { medicine, quantity: 1, prescriptionId: '' }])
+  }
+
+  const invoiceTotals = cart.reduce((totals, line) => {
+    const subtotalCents = Math.round(line.medicine.price * 100) * line.quantity
+    const taxCents = Math.round(subtotalCents * line.medicine.gstRate / 100)
+    return {
+      subtotalCents: totals.subtotalCents + subtotalCents,
+      taxCents: totals.taxCents + taxCents,
+    }
+  }, { subtotalCents: 0, taxCents: 0 })
+
+  const recordSale = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!cart.length) {
+      setError('Scan or add at least one medicine before completing the sale.')
+      return
+    }
+    if (cart.some((line) => line.medicine.prescriptionRequired && !/^[1-9]\d*$/.test(line.prescriptionId))) {
+      setError('Enter the approved prescription ID for every prescription-only medicine.')
+      return
+    }
+    if (paymentMethod === 'cash' && paymentReference.trim()) {
+      setError('A payment reference can only be recorded for UPI or other non-cash payments.')
+      return
+    }
+    setSaving(true)
+    setError('')
+    setMessage('')
+    idempotencyKey.current ??= crypto.randomUUID()
+    try {
+      const response = await ownerApiFetch('/api/owner/pos/sales', token, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': idempotencyKey.current,
+        },
+        body: JSON.stringify({
+          items: cart.map((line) => ({
+            medicineId: line.medicine.id,
+            quantity: line.quantity,
+            ...(line.prescriptionId ? { prescriptionId: Number(line.prescriptionId) } : {}),
+          })),
+          paymentMethod,
+          ...(paymentReference.trim() ? { paymentReference: paymentReference.trim() } : {}),
+        }),
+      })
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.error || 'Could not complete POS sale.')
+      setInvoice(result.invoice as PosInvoice)
+      setMessage(`Sale ${result.orderNumber} completed. Invoice ${result.invoice.invoiceNumber} is ready.`)
+      setCart([])
+      setPaymentReference('')
+      idempotencyKey.current = null
+      await loadPosData()
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Could not complete POS sale.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const showSavedInvoice = async (sale: PosSaleSummary) => {
+    setError('')
+    try {
+      const response = await ownerApiFetch(`/api/owner/pos/sales/${sale.id}/invoice`, token)
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.error || 'Could not load the saved invoice.')
+      setInvoice(result as PosInvoice)
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Could not load the saved invoice.')
+    }
+  }
+
+  return (
+    <section className="pos-screen">
+      <header className="pos-heading">
+        <div>
+          <p className="eyebrow">COUNTER CHECKOUT</p>
+          <h3>Walk-in sale</h3>
+          <p>POS and online orders deduct from the same batch inventory.</p>
+        </div>
+        <button type="button" className="quiet-action" onClick={() => void loadPosData()}>Refresh stock</button>
+      </header>
+      {error && <p className="owner-form-error" role="alert">{error}</p>}
+      {message && <p className="verification-success" role="status">{message}</p>}
+
+      <form className="pos-layout" onSubmit={(event) => void recordSale(event)}>
+        <section className="pos-catalog">
+          <label className="pos-search">
+            <Search className="icon" />
+            <input
+              type="search"
+              autoComplete="off"
+              placeholder="Scan barcode or search medicine / SKU"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key !== 'Enter') return
+                event.preventDefault()
+                const barcodeMatch = inventory.find((medicine) =>
+                  medicine.sku?.toLocaleLowerCase() === search.trim().toLocaleLowerCase())
+                if (barcodeMatch) {
+                  addMedicine(barcodeMatch)
+                  setSearch('')
+                } else {
+                  setError('No exact SKU or barcode match. Search and select a medicine.')
+                }
+              }}
+            />
+          </label>
+          <div className="pos-product-list">
+            {loading ? <p className="empty-state-card compact-empty">Loading sellable inventory…</p> :
+              matchingMedicines.map((medicine) => {
+                const available = medicine.availableQuantity ?? medicine.availableStock ?? medicine.stock
+                return (
+                  <button
+                    type="button"
+                    className="pos-product"
+                    key={medicine.id}
+                    disabled={!medicine.available || available < 1}
+                    onClick={() => addMedicine(medicine)}
+                  >
+                    <span><strong>{medicine.name}</strong><small>{medicine.sku || 'No SKU'} · {available} available · {medicine.pack || 'per unit'}</small></span>
+                    <strong>₹{medicine.price.toFixed(2)}</strong>
+                  </button>
+                )
+              })}
+            {!loading && matchingMedicines.length === 0 && <p className="empty-state-card compact-empty">No medicines match this search.</p>}
+          </div>
+        </section>
+
+        <section className="pos-checkout">
+          <h4>Bill items <span>{cart.length}</span></h4>
+          {cart.length ? <div className="pos-cart-list">
+            {cart.map((line) => {
+              const available = line.medicine.availableQuantity ?? line.medicine.availableStock ?? line.medicine.stock
+              const lineSubtotalCents = Math.round(line.medicine.price * 100) * line.quantity
+              const lineTaxCents = Math.round(lineSubtotalCents * line.medicine.gstRate / 100)
+              return (
+                <article className="pos-cart-item" key={line.medicine.id}>
+                  <div className="pos-cart-product">
+                    <strong>{line.medicine.name}</strong>
+                    <small>{line.medicine.pack || 'Per unit'} · ₹{line.medicine.price.toFixed(2)} each · GST {line.medicine.gstRate}%</small>
+                  </div>
+                  <label className="pos-quantity">
+                    <span>Qty</span>
+                    <input
+                      type="number"
+                      min="1"
+                      max={available}
+                      value={line.quantity}
+                      onChange={(event) => {
+                        const nextQuantity = Number(event.target.value)
+                        if (!Number.isSafeInteger(nextQuantity) || nextQuantity < 1 || nextQuantity > available) return
+                        setCart((current) => current.map((item) => item.medicine.id === line.medicine.id
+                          ? { ...item, quantity: nextQuantity }
+                          : item))
+                      }}
+                    />
+                  </label>
+                  <strong>₹{((lineSubtotalCents + lineTaxCents) / 100).toFixed(2)}</strong>
+                  {line.medicine.prescriptionRequired && (
+                    <label className="pos-prescription">
+                      Approved prescription and patient
+                      <select
+                        required
+                        value={line.prescriptionId}
+                        onChange={(event) => setCart((current) => current.map((item) => item.medicine.id === line.medicine.id
+                          ? { ...item, prescriptionId: event.target.value }
+                          : item))}
+                      >
+                        <option value="">Select current prescription</option>
+                        {prescriptions
+                          .filter((prescription) => prescription.items.some((item) =>
+                            item.medicineId === line.medicine.id && item.remainingQuantity >= line.quantity))
+                          .map((prescription) => (
+                            <option key={prescription.id} value={prescription.id}>
+                              #{prescription.id} · {prescription.customerName} · valid to {prescription.validUntil}
+                            </option>
+                          ))}
+                      </select>
+                      {prescriptionAccessDenied && <small>Only the authorized pharmacist can view or dispense against prescriptions.</small>}
+                    </label>
+                  )}
+                  <button type="button" className="pos-remove" onClick={() => setCart((current) => current.filter((item) => item.medicine.id !== line.medicine.id))}>Remove</button>
+                </article>
+              )
+            })}
+          </div> : <p className="pos-empty-cart">Scan a barcode or search to add products.</p>}
+
+          <label className="pos-field">Payment method
+            <select value={paymentMethod} onChange={(event) => setPaymentMethod(event.target.value as 'cash' | 'upi' | 'other')}>
+              <option value="cash">Cash received (mark paid)</option>
+              <option value="upi">UPI (pending confirmation)</option>
+              <option value="other">Other (pending confirmation)</option>
+            </select>
+          </label>
+          {paymentMethod !== 'cash' && <label className="pos-field">Payment reference (does not confirm payment)
+            <input maxLength={120} value={paymentReference} onChange={(event) => setPaymentReference(event.target.value)} />
+          </label>}
+          <div className="pos-totals">
+            <p><span>Subtotal</span><strong>₹{(invoiceTotals.subtotalCents / 100).toFixed(2)}</strong></p>
+            <p><span>GST</span><strong>₹{(invoiceTotals.taxCents / 100).toFixed(2)}</strong></p>
+            <p className="pos-grand-total"><span>Total</span><strong>₹{((invoiceTotals.subtotalCents + invoiceTotals.taxCents) / 100).toFixed(2)}</strong></p>
+          </div>
+          <button type="submit" className="primary-cta dark pos-submit" disabled={saving || loading || cart.length === 0}>
+            {saving ? 'Saving sale…' : 'Complete sale & create invoice'}
+          </button>
+        </section>
+      </form>
+
+      <section className="pos-recent-sales">
+        <h4>Recent counter sales</h4>
+        {sales.length ? sales.slice(0, 8).map((sale) => (
+          <button type="button" key={sale.id} onClick={() => void showSavedInvoice(sale)}>
+            <span><strong>{sale.orderNumber}</strong><small>{new Date(sale.createdAt).toLocaleString()} · {sale.paymentMethod} · {sale.paymentStatus}</small></span>
+            <span>₹{sale.total.toFixed(2)}<small>{sale.invoiceNumber || 'Invoice unavailable'}</small></span>
+          </button>
+        )) : <p className="pos-empty-cart">Completed POS sales will appear here.</p>}
+      </section>
+
+      {invoice && <section className="pos-invoice-print">
+        <div className="pos-invoice-header">
+          <div><h2>{invoice.pharmacy.legalName || invoice.pharmacy.name}</h2>{invoice.pharmacy.legalName && <p>Trading as {invoice.pharmacy.name}</p>}<p>{[invoice.pharmacy.address, invoice.pharmacy.city, invoice.pharmacy.state, invoice.pharmacy.postalCode].filter(Boolean).join(', ')}</p><p>{invoice.pharmacy.phone || ''} {invoice.pharmacy.gstin ? `· GSTIN ${invoice.pharmacy.gstin}` : ''}</p></div>
+          <div><strong>INVOICE</strong><span>{invoice.invoiceNumber}</span><small>{new Date(invoice.issuedAt).toLocaleString()}</small></div>
+        </div>
+        <table>
+          <thead><tr><th>Medicine</th><th>HSN</th><th>Qty</th><th>Rate</th><th>Taxable</th><th>GST</th><th>Total</th></tr></thead>
+          <tbody>{invoice.items.map((item) => <tr key={item.medicineId}>
+            <td>{item.name}</td><td>{item.hsnCode || '—'}</td>
+            <td>{item.quantity} {item.quantityUnit}{item.baseUnitQuantity ? ` (${item.baseUnitQuantity} ${item.packUnit})` : ''}</td>
+            <td>₹{item.unitPrice.toFixed(2)}</td><td>₹{item.taxableAmount.toFixed(2)}</td>
+            <td>{item.gstRate}% · ₹{item.taxAmount.toFixed(2)}</td><td>₹{item.lineTotal.toFixed(2)}</td>
+          </tr>)}</tbody>
+        </table>
+        <div className="pos-invoice-totals"><p>Subtotal <strong>₹{invoice.subtotal.toFixed(2)}</strong></p><p>GST <strong>₹{invoice.taxAmount.toFixed(2)}</strong></p><p>Total <strong>₹{invoice.total.toFixed(2)}</strong></p></div>
+        <p className="pos-invoice-note">Walk-in sale · Payment status is recorded separately from this invoice.</p>
+        <button type="button" className="quiet-action" onClick={() => window.print()}>Print invoice</button>
+      </section>}
+    </section>
+  )
+}
 function PharmacyOrdersScreen({ token, orderId }: { token: string; orderId?: string }) {
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
@@ -6181,7 +8552,7 @@ function PharmacyMedicinesScreen({ onCatalogChange, token }: { onCatalogChange: 
         {movements.length ? <div className="stock-movement-list">{movements.slice(0, 8).map((movement) => (
           <article key={movement.id}>
             <span className={movement.quantityChange < 0 ? 'stock-movement-icon decrease' : 'stock-movement-icon'}>{movement.quantityChange < 0 ? <Minus className="icon" /> : <Plus className="icon" />}</span>
-            <div><strong>{movement.medicineName}</strong><small>{movement.note || movement.type} · {new Date(movement.createdAt).toLocaleString()}</small></div>
+            <div><strong>{movement.medicineName}</strong><small>{movement.note || movement.type} · {movement.actorName || movement.actorEmail || 'actor not recorded'} · {new Date(movement.createdAt).toLocaleString()}</small></div>
             <b className={movement.quantityChange < 0 ? 'decrease' : ''}>{movement.quantityChange > 0 ? '+' : ''}{movement.quantityChange}</b>
           </article>
         ))}</div> : <p className="inventory-note">Stock adjustments and order activity will appear here.</p>}

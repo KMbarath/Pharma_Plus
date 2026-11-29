@@ -1,24 +1,37 @@
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import pg from 'pg'
+import { assertRuntimeDatabaseIdentity, getDatabasePoolOptions, safeErrorDetails } from './runtime-config.mjs'
 
 const schemaPath = fileURLToPath(new URL('../database/schema.sql', import.meta.url))
 const schema = await readFile(schemaPath, 'utf8')
-const databaseHost = process.env.PGHOST || (process.platform === 'win32' ? '127.0.0.1' : '/tmp')
-const databaseUser = process.env.PGUSER || process.env.USER || process.env.USERNAME
-const pool = new pg.Pool({
-  host: databaseHost,
-  port: Number(process.env.PGPORT || 5432),
-  database: process.env.PGDATABASE || 'pharma_plus',
-  user: databaseUser,
-  password: process.env.PGPASSWORD || undefined,
-})
+const production = process.env.NODE_ENV === 'production'
+const migrationConnectionString = process.env.DATABASE_URL_UNPOOLED || process.env.DATABASE_URL
+if (production && !process.env.DATABASE_URL_UNPOOLED) {
+  throw new Error('DATABASE_URL_UNPOOLED is required for production schema changes.')
+}
+if (production && migrationConnectionString) {
+  let migrationHost
+  try {
+    migrationHost = new URL(migrationConnectionString).hostname
+  } catch {
+    throw new Error('DATABASE_URL_UNPOOLED must be a valid PostgreSQL connection URL.')
+  }
+  if (migrationHost.includes('-pooler.')) {
+    throw new Error('Production schema changes require a direct, unpooled database endpoint.')
+  }
+}
+const pool = new pg.Pool(getDatabasePoolOptions({
+  ...process.env,
+  DATABASE_URL: migrationConnectionString,
+}))
 
 try {
+  await assertRuntimeDatabaseIdentity(pool)
   await pool.query(schema)
   console.log('Pharma Plus database schema is ready.')
 } catch (error) {
-  console.error('Could not apply the Pharma Plus database schema:', error)
+  console.error('Could not apply the Pharma Plus database schema:', safeErrorDetails(error))
   process.exitCode = 1
 } finally {
   await pool.end()

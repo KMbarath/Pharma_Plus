@@ -4,6 +4,7 @@ import {
   createDeliveryCodeKeyRing,
   createDeliveryCodeVerifier,
   deriveDeliveryCode,
+  loadDeliveryCodeKeyRing,
   verifyDeliveryCode,
 } from './delivery-code.mjs'
 
@@ -33,4 +34,17 @@ test('delivery codes and verifiers survive restart and key rotation', () => {
 test('delivery-code secrets and versions are validated', () => {
   assert.throws(() => createDeliveryCodeKeyRing('bad/version', originalSecret), /DELIVERY_CODE_KEY_VERSION/)
   assert.throws(() => createDeliveryCodeKeyRing('v1', 'too-short'), /at least 32 bytes/)
+})
+
+test('production delivery keyrings require an explicit stable key version', async () => {
+  await assert.rejects(
+    loadDeliveryCodeKeyRing({ NODE_ENV: 'production', DELIVERY_CODE_SECRET: originalSecret }),
+    /DELIVERY_CODE_KEY_VERSION is required/,
+  )
+  const keyRing = await loadDeliveryCodeKeyRing({
+    NODE_ENV: 'production',
+    DELIVERY_CODE_SECRET: originalSecret,
+    DELIVERY_CODE_KEY_VERSION: 'prod-v1',
+  })
+  assert.equal(keyRing.currentVersion, 'prod-v1')
 })
