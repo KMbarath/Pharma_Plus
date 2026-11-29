@@ -1883,11 +1883,7 @@ function CustomerMedicineEnquiriesPage({
 
   const submitEnquiry = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    if (!selectedImage) {
-      setError('Choose a JPEG, PNG, or WebP image to attach.')
-      return
-    }
-    if (selectedImage.file.size > 5 * 1024 * 1024) {
+    if (selectedImage && selectedImage.file.size > 5 * 1024 * 1024) {
       setError('Enquiry images must be 5 MB or smaller.')
       return
     }
@@ -1897,7 +1893,7 @@ function CustomerMedicineEnquiriesPage({
       const form = new FormData()
       form.set('pharmacyId', pharmacyId)
       form.set('message', question)
-      form.set('file', selectedImage.file)
+      if (selectedImage) form.set('file', selectedImage.file)
       const response = await authenticatedApiFetch('/api/me/medicine-enquiries', session.token, {
         method: 'POST',
         body: form,

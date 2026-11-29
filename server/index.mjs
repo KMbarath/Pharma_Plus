@@ -28,8 +28,9 @@ import {
   getApiBindHost,
   getApiPort,
   getAllowedOrigins,
+  getClamAvEnabled,
   getDatabasePoolOptions,
-  getTrustedProxyCidrs,
+  getTrustedProxySetting,
   safeErrorDetails,
 } from './runtime-config.mjs'
 
@@ -46,12 +47,13 @@ const prescriptionStorageDir = resolve(
 const forbiddenPrescriptionDirs = [projectRoot]
 const prescriptionStorageKey = process.env.PRESCRIPTION_STORAGE_KEY || ''
 const clamScanPath = process.env.CLAMSCAN_PATH || 'clamscan'
+const clamAvEnabled = getClamAvEnabled()
 const deliveryCodeKeyRing = await loadDeliveryCodeKeyRing()
 const productImageDirectory = resolve(
   process.env.PRODUCT_IMAGE_STORAGE_DIR || fileURLToPath(new URL('../uploads/products/', import.meta.url)),
 )
 const allowedOrigins = getAllowedOrigins()
-const trustedProxyCidrs = getTrustedProxyCidrs()
+const trustedProxySetting = getTrustedProxySetting()
 const objectStorage = createObjectStorage()
 const authSessions = new Map()
 const checkoutQuotes = new Map()
@@ -63,7 +65,11 @@ if (process.env.NODE_ENV === 'production' && mobileLanEnabled) {
   throw new Error('MOBILE_LAN is for local development and cannot be enabled in production.')
 }
 
-app.set('trust proxy', trustedProxyCidrs)
+if (!clamAvEnabled) {
+  console.warn('ClamAV scanning is disabled; uploads that require malware screening will be rejected.')
+}
+
+app.set('trust proxy', trustedProxySetting)
 const pool = new pg.Pool(getDatabasePoolOptions())
 pool.on('error', (error) => console.error('Unexpected database pool client error:', safeErrorDetails(error)))
 const logTestStartup = (stage) => {
@@ -585,7 +591,26 @@ app.use('/api/uploads/products', express.static(productImageDirectory, {
   maxAge: '1d',
 }))
 
-function scanPrescriptionBuffer(buffer) {
+function malwareScannerDisabledError() {
+  const error = new Error('File uploads are disabled until malware scanning is enabled.')
+  error.status = 503
+  return error
+}
+
+function requireMalwareScanner(_request, response, next) {
+  if (clamAvEnabled) return next()
+  return response.status(503).json({ error: 'File uploads are disabled until malware scanning is enabled.' })
+}
+
+function requireMalwareScannerForFile(request, response, next) {
+  if (!request.file || clamAvEnabled) return next()
+  return response.status(503).json({
+    error: 'Image attachments are unavailable until malware scanning is enabled. Remove the image to send your text enquiry.',
+  })
+}
+
+function scanUploadedBuffer(buffer) {
+  if (!clamAvEnabled) return Promise.reject(malwareScannerDisabledError())
   return new Promise((resolveScan, rejectScan) => {
     const scanner = spawn(clamScanPath, ['--no-summary', '-'], { stdio: ['pipe', 'pipe', 'pipe'] })
     let output = ''
@@ -594,7 +619,7 @@ function scanPrescriptionBuffer(buffer) {
       scanner.kill()
       if (!settled) {
         settled = true
-        const error = new Error('Malware screening timed out. The document was not saved.')
+        const error = new Error('Malware screening timed out. The file was not saved.')
         error.status = 503
         rejectScan(error)
       }
@@ -610,7 +635,7 @@ function scanPrescriptionBuffer(buffer) {
       settled = true
       const error = new Error(cause.code === 'ENOENT'
         ? 'Malware screening is unavailable. Install ClamAV or set CLAMSCAN_PATH; uploads remain disabled until scanning works.'
-        : 'Malware screening could not start. The document was not saved.')
+        : 'Malware screening could not start. The file was not saved.')
       error.status = 503
       rejectScan(error)
     })
@@ -620,11 +645,11 @@ function scanPrescriptionBuffer(buffer) {
       settled = true
       if (code === 0) return resolveScan()
       if (code === 1 && /FOUND/i.test(output)) {
-        const error = new Error('Malware screening rejected this document.')
+        const error = new Error('Malware screening rejected this file.')
         error.status = 400
         return rejectScan(error)
       }
-      const error = new Error(`Malware screening failed (exit ${code ?? 'unknown'}). The document was not saved.`)
+      const error = new Error(`Malware screening failed (exit ${code ?? 'unknown'}). The file was not saved.`)
       error.status = 503
       rejectScan(error)
     })
@@ -2642,9 +2667,14 @@ app.put('/api/owner/marketplace-settings', requireOwner, async (request, respons
   }
 })
 
-app.post('/api/owner/marketplace-settings/upi-qr', requireOwner, parseUpiQrUpload, async (request, response, next) => {
+app.post('/api/owner/marketplace-settings/upi-qr', requireOwner, requireMalwareScanner, parseUpiQrUpload, async (request, response, next) => {
   const fileError = validateUpiQrFile(request.file)
   if (fileError) return response.status(400).json({ error: fileError })
+  try {
+    await scanUploadedBuffer(request.file.buffer)
+  } catch (error) {
+    return next(error)
+  }
   const pharmacyId = request.user.pharmacyId
   const fileExtension = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' }[request.file.mimetype]
   const storageKey = objectStorage ? `upi-qr/${pharmacyId}/${randomUUID()}.${fileExtension}` : null
@@ -3367,6 +3397,7 @@ app.post('/api/owner/inventory-audits', requireOwner, async (request, response, 
 app.post(
   '/api/owner/product-images',
   requireOwner,
+  requireMalwareScanner,
   express.raw({ type: ['image/jpeg', 'image/png', 'image/webp'], limit: '5mb' }),
   async (request, response, next) => {
     const contentType = (request.get('content-type') || '').split(';', 1)[0].trim().toLowerCase()
@@ -3379,6 +3410,11 @@ app.post(
     const extension = productImageExtension(contentType, request.body)
     if (!extension) {
       return response.status(400).json({ error: 'The selected file is not a valid supported image.' })
+    }
+    try {
+      await scanUploadedBuffer(request.body)
+    } catch (error) {
+      return next(error)
     }
     const pharmacyId = request.user.pharmacyId
     if (!Number.isSafeInteger(pharmacyId) || pharmacyId < 1) {
@@ -3581,7 +3617,7 @@ async function deactivateOwnerMedicine(request, response, next) {
 app.delete('/api/medicines/:id', requireOwner, deactivateOwnerMedicine)
 app.post('/api/owner/medicines/:id/deactivate', requireOwner, deactivateOwnerMedicine)
 
-app.post('/api/me/prescriptions', requireCustomer, prescriptionUpload.single('file'), async (request, response, next) => {
+app.post('/api/me/prescriptions', requireCustomer, requireMalwareScanner, prescriptionUpload.single('file'), async (request, response, next) => {
   const fileError = validatePrescriptionFile(request.file)
   if (fileError) return response.status(400).json({ error: fileError })
 
@@ -3614,7 +3650,7 @@ app.post('/api/me/prescriptions', requireCustomer, prescriptionUpload.single('fi
     if (pharmacyIds.size !== 1) {
       return response.status(400).json({ error: 'A prescription upload can cover restricted medicines from one pharmacy only.' })
     }
-    await scanPrescriptionBuffer(request.file.buffer)
+    await scanUploadedBuffer(request.file.buffer)
 
     const storageProvider = objectStorage ? 's3' : 'local'
     const storageKey = storageProvider === 's3'
@@ -3803,7 +3839,7 @@ app.get('/api/me/medicine-enquiries', requireCustomer, async (request, response,
   }
 })
 
-app.post('/api/me/medicine-enquiries', requireCustomer, parseMedicineEnquiryUpload, async (request, response, next) => {
+app.post('/api/me/medicine-enquiries', requireCustomer, parseMedicineEnquiryUpload, requireMalwareScannerForFile, async (request, response, next) => {
   const body = request.body ?? {}
   const message = validateMedicineEnquiryMessage(body.message)
   const pharmacyId = Number(body.pharmacyId)
@@ -3816,7 +3852,7 @@ app.post('/api/me/medicine-enquiries', requireCustomer, parseMedicineEnquiryUplo
   }
   if (!message) return response.status(400).json({ error: 'Enter a question of 1 to 2000 characters.' })
   if (imageError) return response.status(400).json({ error: imageError })
-  if (!objectStorage) {
+  if (request.file && !objectStorage) {
     return response.status(503).json({ error: 'Private image storage is unavailable. The enquiry was not saved.' })
   }
 
@@ -3824,7 +3860,7 @@ app.post('/api/me/medicine-enquiries', requireCustomer, parseMedicineEnquiryUplo
   let client
   let transactionStarted = false
   try {
-    prescriptionEncryptionKey()
+    if (request.file) prescriptionEncryptionKey()
     const pharmacy = await pool.query(
       `SELECT id, name FROM pharmacies WHERE id = $1 AND approval_status = 'approved'`,
       [pharmacyId],
@@ -3833,12 +3869,14 @@ app.post('/api/me/medicine-enquiries', requireCustomer, parseMedicineEnquiryUplo
       return response.status(404).json({ error: 'The selected approved pharmacy was not found.' })
     }
 
-    await scanPrescriptionBuffer(request.file.buffer)
-    uploadedKey = `medicine-enquiries/${pharmacyId}/${randomUUID()}.bin`
-    await objectStorage.put(uploadedKey, encryptPrescription(request.file.buffer), {
-      contentType: 'application/octet-stream',
-      cacheControl: 'no-store',
-    })
+    if (request.file) {
+      await scanUploadedBuffer(request.file.buffer)
+      uploadedKey = `medicine-enquiries/${pharmacyId}/${randomUUID()}.bin`
+      await objectStorage.put(uploadedKey, encryptPrescription(request.file.buffer), {
+        contentType: 'application/octet-stream',
+        cacheControl: 'no-store',
+      })
+    }
 
     client = await pool.connect()
     await client.query('BEGIN')
@@ -3855,13 +3893,15 @@ app.post('/api/me/medicine-enquiries', requireCustomer, parseMedicineEnquiryUplo
        RETURNING id`,
       [enquiry.rows[0].id, request.user.id, message],
     )
-    await client.query(
-      `INSERT INTO medicine_enquiry_attachments
-         (message_id, storage_key, mime_type, file_size, file_sha256)
-       VALUES ($1, $2, $3, $4, $5)`,
-      [firstMessage.rows[0].id, uploadedKey, request.file.mimetype, request.file.buffer.length,
-        createHash('sha256').update(request.file.buffer).digest('hex')],
-    )
+    if (request.file) {
+      await client.query(
+        `INSERT INTO medicine_enquiry_attachments
+           (message_id, storage_key, mime_type, file_size, file_sha256)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [firstMessage.rows[0].id, uploadedKey, request.file.mimetype, request.file.buffer.length,
+          createHash('sha256').update(request.file.buffer).digest('hex')],
+      )
+    }
     await client.query(
       `INSERT INTO audit_events (actor, actor_user_id, action, entity_type, entity_id, details)
        VALUES ($1, $2, 'medicine_enquiry_created', 'medicine_enquiry', $3, $4::jsonb)`,
@@ -3873,7 +3913,9 @@ app.post('/api/me/medicine-enquiries', requireCustomer, parseMedicineEnquiryUplo
     response.status(201).json({
       ...enquiry.rows[0],
       pharmacyName: pharmacy.rows[0].name,
-      message: 'Your image and question were sent to the selected pharmacy.',
+      message: request.file
+        ? 'Your image and question were sent to the selected pharmacy.'
+        : 'Your question was sent to the selected pharmacy.',
     })
   } catch (error) {
     if (client && transactionStarted) await rollbackTransaction(client)

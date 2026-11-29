@@ -60,6 +60,25 @@ async function apiRequest(path, { token, method = 'GET', body, idempotencyKey } 
   return { response, body: response.status === 204 ? null : await response.json() }
 }
 
+async function apiMultipartRequest(path, { token, fields = {}, file } = {}) {
+  await assertTestDatabaseIdentity({ query: testPoolRawQuery }, databaseName, testRunId)
+  const headers = new Headers()
+  if (token) headers.set('Authorization', `Bearer ${token}`)
+  const form = new FormData()
+  for (const [name, value] of Object.entries(fields)) form.set(name, value)
+  if (file) form.set('file', new Blob([file.bytes], { type: file.type }), file.name)
+  const response = await fetch(`${apiBaseUrl}${path}`, { method: 'POST', headers, body: form })
+  return { response, body: response.status === 204 ? null : await response.json() }
+}
+
+async function apiImageRequest(path, { token, contentType, bytes }) {
+  await assertTestDatabaseIdentity({ query: testPoolRawQuery }, databaseName, testRunId)
+  const headers = new Headers({ 'Content-Type': contentType })
+  if (token) headers.set('Authorization', `Bearer ${token}`)
+  const response = await fetch(`${apiBaseUrl}${path}`, { method: 'POST', headers, body: bytes })
+  return { response, body: response.status === 204 ? null : await response.json() }
+}
+
 async function createSession(role, suffix) {
   const phoneSuffix = {
     owner: '1',
@@ -808,19 +827,27 @@ async function startApiServer(deliveryCodeEnv = {}) {
   apiSpawnError = undefined
   const apiEntrypoint = fileURLToPath(new URL('./index.mjs', import.meta.url))
   const bootstrap = `console.log('[order-test-api] child process entered'); await import(${JSON.stringify(apiEntrypoint)})`
+  const apiEnvironment = createTestApiEnvironment(process.env, {
+    databaseName,
+    runId: testRunId,
+    apiPort: port,
+    databaseConfig: testDatabaseConfig,
+    deliveryCodeSecret: deliveryCodeEnv.DELIVERY_CODE_SECRET || testDeliverySecret,
+    deliveryCodeKeyVersion: deliveryCodeEnv.DELIVERY_CODE_KEY_VERSION || 'test-v1',
+    deliveryCodePreviousKeys: deliveryCodeEnv.DELIVERY_CODE_PREVIOUS_KEYS
+      ? JSON.parse(deliveryCodeEnv.DELIVERY_CODE_PREVIOUS_KEYS)
+      : {},
+  })
+  for (const key of Object.keys(apiEnvironment)) {
+    if (key.startsWith('AWS_') || key === 'OBJECT_STORAGE_BUCKET' || key === 'PRESCRIPTION_STORAGE_KEY') {
+      delete apiEnvironment[key]
+    }
+  }
+  apiEnvironment.CLAMAV_ENABLED = 'false'
+  apiEnvironment.CLAMSCAN_PATH = 'scanner-must-not-run-in-disabled-mode'
   apiProcess = spawn(process.execPath, ['--input-type=module', '-e', bootstrap], {
     cwd: projectRoot,
-    env: createTestApiEnvironment(process.env, {
-      databaseName,
-      runId: testRunId,
-      apiPort: port,
-      databaseConfig: testDatabaseConfig,
-      deliveryCodeSecret: deliveryCodeEnv.DELIVERY_CODE_SECRET || testDeliverySecret,
-      deliveryCodeKeyVersion: deliveryCodeEnv.DELIVERY_CODE_KEY_VERSION || 'test-v1',
-      deliveryCodePreviousKeys: deliveryCodeEnv.DELIVERY_CODE_PREVIOUS_KEYS
-        ? JSON.parse(deliveryCodeEnv.DELIVERY_CODE_PREVIOUS_KEYS)
-        : {},
-    }),
+    env: apiEnvironment,
     stdio: ['ignore', 'pipe', 'pipe'],
   })
   apiProcess.stdout.on('data', captureApiOutput)
@@ -913,6 +940,79 @@ after(async () => {
     await adminPool.end()
   }
   if (cleanupError) throw cleanupError
+})
+
+test('scanner-disabled mode permits text enquiries but blocks every image submission', async () => {
+  const pharmacyId = ownerSession.user.pharmacyId
+  assert.ok(Number.isSafeInteger(pharmacyId) && pharmacyId > 0)
+  await testPool.query(
+    "UPDATE pharmacies SET approval_status = 'approved' WHERE id = $1",
+    [pharmacyId],
+  )
+
+  const textEnquiry = await apiMultipartRequest('/api/me/medicine-enquiries', {
+    token: customerSession.token,
+    fields: { pharmacyId: String(pharmacyId), message: 'Is this medicine available?' },
+  })
+  assert.equal(textEnquiry.response.status, 201, textEnquiry.body?.error)
+  assert.equal(textEnquiry.body.message, 'Your question was sent to the selected pharmacy.')
+
+  const pharmacyReply = await apiRequest(`/api/owner/medicine-enquiries/${textEnquiry.body.id}/messages`, {
+    token: ownerSession.token,
+    method: 'POST',
+    body: { message: 'Yes, please contact us for availability.' },
+  })
+  assert.equal(pharmacyReply.response.status, 201, pharmacyReply.body?.error)
+  const persistedThread = await apiRequest(`/api/me/medicine-enquiries/${textEnquiry.body.id}`, {
+    token: customerSession.token,
+  })
+  assert.equal(persistedThread.response.status, 200, persistedThread.body?.error)
+  assert.deepEqual(persistedThread.body.messages.map(({ body }) => body), [
+    'Is this medicine available?',
+    'Yes, please contact us for availability.',
+  ])
+  assert.equal(persistedThread.body.messages.some(({ attachment }) => attachment), false)
+
+  const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0])
+  const disabledMessage = 'File uploads are disabled until malware scanning is enabled.'
+  const enquiryImage = await apiMultipartRequest('/api/me/medicine-enquiries', {
+    token: customerSession.token,
+    fields: { pharmacyId: String(pharmacyId), message: 'Image attachment test' },
+    file: { name: 'medicine.png', type: 'image/png', bytes: png },
+  })
+  assert.equal(enquiryImage.response.status, 503)
+  assert.match(enquiryImage.body.error, /remove the image to send your text enquiry/i)
+
+  const prescription = await apiMultipartRequest('/api/me/prescriptions', {
+    token: customerSession.token,
+    fields: { items: '[]' },
+    file: { name: 'prescription.pdf', type: 'application/pdf', bytes: Buffer.from('%PDF-1.7') },
+  })
+  assert.equal(prescription.response.status, 503)
+  assert.equal(prescription.body.error, disabledMessage)
+
+  const productImage = await apiImageRequest('/api/owner/product-images', {
+    token: ownerSession.token,
+    contentType: 'image/png',
+    bytes: png,
+  })
+  assert.equal(productImage.response.status, 503)
+  assert.equal(productImage.body.error, disabledMessage)
+
+  const upiImage = await apiMultipartRequest('/api/owner/marketplace-settings/upi-qr', {
+    token: ownerSession.token,
+    file: { name: 'upi.png', type: 'image/png', bytes: png },
+  })
+  assert.equal(upiImage.response.status, 503)
+  assert.equal(upiImage.body.error, disabledMessage)
+
+  const stored = await testPool.query(
+    `SELECT
+       (SELECT count(*)::int FROM medicine_enquiry_attachments) AS attachments,
+       (SELECT count(*)::int FROM prescriptions) AS prescriptions,
+       (SELECT count(*)::int FROM pharmacy_upi_qr_codes) AS upi_qr_codes`,
+  )
+  assert.deepEqual(stored.rows[0], { attachments: 0, prescriptions: 0, upi_qr_codes: 0 })
 })
 
 test('concurrent customers cannot oversell and identical retries create one order', async () => {

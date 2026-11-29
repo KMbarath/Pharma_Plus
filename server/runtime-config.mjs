@@ -8,6 +8,13 @@ export function getApiPort(env = process.env) {
   return port
 }
 
+export function getClamAvEnabled(env = process.env) {
+  if (env.CLAMAV_ENABLED === undefined) return env.NODE_ENV !== 'production'
+  if (env.CLAMAV_ENABLED === 'true') return true
+  if (env.CLAMAV_ENABLED === 'false') return false
+  throw new Error('CLAMAV_ENABLED must be exactly "true" or "false".')
+}
+
 export function getApiBindHost(env = process.env) {
   const host = env.API_BIND_HOST || (env.NODE_ENV === 'production' ? '0.0.0.0' : '127.0.0.1')
   if (env.NODE_ENV === 'production' && host !== '0.0.0.0') {
@@ -44,7 +51,11 @@ function parseOrigin(value, production) {
 
 export function getAllowedOrigins(env = process.env) {
   const production = env.NODE_ENV === 'production'
-  const configured = env.CORS_ALLOWED_ORIGINS
+  const configured = env.CORS_ALLOWED_ORIGINS || (
+    production && env.RENDER === 'true' && env.RENDER_EXTERNAL_URL
+      ? new URL(env.RENDER_EXTERNAL_URL).origin
+      : ''
+  )
   if (!configured && production) {
     throw new Error('CORS_ALLOWED_ORIGINS must be configured in production.')
   }
@@ -78,6 +89,14 @@ export function getTrustedProxyCidrs(env = process.env) {
     throw new Error('TRUSTED_PROXY_CIDRS must list explicit trusted proxy IP addresses or CIDR ranges in production.')
   }
   return proxies
+}
+
+export function getTrustedProxySetting(env = process.env) {
+  if (env.NODE_ENV === 'production' && env.RENDER === 'true' && !env.TRUSTED_PROXY_CIDRS?.trim()) {
+    // Render's web-service ingress is the single trusted proxy hop.
+    return 1
+  }
+  return getTrustedProxyCidrs(env)
 }
 
 export function getDatabasePoolOptions(env = process.env, platform = process.platform) {

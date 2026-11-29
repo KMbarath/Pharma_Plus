@@ -5,8 +5,10 @@ import {
   getApiBindHost,
   getApiPort,
   getAllowedOrigins,
+  getClamAvEnabled,
   getDatabasePoolOptions,
   getTrustedProxyCidrs,
+  getTrustedProxySetting,
   safeErrorDetails,
 } from './runtime-config.mjs'
 
@@ -18,6 +20,17 @@ test('Render PORT takes precedence and server binds to the public container inte
   assert.equal(getApiBindHost({ NODE_ENV: 'development' }), '127.0.0.1')
   assert.throws(() => getApiBindHost({ NODE_ENV: 'production', API_BIND_HOST: '127.0.0.1' }), /0\.0\.0\.0/)
   assert.throws(() => getApiPort({ PORT: '65536' }), /between 1 and 65535/)
+})
+
+test('ClamAV defaults off in production and accepts only explicit boolean settings', () => {
+  assert.equal(getClamAvEnabled({ NODE_ENV: 'production' }), false)
+  assert.equal(getClamAvEnabled({ NODE_ENV: 'development' }), true)
+  assert.equal(getClamAvEnabled({ NODE_ENV: 'production', CLAMAV_ENABLED: 'false' }), false)
+  assert.equal(getClamAvEnabled({ NODE_ENV: 'production', CLAMAV_ENABLED: 'true' }), true)
+  assert.throws(
+    () => getClamAvEnabled({ NODE_ENV: 'production', CLAMAV_ENABLED: '0' }),
+    /exactly "true" or "false"/,
+  )
 })
 
 test('production CORS requires explicit exact HTTPS origins', () => {
@@ -37,6 +50,22 @@ test('production CORS requires explicit exact HTTPS origins', () => {
     })],
     ['https://pharmaplus.example', 'capacitor://localhost'],
   )
+  assert.deepEqual(
+    [...getAllowedOrigins({
+      NODE_ENV: 'production',
+      RENDER: 'true',
+      RENDER_EXTERNAL_URL: 'https://pharmaplus-staging.onrender.com',
+    })],
+    ['https://pharmaplus-staging.onrender.com'],
+  )
+  assert.throws(
+    () => getAllowedOrigins({
+      NODE_ENV: 'production',
+      RENDER: 'true',
+      RENDER_EXTERNAL_URL: 'http://pharmaplus-staging.onrender.com',
+    }),
+    /exact origins/,
+  )
 })
 
 test('proxy trust accepts explicit addresses and rejects broad or malformed ranges', () => {
@@ -50,6 +79,12 @@ test('proxy trust accepts explicit addresses and rejects broad or malformed rang
     getTrustedProxyCidrs({ NODE_ENV: 'production', TRUSTED_PROXY_CIDRS: '10.0.0.2,2001:db8::/48' }),
     ['10.0.0.2', '2001:db8::/48'],
   )
+  assert.equal(getTrustedProxySetting({ NODE_ENV: 'production', RENDER: 'true' }), 1)
+  assert.deepEqual(
+    getTrustedProxySetting({ NODE_ENV: 'production', RENDER: 'true', TRUSTED_PROXY_CIDRS: '10.0.0.2' }),
+    ['10.0.0.2'],
+  )
+  assert.throws(() => getTrustedProxySetting({ NODE_ENV: 'production' }), /TRUSTED_PROXY_CIDRS/)
 })
 
 test('database URLs always use certificate verification and ignore URL TLS overrides', () => {

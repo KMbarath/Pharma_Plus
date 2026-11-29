@@ -9,7 +9,8 @@ const imageSignatures = {
 }
 
 export function validateMedicineEnquiryImage(file) {
-  if (!file || !Buffer.isBuffer(file.buffer) || file.buffer.length === 0) {
+  if (!file) return null
+  if (!Buffer.isBuffer(file.buffer) || file.buffer.length === 0) {
     return 'Choose an image to attach to your enquiry.'
   }
   if (file.buffer.length > 5 * 1024 * 1024) {

@@ -74,7 +74,7 @@ const customerMessages: Record<CustomerLocale, Record<CustomerMessageKey, string
     'enquiry.question': 'Your question',
     'enquiry.questionPlaceholder': 'Describe what you would like to ask about this medicine.',
     'enquiry.attachImage': 'Attach a medicine image',
-    'enquiry.imageGuidance': 'JPEG, PNG, or WebP · up to 5 MB',
+    'enquiry.imageGuidance': 'Optional image · JPEG, PNG, or WebP · up to 5 MB',
     'enquiry.camera': 'Take photo',
     'enquiry.gallery': 'Choose image',
     'enquiry.send': 'Send enquiry',

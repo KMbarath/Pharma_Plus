@@ -17,8 +17,8 @@ test('accepts supported image types only when their bytes match the MIME type', 
   assert.match(validateMedicineEnquiryImage({ mimetype: 'application/pdf', buffer: png }), /valid JPEG, PNG, or WebP/)
 })
 
-test('rejects missing, empty, and oversized enquiry images', () => {
-  assert.match(validateMedicineEnquiryImage(undefined), /Choose an image/)
+test('allows text-only enquiries and rejects empty or oversized supplied images', () => {
+  assert.equal(validateMedicineEnquiryImage(undefined), null)
   assert.match(validateMedicineEnquiryImage({ mimetype: 'image/png', buffer: Buffer.alloc(0) }), /Choose an image/)
   assert.match(validateMedicineEnquiryImage({ mimetype: 'image/png', buffer: Buffer.alloc(5 * 1024 * 1024 + 1) }), /5 MB or smaller/)
 })
