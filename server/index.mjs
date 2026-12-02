@@ -718,6 +718,9 @@ app.post('/api/auth/signup', async (request, response, next) => {
   if (role === 'pharmacy_owner' && !phone) {
     return response.status(400).json({ error: 'Enter the pharmacy owner’s phone number.' })
   }
+  if (role === 'customer' && !phone) {
+    return response.status(400).json({ error: 'Enter your phone number.' })
+  }
   if (phone && !isValidIndianMobileNumber(phone)) {
     return response.status(400).json({ error: 'Enter a 10-digit Indian mobile number without the +91 country code.' })
   }
@@ -1276,7 +1279,8 @@ function customerSettingsRow(row) {
     theme: row.theme,
     textScale: Number(row.textScale),
     orderNotificationsEnabled: row.orderNotificationsEnabled,
-    medicineNotificationsEnabled: row.medicineNotificationsEnabled,
+    refillRemindersEnabled: row.refillRemindersEnabled,
+    stockAlertsEnabled: row.stockAlertsEnabled,
     updatedAt: row.updatedAt,
   }
 }
@@ -1284,7 +1288,8 @@ function customerSettingsRow(row) {
 const customerSettingsSelect = `
   SELECT language, theme, text_scale::float8 AS "textScale",
     order_notifications_enabled AS "orderNotificationsEnabled",
-    medicine_notifications_enabled AS "medicineNotificationsEnabled",
+    refill_reminders_enabled AS "refillRemindersEnabled",
+    stock_alerts_enabled AS "stockAlertsEnabled",
     updated_at AS "updatedAt"
   FROM customer_settings WHERE user_account_id = $1
 `
@@ -1311,7 +1316,8 @@ app.patch('/api/me/settings', requireCustomer, async (request, response, next) =
     'theme',
     'textScale',
     'orderNotificationsEnabled',
-    'medicineNotificationsEnabled',
+    'refillRemindersEnabled',
+    'stockAlertsEnabled',
   ])
   const unknownFields = Object.keys(body).filter((key) => !allowedFields.has(key))
   if (unknownFields.length) return response.status(400).json({ error: 'One or more settings are not supported.' })
@@ -1328,9 +1334,14 @@ app.patch('/api/me/settings', requireCustomer, async (request, response, next) =
   ) {
     return response.status(400).json({ error: 'Text size must be between 90% and 120%.' })
   }
-  for (const field of ['orderNotificationsEnabled', 'medicineNotificationsEnabled']) {
+  for (const field of ['orderNotificationsEnabled', 'refillRemindersEnabled', 'stockAlertsEnabled']) {
     if (Object.hasOwn(body, field) && typeof body[field] !== 'boolean') {
-      return response.status(400).json({ error: `Choose whether ${field === 'orderNotificationsEnabled' ? 'order updates' : 'medicine alerts'} are enabled.` })
+      const label = field === 'orderNotificationsEnabled'
+        ? 'order updates'
+        : field === 'refillRemindersEnabled'
+          ? 'refill reminders'
+          : 'stock alerts'
+      return response.status(400).json({ error: `Choose whether ${label} are enabled.` })
     }
   }
 
@@ -1338,19 +1349,21 @@ app.patch('/api/me/settings', requireCustomer, async (request, response, next) =
     const result = await pool.query(
       `INSERT INTO customer_settings
          (user_account_id, language, theme, text_scale,
-          order_notifications_enabled, medicine_notifications_enabled)
+          order_notifications_enabled, refill_reminders_enabled, stock_alerts_enabled)
        VALUES ($1, COALESCE($2, 'en'), COALESCE($3, 'system'), COALESCE($4::numeric, 1),
-          COALESCE($5, true), COALESCE($6, true))
+          COALESCE($5, true), COALESCE($6, true), COALESCE($7, true))
        ON CONFLICT (user_account_id) DO UPDATE SET
          language = COALESCE($2, customer_settings.language),
          theme = COALESCE($3, customer_settings.theme),
          text_scale = COALESCE($4::numeric, customer_settings.text_scale),
          order_notifications_enabled = COALESCE($5, customer_settings.order_notifications_enabled),
-         medicine_notifications_enabled = COALESCE($6, customer_settings.medicine_notifications_enabled),
+         refill_reminders_enabled = COALESCE($6, customer_settings.refill_reminders_enabled),
+         stock_alerts_enabled = COALESCE($7, customer_settings.stock_alerts_enabled),
          updated_at = now()
        RETURNING language, theme, text_scale::float8 AS "textScale",
          order_notifications_enabled AS "orderNotificationsEnabled",
-         medicine_notifications_enabled AS "medicineNotificationsEnabled",
+         refill_reminders_enabled AS "refillRemindersEnabled",
+         stock_alerts_enabled AS "stockAlertsEnabled",
          updated_at AS "updatedAt"`,
       [
         request.user.id,
@@ -1358,7 +1371,8 @@ app.patch('/api/me/settings', requireCustomer, async (request, response, next) =
         Object.hasOwn(body, 'theme') ? body.theme : null,
         Object.hasOwn(body, 'textScale') ? body.textScale : null,
         Object.hasOwn(body, 'orderNotificationsEnabled') ? body.orderNotificationsEnabled : null,
-        Object.hasOwn(body, 'medicineNotificationsEnabled') ? body.medicineNotificationsEnabled : null,
+        Object.hasOwn(body, 'refillRemindersEnabled') ? body.refillRemindersEnabled : null,
+        Object.hasOwn(body, 'stockAlertsEnabled') ? body.stockAlertsEnabled : null,
       ],
     )
     response.json({ settings: customerSettingsRow(result.rows[0]) })
@@ -1658,7 +1672,11 @@ function parseSavedAddress(body, existing = null) {
   const contactPhone = typeof contactPhoneValue === 'string' ? contactPhoneValue.trim() || null : null
   const addressValue = value('address', existing?.address ?? null)
   if (addressValue !== null && typeof addressValue !== 'string') return { error: 'Enter a valid street address.' }
-  const address = typeof addressValue === 'string' ? addressValue.trim() || null : null
+  const streetAddress = typeof addressValue === 'string' ? addressValue.trim() : ''
+  const localityValue = value('locality', '')
+  if (typeof localityValue !== 'string') return { error: 'Enter a valid locality.' }
+  const locality = localityValue.trim()
+  const address = [streetAddress, locality].filter(Boolean).join(', ') || null
   const cityValue = value('city', existing?.city ?? null)
   if (cityValue !== null && typeof cityValue !== 'string') return { error: 'Enter a valid city.' }
   const city = typeof cityValue === 'string' ? cityValue.trim() || null : null
@@ -1672,7 +1690,7 @@ function parseSavedAddress(body, existing = null) {
   const longitude = value('longitude', existing?.longitude ?? null)
   const isDefault = value('isDefault', existing?.isDefault ?? false)
   if (!label || label.length > 60) return { error: 'Enter an address label up to 60 characters.' }
-  if ((address?.length ?? 0) > 500 || (city?.length ?? 0) > 120 || (state?.length ?? 0) > 120 || (postalCode?.length ?? 0) > 30) {
+  if (locality.length > 120 || (address?.length ?? 0) > 500 || (city?.length ?? 0) > 120 || (state?.length ?? 0) > 120 || (postalCode?.length ?? 0) > 30) {
     return { error: 'Address details exceed the allowed length.' }
   }
   if (contactPhone && !isValidIndianMobileNumber(contactPhone)) {
@@ -1687,12 +1705,16 @@ function parseSavedAddress(body, existing = null) {
     return { error: 'Enter a street address or use GPS to save coordinates.' }
   }
   if (typeof isDefault !== 'boolean') return { error: 'Choose whether this is your default address.' }
-  return { value: { label, contactPhone, address, city, state, postalCode, latitude, longitude, isDefault } }
+  return { value: { label, contactPhone, address, streetAddress, locality, city, state, postalCode, latitude, longitude, isDefault } }
 }
 
 app.post('/api/me/addresses', requireCustomer, async (request, response, next) => {
   const parsed = parseSavedAddress(request.body ?? {})
   if (parsed.error) return response.status(400).json({ error: parsed.error })
+  if (!parsed.value.streetAddress || !parsed.value.locality || !parsed.value.city ||
+      !/^[1-9]\d{5}$/.test(parsed.value.postalCode ?? '')) {
+    return response.status(400).json({ error: 'Enter a street address, locality, city, and valid 6-digit PIN code.' })
+  }
   let client
   try {
     client = await pool.connect()
@@ -2488,9 +2510,17 @@ app.get('/api/catalog/pharmacies', async (request, response, next) => {
   try {
     const search = typeof request.query.search === 'string' ? request.query.search.trim() : ''
     const result = await pool.query(
-      `SELECT id::int AS id, name, city, state
-       FROM pharmacies WHERE approval_status = 'approved'
-       AND ($1 = '' OR name ILIKE '%' || $1 || '%' OR city ILIKE '%' || $1 || '%') ORDER BY name`,
+      `SELECT p.id::int AS id, p.name, p.address, p.city, p.state,
+        p.latitude::float8 AS latitude, p.longitude::float8 AS longitude,
+        COALESCE((ps.setting_value->>'pickupAvailable')::boolean, true) AS "pickupAvailable",
+        CASE WHEN jsonb_typeof(ps.setting_value->'deliveryFee') = 'number'
+          THEN (ps.setting_value->>'deliveryFee')::float8 ELSE NULL END AS "deliveryFee",
+        COALESCE(jsonb_typeof(ps.setting_value->'deliveryFee') = 'number', false) AS "deliveryAvailable"
+       FROM pharmacies p
+       LEFT JOIN pharmacy_settings ps ON ps.setting_key = 'marketplace:' || p.id::text
+       WHERE p.approval_status = 'approved'
+         AND ($1 = '' OR p.name ILIKE '%' || $1 || '%' OR p.city ILIKE '%' || $1 || '%')
+       ORDER BY p.name`,
       [search],
     )
     response.json(result.rows)
@@ -2825,9 +2855,6 @@ app.get('/api/catalog/compare', async (request, response, next) => {
         availableStock: Number(row.availableStock),
         packQuantity: row.packQuantity === null ? null : Number(row.packQuantity),
         distanceKm: pharmacyDistanceKm(latitude, longitude, row.latitude, row.longitude),
-        estimatedDeliveryTotal: row.deliveryFee === null
-          ? null
-          : Number(row.price) + Number(row.deliveryFee) + Math.round(Number(row.price) * 0.05 * 100) / 100,
       }))
     }
 
@@ -3617,6 +3644,17 @@ async function deactivateOwnerMedicine(request, response, next) {
 app.delete('/api/medicines/:id', requireOwner, deactivateOwnerMedicine)
 app.post('/api/owner/medicines/:id/deactivate', requireOwner, deactivateOwnerMedicine)
 
+app.get('/api/me/prescriptions/capability', requireCustomer, (_request, response) => {
+  const encryptionConfigured = /^[\da-f]{64}$/i.test(prescriptionStorageKey)
+  response.set('Cache-Control', 'no-store')
+  response.json({
+    scannerEnabled: clamAvEnabled,
+    encryptionConfigured,
+    uploadAvailable: clamAvEnabled && encryptionConfigured,
+    medicineEnquiryImageUploadAvailable: clamAvEnabled && encryptionConfigured && Boolean(objectStorage),
+  })
+})
+
 app.post('/api/me/prescriptions', requireCustomer, requireMalwareScanner, prescriptionUpload.single('file'), async (request, response, next) => {
   const fileError = validatePrescriptionFile(request.file)
   if (fileError) return response.status(400).json({ error: fileError })
@@ -3773,10 +3811,18 @@ async function loadMedicineEnquiryList(scopeColumn, scopeId) {
   const result = await pool.query(
     `SELECT e.id::int AS id, e.status, e.created_at AS "createdAt",
         e.updated_at AS "updatedAt", p.name AS "pharmacyName",
+        first_message.body AS question,
         latest.body AS "lastMessage", latest.sender_role AS "lastSenderRole",
         COALESCE(message_count.total, 0)::int AS "messageCount"
      FROM medicine_enquiries e
      JOIN pharmacies p ON p.id = e.pharmacy_id
+     LEFT JOIN LATERAL (
+       SELECT body
+       FROM medicine_enquiry_messages
+       WHERE enquiry_id = e.id AND sender_role = 'customer'
+       ORDER BY id
+       LIMIT 1
+     ) first_message ON true
      LEFT JOIN LATERAL (
        SELECT body, sender_role
        FROM medicine_enquiry_messages
@@ -3799,7 +3845,8 @@ async function loadMedicineEnquiryList(scopeColumn, scopeId) {
 async function loadMedicineEnquiry(enquiryId, scopeColumn, scopeId) {
   const result = await pool.query(
     `SELECT e.id::int AS id, e.status, e.created_at AS "createdAt",
-        e.updated_at AS "updatedAt", p.name AS "pharmacyName"
+        e.updated_at AS "updatedAt", p.name AS "pharmacyName",
+        p.approval_status AS "pharmacyApprovalStatus"
      FROM medicine_enquiries e
      JOIN pharmacies p ON p.id = e.pharmacy_id
      WHERE e.id = $1 AND e.${scopeColumn} = $2`,
@@ -3980,7 +4027,8 @@ async function replyToMedicineEnquiry(request, response, next, { scopeColumn, sc
     client = await pool.connect()
     await client.query('BEGIN')
     const enquiry = await client.query(
-      `SELECT id FROM medicine_enquiries
+      `SELECT id, customer_account_id AS "customerAccountId", pharmacy_id AS "pharmacyId"
+       FROM medicine_enquiries
        WHERE id = $1 AND ${scopeColumn} = $2
        FOR UPDATE`,
       [enquiryId, scopeId],
@@ -3999,6 +4047,16 @@ async function replyToMedicineEnquiry(request, response, next, { scopeColumn, sc
       `UPDATE medicine_enquiries SET status = $2, updated_at = now() WHERE id = $1`,
       [enquiryId, status],
     )
+    if (senderRole !== 'customer') {
+      await client.query(
+        `INSERT INTO notifications
+           (recipient_user_id, recipient_role, pharmacy_id, type, reference_type,
+            reference_id, title, message)
+         VALUES ($1, 'customer', $2, 'enquiry_reply', 'medicine_enquiry',
+                 $3, 'Pharmacy replied', 'Your pharmacy replied to your medicine enquiry.')`,
+        [enquiry.rows[0].customerAccountId, enquiry.rows[0].pharmacyId, enquiryId],
+      )
+    }
     await client.query(
       `INSERT INTO audit_events (actor, actor_user_id, action, entity_type, entity_id, details)
        VALUES ($1, $2, 'medicine_enquiry_replied', 'medicine_enquiry', $3, $4::jsonb)`,
@@ -4376,6 +4434,20 @@ const orderSelect = `
     o.delivery_longitude::float8 AS "deliveryLongitude",
     c.full_name AS "customerName", COALESCE(o.delivery_contact_phone, c.phone) AS "customerPhone",
     o.created_at AS "createdAt", o.updated_at AS "updatedAt",
+    COALESCE(
+      o.status = 'delivered'
+      AND (
+        SELECT MAX(e.created_at)
+        FROM order_status_events e
+        WHERE e.order_id = o.id AND e.status = 'delivered'
+      ) >= now() - interval '24 hours'
+      AND NOT EXISTS (
+        SELECT 1 FROM customer_returns r
+        WHERE r.order_id = o.id AND r.request_type = 'return'
+          AND r.status IN ('requested', 'approved')
+      ),
+      false
+    ) AS "returnEligible",
     COALESCE((
       SELECT json_agg(json_build_object(
         'orderItemId', i.id::int,
@@ -4386,6 +4458,7 @@ const orderSelect = `
         'prescriptionRequired', i.prescription_required_at_order,
         'unitPrice', i.unit_price::float8, 'discountAmount', i.discount_amount::float8,
         'taxAmount', i.tax_amount::float8, 'lineTotal', i.line_total::float8,
+        'reviewEligible', o.status = 'delivered' AND i.medicine_id IS NOT NULL,
         'snapshot', i.medicine_snapshot
       ) ORDER BY i.id)
       FROM sales_order_items i WHERE i.order_id = o.id
@@ -4561,6 +4634,12 @@ const roundMoney = (value) => Math.round((value + Number.EPSILON) * 100) / 100
 
 function parseCheckoutRequest(body) {
   const checkoutBody = body ?? {}
+  if (Object.hasOwn(checkoutBody, 'paymentReference')) {
+    return {
+      error: 'Customer online checkout does not accept payment references; payment remains pending until independently verified.',
+      status: 400,
+    }
+  }
   const items = checkoutBody.items
   if (
     !Array.isArray(items) ||
@@ -7239,11 +7318,15 @@ async function listNotifications(request, response, next, recipientRole) {
            n.is_read AS "isRead", n.created_at AS "createdAt",
            e.status AS "eventStatus", COALESCE(e.created_at, n.created_at) AS "eventTime",
            o.order_number AS "orderNumber", o.status AS "currentStatus",
-           m.name AS "medicineName", m.pharmacy_id::int AS "medicinePharmacyId"
+           m.name AS "medicineName", m.pharmacy_id::int AS "medicinePharmacyId",
+           notification_pharmacy.name AS "pharmacyName"
          FROM notifications n
          LEFT JOIN order_status_events e ON e.id = n.order_status_event_id
          LEFT JOIN sales_orders o ON o.id = n.reference_id AND n.reference_type = 'sales_order'
          LEFT JOIN medicines m ON m.id = n.reference_id AND n.reference_type = 'medicine'
+         LEFT JOIN medicine_enquiries enquiry
+           ON enquiry.id = n.reference_id AND n.reference_type = 'medicine_enquiry'
+         LEFT JOIN pharmacies notification_pharmacy ON notification_pharmacy.id = enquiry.pharmacy_id
          WHERE n.recipient_user_id = $1 AND n.recipient_role = $2 ${pharmacyFilter}
          ORDER BY n.created_at DESC, n.id DESC
          LIMIT 100`,
@@ -7253,6 +7336,7 @@ async function listNotifications(request, response, next, recipientRole) {
         `SELECT COUNT(*)::int AS count
          FROM notifications n
          WHERE n.recipient_user_id = $1 AND n.recipient_role = $2
+          AND NOT n.is_read
            ${pharmacyFilter}`,
         values,
       ),
@@ -7342,6 +7426,14 @@ app.get('/api/me/reminders', requireCustomer, async (request, response, next) =>
   }
 })
 
+function isValidReminderDate(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
+  const parsedDate = new Date(`${value}T00:00:00.000Z`)
+  return !Number.isNaN(parsedDate.getTime()) &&
+    parsedDate.toISOString().slice(0, 10) === value &&
+    value >= new Date().toISOString().slice(0, 10)
+}
+
 app.post('/api/me/reminders', requireCustomer, async (request, response, next) => {
   const medicineId = Number(request.body?.medicineId)
   const pharmacyId = request.body?.pharmacyId === undefined ? null : Number(request.body?.pharmacyId)
@@ -7351,14 +7443,9 @@ app.post('/api/me/reminders', requireCustomer, async (request, response, next) =
   const intervalDays = request.body?.intervalDays === undefined ? 30 : Number(request.body?.intervalDays)
   if (!Number.isSafeInteger(medicineId) || medicineId < 1 ||
       (pharmacyId !== null && (!Number.isSafeInteger(pharmacyId) || pharmacyId < 1)) ||
-      !/^\d{4}-\d{2}-\d{2}$/.test(nextReminderDate) ||
+      !isValidReminderDate(nextReminderDate) ||
       !Number.isSafeInteger(intervalDays) || intervalDays < 1 || intervalDays > 365) {
-    return response.status(400).json({ error: 'Choose a valid medicine, future reminder date, and 1–365 day interval.' })
-  }
-  const reminderDate = new Date(`${nextReminderDate}T00:00:00.000Z`)
-  if (Number.isNaN(reminderDate.getTime()) || reminderDate.toISOString().slice(0, 10) !== nextReminderDate ||
-      reminderDate.getTime() < Date.now()) {
-    return response.status(400).json({ error: 'The refill reminder date must be today or in the future.' })
+    return response.status(400).json({ error: 'Choose a valid medicine, reminder date today or later, and 1–365 day interval.' })
   }
   let client
   try {
@@ -7416,8 +7503,8 @@ app.patch('/api/me/reminders/:id', requireCustomer, async (request, response, ne
     return response.status(400).json({ error: 'Interval must be 1–365 days.' })
   }
   if (nextReminderDate !== undefined &&
-      (typeof nextReminderDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(nextReminderDate))) {
-    return response.status(400).json({ error: 'Choose a valid reminder date.' })
+      !isValidReminderDate(nextReminderDate)) {
+    return response.status(400).json({ error: 'Choose a reminder date that is today or later.' })
   }
   try {
     const result = await pool.query(
@@ -9126,7 +9213,7 @@ async function processMedicineAlerts() {
        LEFT JOIN customer_settings cs ON cs.user_account_id = r.customer_account_id
        WHERE r.opt_in AND r.cancelled_at IS NULL
          AND r.next_reminder_date <= CURRENT_DATE
-         AND COALESCE(cs.medicine_notifications_enabled, true)
+         AND COALESCE(cs.refill_reminders_enabled, true)
          AND m.is_active AND p.approval_status = 'approved'
        ORDER BY r.next_reminder_date, r.id
        LIMIT 100
@@ -9175,7 +9262,7 @@ async function processMedicineAlerts() {
        JOIN user_accounts u ON u.id = s.customer_account_id
        LEFT JOIN customer_settings cs ON cs.user_account_id = s.customer_account_id
        WHERE s.active AND s.cancelled_at IS NULL
-         AND COALESCE(cs.medicine_notifications_enabled, true)
+         AND COALESCE(cs.stock_alerts_enabled, true)
          AND m.is_active AND p.approval_status = 'approved'
        ORDER BY s.id
        LIMIT 100
