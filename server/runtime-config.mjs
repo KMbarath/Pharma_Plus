@@ -147,9 +147,13 @@ export async function assertRuntimeDatabaseIdentity(pool, env = process.env) {
 }
 
 export function safeErrorDetails(error) {
+  const diagnosticFields = ['schema', 'table', 'column', 'constraint']
   return {
     name: typeof error?.name === 'string' ? error.name : 'Error',
     ...(typeof error?.code === 'string' ? { code: error.code } : {}),
     ...(Number.isInteger(error?.status) ? { status: error.status } : {}),
+    ...Object.fromEntries(diagnosticFields
+      .filter((field) => typeof error?.[field] === 'string')
+      .map((field) => [field, error[field].slice(0, 128)])),
   }
 }

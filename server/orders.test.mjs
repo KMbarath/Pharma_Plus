@@ -11,6 +11,7 @@ import {
   createTestApiEnvironment,
   getLocalTestDatabaseConfig,
 } from './order-test-isolation.mjs'
+import { processMedicineAlerts } from './medicine-alerts.mjs'
 
 const projectRoot = fileURLToPath(new URL('../', import.meta.url))
 const schema = await readFile(new URL('../database/schema.sql', import.meta.url), 'utf8')
@@ -4615,7 +4616,6 @@ test('customer settings persist per account and notification preferences are hon
   assert.equal(otherDefaults.body.settings.orderNotificationsEnabled, true)
   assert.equal(otherDefaults.body.settings.refillRemindersEnabled, true)
   assert.equal(otherDefaults.body.settings.stockAlertsEnabled, true)
-
   const medicine = await createMedicine({ name: 'Customer Notifications Disabled', stock: 1 })
   const order = await apiRequest('/api/orders', {
     token: customerSession.token,
@@ -4626,6 +4626,60 @@ test('customer settings persist per account and notification preferences are hon
   assert.equal(order.response.status, 201, `${order.body?.error ?? ''}\n${apiOutput}`)
   const notifications = await apiRequest('/api/me/notifications', { token: customerSession.token })
   assert.equal(notifications.body.notifications.some((item) => item.referenceId === order.body.id), false)
+})
+
+test('medicine alert processing sends opted-in reminders and stock alerts only once', async () => {
+  await testPool.query(
+    `UPDATE pharmacies SET approval_status = 'approved' WHERE id = $1`,
+    [ownerSession.user.pharmacyId],
+  )
+  const medicine = await createMedicine({ name: 'Alert Scheduler Demo', stock: 4 })
+  await testPool.query(
+    `INSERT INTO customer_settings
+       (user_account_id, refill_reminders_enabled, stock_alerts_enabled)
+     VALUES ($1, true, true)
+     ON CONFLICT (user_account_id) DO UPDATE SET
+       refill_reminders_enabled = true, stock_alerts_enabled = true`,
+    [customerSession.user.id],
+  )
+  await testPool.query(
+    `INSERT INTO medicine_reminders
+       (customer_account_id, medicine_id, pharmacy_id, next_reminder_date, interval_days)
+     VALUES ($1, $2, $3, CURRENT_DATE, 7)`,
+    [customerSession.user.id, medicine.id, medicine.pharmacyId],
+  )
+  await testPool.query(
+    `INSERT INTO stock_alert_subscriptions
+       (customer_account_id, medicine_id, pharmacy_id, active)
+     VALUES ($1, $2, $3, true)`,
+    [customerSession.user.id, medicine.id, medicine.pharmacyId],
+  )
+
+  await processMedicineAlerts(testPool, 'm.stock')
+  await processMedicineAlerts(testPool, 'm.stock')
+
+  const generated = await testPool.query(
+    `SELECT alert_type, count(*)::int AS count
+     FROM medicine_alert_events
+     WHERE customer_account_id = $1 AND medicine_id = $2
+     GROUP BY alert_type ORDER BY alert_type`,
+    [customerSession.user.id, medicine.id],
+  )
+  assert.deepEqual(generated.rows, [
+    { alert_type: 'refill_reminder', count: 1 },
+    { alert_type: 'stock_available', count: 1 },
+  ])
+  const notifications = await testPool.query(
+    `SELECT type, count(*)::int AS count
+     FROM notifications
+     WHERE recipient_user_id = $1 AND reference_id = $2
+     GROUP BY type ORDER BY type`,
+    [customerSession.user.id, medicine.id],
+  )
+  assert.deepEqual(notifications.rows, [
+    { type: 'refill_reminder', count: 1 },
+    { type: 'stock_available', count: 1 },
+  ])
 })
 
 test('pharmacy-owned suppliers and purchase receipts isolate access and reconcile partial stock', async () => {

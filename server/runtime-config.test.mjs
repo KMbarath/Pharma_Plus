@@ -130,6 +130,15 @@ test('production database identity must match the configured database and role',
 test('safe error details omit messages and arbitrary error properties', () => {
   assert.deepEqual(safeErrorDetails(Object.assign(new Error('secret-bearing message'), {
     code: 'ECONNRESET',
+    schema: 'public',
+    table: 'customer_settings',
+    column: 'stock_alerts_enabled',
     password: 'should-not-be-logged',
-  })), { name: 'Error', code: 'ECONNRESET' })
+  })), {
+    name: 'Error',
+    code: 'ECONNRESET',
+    schema: 'public',
+    table: 'customer_settings',
+    column: 'stock_alerts_enabled',
+  })
 })
