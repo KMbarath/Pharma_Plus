@@ -885,6 +885,12 @@ const customerTextScaleOptions = [
   { label: 'Extra large', value: 1.2 },
 ] as const
 
+const ownerTextScaleOptions = [
+  { label: 'Small', value: 0.9 },
+  { label: 'Medium', value: 1 },
+  { label: 'Large', value: 1.1 },
+] as const
+
 type CustomerMedicineReminder = {
   id: number
   medicineId: number
@@ -11284,9 +11290,16 @@ function DashboardPage({
     isOwner,
   )
   const [fontScale, setFontScale] = useState(() => {
-    const saved = Number(localStorage.getItem(`pharma-plus-owner-font-${ownerSession.user.id}`))
-    return Number.isFinite(saved) && saved >= 0.9 && saved <= 1.2 ? saved : 1
+    const stored = localStorage.getItem(`pharma-plus-owner-font-${ownerSession.user.id}`)
+    if (stored === null) return 1
+    const saved = Number(stored)
+    if (!Number.isFinite(saved) || saved < 0.9 || saved > 1.2) return 1
+    return saved < 0.95 ? 0.9 : saved < 1.05 ? 1 : 1.1
   })
+  const updateOwnerTextScale = (nextScale: number) => {
+    setFontScale(nextScale)
+    localStorage.setItem(`pharma-plus-owner-font-${ownerSession.user.id}`, String(nextScale))
+  }
   const sectionTitles: Record<string, string> = {
     home: `Welcome, ${ownerSession.user.fullName}`,
     orders: 'Orders',
@@ -11467,11 +11480,6 @@ function DashboardPage({
               <small>{dashboardHeaderSubtitle}</small>
             </div>
             <div className="header-actions">
-              <label className="owner-font-control"><span>Text size</span><input aria-label="Owner dashboard text size" type="range" min="0.9" max="1.2" step="0.05" value={fontScale} onChange={(event) => {
-                const nextScale = Number(event.target.value)
-                setFontScale(nextScale)
-                localStorage.setItem(`pharma-plus-owner-font-${ownerSession.user.id}`, String(nextScale))
-              }} /><strong>{Math.round(fontScale * 100)}%</strong></label>
               {isOwner && <button className="icon-button light notification-button" aria-label={`View notifications${notificationCount ? `, ${notificationCount} unread` : ''}`} onClick={() => navigate('/dashboard/notifications')}>
                 <BellRing className="icon" />
                 {notificationCount > 0 && <span className="notification-badge">{notificationCount > 9 ? '9+' : notificationCount}</span>}
@@ -11539,8 +11547,11 @@ function DashboardPage({
           {activeSection === 'more' && (
             <OwnerMoreWorkspace
               pharmacyName={ownerSession.user.pharmacyName ?? 'Pharmacy'}
+              fullName={ownerSession.user.fullName}
               accountLabel={isOwner ? 'Owner account' : `${ownerSession.user.staffRole ?? 'Pharmacy'} staff`}
               entries={moreWorkspaceItems}
+              fontScale={fontScale}
+              onTextScaleChange={updateOwnerTextScale}
               onSignOut={onSignOut}
             />
           )}
@@ -11555,13 +11566,19 @@ function DashboardPage({
 
 function OwnerMoreWorkspace({
   pharmacyName,
+  fullName,
   accountLabel,
   entries,
+  fontScale,
+  onTextScaleChange,
   onSignOut,
 }: {
   pharmacyName: string
+  fullName: string
   accountLabel: string
   entries: OwnerMoreEntry[]
+  fontScale: number
+  onTextScaleChange: (value: number) => void
   onSignOut: () => void
 }) {
   return (
@@ -11574,6 +11591,29 @@ function OwnerMoreWorkspace({
       <section className="o23-pharmacy-card" aria-label="Current pharmacy account">
         <span className="o23-pharmacy-icon"><Store aria-hidden="true" /></span>
         <span className="o23-pharmacy-copy"><strong>{pharmacyName}</strong><small>{accountLabel}</small></span>
+      </section>
+      <section className="o23-profile-preferences" aria-labelledby="o23-profile-heading">
+        <div className="o23-profile-heading">
+          <span className="o23-profile-icon"><User aria-hidden="true" /></span>
+          <span><h2 id="o23-profile-heading">Profile & preferences</h2><small>{fullName}</small></span>
+        </div>
+        <fieldset className="o23-text-scale">
+          <legend>Text size</legend>
+          <div className="o23-text-scale-options">
+            {ownerTextScaleOptions.map(({ label, value }) => (
+              <button
+                type="button"
+                key={label}
+                className={fontScale === value ? 'selected' : ''}
+                aria-pressed={fontScale === value}
+                onClick={() => onTextScaleChange(value)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <small>Medium is the default size (100%).</small>
+        </fieldset>
       </section>
       <nav className="o23-tools-list" aria-label="Pharmacy business tools">
         {entries.map(({ label, description, icon: Icon, links }) => (
