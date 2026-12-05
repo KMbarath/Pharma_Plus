@@ -68,6 +68,12 @@ test('production CORS requires explicit exact HTTPS origins', () => {
   )
 })
 
+test('development CORS allows IPv6 localhost Vite origins', () => {
+  const origins = getAllowedOrigins({ NODE_ENV: 'development' })
+  assert.equal(origins.has('http://[::1]:5173'), true)
+  assert.equal(origins.has('http://[::1]:5174'), true)
+})
+
 test('proxy trust accepts explicit addresses and rejects broad or malformed ranges', () => {
   assert.deepEqual(getTrustedProxyCidrs({ NODE_ENV: 'development' }), [])
   assert.throws(() => getTrustedProxyCidrs({ NODE_ENV: 'production' }), /TRUSTED_PROXY_CIDRS/)

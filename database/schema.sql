@@ -79,6 +79,7 @@ CREATE TABLE IF NOT EXISTS pharmacy_verifications (
   pharmacy_id BIGINT NOT NULL REFERENCES pharmacies(id) ON DELETE CASCADE,
   registration_number TEXT,
   license_number TEXT,
+  license_expiry_date DATE,
   authorized_pharmacist_name TEXT,
   authorized_pharmacist_registration TEXT,
   evidence_url TEXT,
@@ -89,6 +90,39 @@ CREATE TABLE IF NOT EXISTS pharmacy_verifications (
   rejection_reason TEXT,
   reviewer_notes TEXT
 );
+ALTER TABLE pharmacy_verifications ADD COLUMN IF NOT EXISTS license_expiry_date DATE;
+ALTER TABLE pharmacy_verifications
+  ADD COLUMN IF NOT EXISTS evidence_storage_key TEXT,
+  ADD COLUMN IF NOT EXISTS evidence_mime_type TEXT,
+  ADD COLUMN IF NOT EXISTS evidence_file_size INTEGER,
+  ADD COLUMN IF NOT EXISTS evidence_sha256 TEXT,
+  ADD COLUMN IF NOT EXISTS evidence_scan_status TEXT,
+  ADD COLUMN IF NOT EXISTS evidence_scanned_at TIMESTAMPTZ;
+CREATE UNIQUE INDEX IF NOT EXISTS pharmacy_verifications_evidence_storage_key_uidx
+  ON pharmacy_verifications(evidence_storage_key)
+  WHERE evidence_storage_key IS NOT NULL;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'pharmacy_verifications_evidence_storage_key_check') THEN
+    ALTER TABLE pharmacy_verifications ADD CONSTRAINT pharmacy_verifications_evidence_storage_key_check
+      CHECK (evidence_storage_key IS NULL OR evidence_storage_key ~ '^[0-9A-Fa-f-]{36}[.]bin$');
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'pharmacy_verifications_evidence_mime_type_check') THEN
+    ALTER TABLE pharmacy_verifications ADD CONSTRAINT pharmacy_verifications_evidence_mime_type_check
+      CHECK (evidence_mime_type IS NULL OR evidence_mime_type IN ('application/pdf', 'image/jpeg', 'image/png'));
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'pharmacy_verifications_evidence_file_size_check') THEN
+    ALTER TABLE pharmacy_verifications ADD CONSTRAINT pharmacy_verifications_evidence_file_size_check
+      CHECK (evidence_file_size IS NULL OR evidence_file_size BETWEEN 1 AND 5242880);
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'pharmacy_verifications_evidence_sha256_check') THEN
+    ALTER TABLE pharmacy_verifications ADD CONSTRAINT pharmacy_verifications_evidence_sha256_check
+      CHECK (evidence_sha256 IS NULL OR evidence_sha256 ~ '^[0-9A-Fa-f]{64}$');
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'pharmacy_verifications_evidence_scan_status_check') THEN
+    ALTER TABLE pharmacy_verifications ADD CONSTRAINT pharmacy_verifications_evidence_scan_status_check
+      CHECK (evidence_scan_status IS NULL OR evidence_scan_status IN ('clean', 'infected'));
+  END IF;
+END $$;
 CREATE INDEX IF NOT EXISTS pharmacy_verifications_status_idx
   ON pharmacy_verifications(pharmacy_id, decision, submitted_at DESC);
 
@@ -1141,6 +1175,14 @@ ALTER TABLE discounts ADD COLUMN IF NOT EXISTS created_by_user_id BIGINT REFEREN
 ALTER TABLE discounts ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT now();
 CREATE INDEX IF NOT EXISTS discounts_pharmacy_active_idx
   ON discounts(pharmacy_id, is_active, starts_at, expires_at);
+
+CREATE TABLE IF NOT EXISTS discount_medicines (
+  discount_id BIGINT NOT NULL REFERENCES discounts(id) ON DELETE CASCADE,
+  medicine_id BIGINT NOT NULL REFERENCES medicines(id) ON DELETE CASCADE,
+  PRIMARY KEY (discount_id, medicine_id)
+);
+CREATE INDEX IF NOT EXISTS discount_medicines_medicine_idx
+  ON discount_medicines(medicine_id, discount_id);
 
 CREATE TABLE IF NOT EXISTS pharmacy_settings (
   setting_key TEXT PRIMARY KEY,
