@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type
 import { createPortal } from 'react-dom'
 import { motion, useReducedMotion } from 'framer-motion'
 import ArrowLeft from 'lucide-react/icons/arrow-left'
+import ArrowLeftRight from 'lucide-react/icons/arrow-left-right'
 import ArrowUpRight from 'lucide-react/icons/arrow-up-right'
 import BadgeAlert from 'lucide-react/icons/badge-alert'
 import Bell from 'lucide-react/icons/bell'
@@ -2593,6 +2594,8 @@ function CustomerHomePage({
             {categories.map((category) => (
             <button
               key={category.name}
+              type="button"
+              aria-pressed={selectedCategory === category.name}
               className={selectedCategory === category.name ? 'c01-category-card active' : 'c01-category-card'}
               onClick={() => onSelectCategory(category.name)}
             >
@@ -3502,12 +3505,11 @@ function CustomerCatalogFiltersPage({
 function CustomerBottomNav() {
   const navigate = useNavigate()
   const location = useLocation()
-  const isAccountHub = location.pathname === '/profile'
   const navIcons = [Home, Search, ClipboardList, MessageCircle, User]
   const navPaths = ['/', '/catalog', '/orders', '/medicine-enquiries', '/profile']
 
   return createPortal(
-    <nav className={isAccountHub ? 'bottom-nav c26-bottom-nav' : 'bottom-nav'} aria-label="Customer navigation">
+    <nav className="bottom-nav" aria-label="Customer navigation">
       {customerTabs.map((tab, index) => {
         const Icon = navIcons[index]
         const active = tab === 'Home'
@@ -7325,7 +7327,14 @@ function CustomerProfilePage({
       const response = await authenticatedApiFetch('/api/me/settings', session.token, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(settingsForm),
+        body: JSON.stringify({
+          language: settingsForm.language,
+          theme: settingsForm.theme,
+          textScale: settingsForm.textScale,
+          orderNotificationsEnabled: settingsForm.orderNotificationsEnabled,
+          refillRemindersEnabled: settingsForm.refillRemindersEnabled,
+          stockAlertsEnabled: settingsForm.stockAlertsEnabled,
+        }),
       })
       const result = await response.json() as { settings?: CustomerSettings; error?: string }
       if (!response.ok || !result.settings) throw new Error(result.error || 'Could not save your preferences.')
@@ -9025,10 +9034,12 @@ function ProductDetailPage({
               </div>
             </section>
             <button type="button" className="c07-compare-button" onClick={() => navigate(`/compare/${product.id}`)}>
-              Compare exact listings
+              <ArrowLeftRight className="icon" aria-hidden="true" />
+              <span>Compare exact listings</span>
             </button>
             <button type="button" className="c07-buy-now-button" disabled={!product.available || product.stock < 1} onClick={() => addProductToCart(true)}>
-              Buy now
+              <ShoppingBag className="icon" aria-hidden="true" />
+              <span>Buy now</span>
             </button>
             {!product.available && (
               <>
@@ -9059,9 +9070,14 @@ function ProductDetailPage({
           </div>
           <div className="profile-input-grid">
             <label>First reminder date<input type="date" value={refillReminderDate} min={today} onChange={(event) => setRefillReminderDate(event.target.value)} /></label>
-            <label>Repeat every<select value={refillIntervalDays} onChange={(event) => setRefillIntervalDays(Number(event.target.value))}>
-              {[7, 14, 30, 60, 90, 180, 365].map((days) => <option key={days} value={days}>{days} day(s)</option>)}
-            </select></label>
+            <label>
+              Repeat every
+              <span className="refill-interval-select">
+                <select value={refillIntervalDays} onChange={(event) => setRefillIntervalDays(Number(event.target.value))}>
+                  {[7, 14, 30, 60, 90, 180, 365].map((days) => <option key={days} value={days}>{days} days</option>)}
+                </select>
+              </span>
+            </label>
           </div>
           <button type="button" className="primary-cta secondary-cta" disabled={refillSaving} onClick={() => void saveRefillReminder()}>
             {refillSaving ? 'Saving reminder…' : 'Save refill reminder'}
