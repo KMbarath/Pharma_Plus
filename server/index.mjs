@@ -2087,9 +2087,10 @@ const medicineQuery = `
     m.id::int AS id, m.pharmacy_id::int AS "pharmacyId", p.name AS "pharmacyName",
     m.name, COALESCE(c.name, 'Uncategorized') AS category,
     m.catalogue_product_id::int AS "catalogueProductId",
-    m.brand_name AS "brandName", m.generic_name AS "genericName", m.strength,
+    m.brand_name AS "brandName", m.generic_name AS "genericName", m.composition,
+    m.barcode, m.strength,
     m.dosage_form AS "dosageForm", m.pack_quantity AS "packQuantity", m.pack_unit AS "packUnit",
-    m.pack, m.price::float8 AS price, m.stock,
+    m.pack, m.price::float8 AS price, m.mrp::float8 AS mrp, m.stock,
     ${availableStockExpression}::int AS "availableQuantity", m.reorder_level AS "reorderLevel",
     to_char(m.expiry_date, 'YYYY-MM-DD') AS expiry, m.sku,
     m.manufacturer, m.batch_number AS "batchNumber", m.gst_rate::float8 AS "gstRate",
@@ -2128,6 +2129,13 @@ function medicineInput(body, { includeInventory = true } = {}) {
   const batchNumber = typeof input.batchNumber === 'string' ? input.batchNumber.trim() : ''
   const hsnCode = typeof input.hsnCode === 'string' ? input.hsnCode.trim() : ''
   const imageUrl = typeof input.imageUrl === 'string' ? input.imageUrl.trim() : ''
+  const composition = typeof input.composition === 'string' ? input.composition.trim() : ''
+  const barcode = typeof input.barcode === 'string' ? input.barcode.trim() : ''
+  const mrp = input.mrp === undefined || input.mrp === null || input.mrp === '' ? null : Number(input.mrp)
+  const purchasePrice = input.purchasePrice === undefined || input.purchasePrice === null || input.purchasePrice === ''
+    ? null
+    : Number(input.purchasePrice)
+  const manufacturingDate = input.manufacturingDate ? String(input.manufacturingDate).slice(0, 10) : null
 
   if (!catalogueProductId && (!name || !category || !pack || !brandName || !genericName || !strength || !dosageForm || !packUnit)) {
     return { error: 'Name, category, pack label, product identity, strength, dosage form, and pack unit are required.' }
@@ -2163,6 +2171,29 @@ function medicineInput(body, { includeInventory = true } = {}) {
   if (hsnCode && !/^(?:\d{4}|\d{6}|\d{8})$/.test(hsnCode)) {
     return { error: 'HSN code must contain 4, 6, or 8 digits.' }
   }
+  if (composition.length > 500) return { error: 'Composition must be 500 characters or fewer.' }
+  if (barcode && (barcode.length > 100 || !/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(barcode))) {
+    return { error: 'Barcode must start with a letter or number and contain only letters, numbers, dots, underscores, slashes, or hyphens.' }
+  }
+  if (mrp !== null && (!Number.isFinite(mrp) || mrp < price || mrp > 9999999999.99 ||
+      Math.abs(mrp * 100 - Math.round(mrp * 100)) > 0.000001)) {
+    return { error: 'MRP must be at least the sale price and have no more than two decimal places.' }
+  }
+  if (purchasePrice !== null && (!Number.isFinite(purchasePrice) || purchasePrice < 0 ||
+      purchasePrice > 9999999999.99 ||
+      Math.abs(purchasePrice * 100 - Math.round(purchasePrice * 100)) > 0.000001)) {
+    return { error: 'Purchase cost must be a non-negative amount with no more than two decimal places.' }
+  }
+  const parsedManufacturingDate = manufacturingDate
+    ? new Date(`${manufacturingDate}T00:00:00.000Z`)
+    : null
+  if (manufacturingDate &&
+      (!/^\d{4}-\d{2}-\d{2}$/.test(manufacturingDate) ||
+       Number.isNaN(parsedManufacturingDate?.getTime()) ||
+       parsedManufacturingDate?.toISOString().slice(0, 10) !== manufacturingDate ||
+       (expiry && manufacturingDate > expiry))) {
+    return { error: 'Manufacturing date must be valid and no later than the expiry date.' }
+  }
   if (imageUrl.length > 2048 ||
       (imageUrl && !isValidProductImageUrl(imageUrl))) {
     return { error: 'Image URL must be a secure HTTPS URL or a valid application image path.' }
@@ -2195,6 +2226,11 @@ function medicineInput(body, { includeInventory = true } = {}) {
       expiry,
       sku: sku || null,
       manufacturer: typeof input.manufacturer === 'string' ? input.manufacturer.trim() || null : null,
+      composition: composition || null,
+      barcode: barcode || null,
+      mrp,
+      purchasePrice,
+      manufacturingDate,
       batchNumber: batchNumber || null,
       gstRate: Number(input.gstRate ?? 0),
       hsnCode: hsnCode || null,
@@ -2221,7 +2257,8 @@ function isValidProductImageUrl(imageUrl) {
 async function loadApprovedCatalogueProduct(executor, catalogueProductId) {
   const result = await executor.query(
     `SELECT cp.id::int AS id, cp.name, cp.brand_name AS "brandName",
-       cp.generic_name AS "genericName", cp.strength, f.name AS "dosageForm",
+       cp.generic_name AS "genericName", cp.composition, cp.barcode,
+       cp.reference_image_url AS "referenceImageUrl", cp.strength, f.name AS "dosageForm",
        cp.pack_quantity AS "packQuantity", cp.pack_unit AS "packUnit",
        cp.manufacturer, cp.prescription_required AS "prescriptionRequired",
        c.name AS category
@@ -2255,6 +2292,10 @@ function stockReceiptInput(body) {
     (typeof input.purchasePrice === 'string' && input.purchasePrice.trim() !== '')
     ? Number(input.purchasePrice)
     : Number.NaN
+  const manufacturingDate = typeof input.manufacturingDate === 'string' ? input.manufacturingDate.trim() : ''
+  const parsedManufacturingDate = manufacturingDate
+    ? new Date(`${manufacturingDate}T00:00:00.000Z`)
+    : null
   const expiryDate = typeof input.expiryDate === 'string' ? input.expiryDate.trim() : ''
   const parsedExpiry = expiryDate ? new Date(`${expiryDate}T00:00:00.000Z`) : null
 
@@ -2281,8 +2322,25 @@ function stockReceiptInput(body) {
   ) {
     return { error: 'Expiry date must be a valid YYYY-MM-DD date.' }
   }
+  if (manufacturingDate &&
+      (!/^\d{4}-\d{2}-\d{2}$/.test(manufacturingDate) ||
+       Number.isNaN(parsedManufacturingDate?.getTime()) ||
+       parsedManufacturingDate?.toISOString().slice(0, 10) !== manufacturingDate ||
+       manufacturingDate > expiryDate)) {
+    return { error: 'Manufacturing date must be a valid date no later than the expiry date.' }
+  }
 
-  return { value: { medicineId, supplierName, batchNumber, quantityReceived, purchasePrice, expiryDate } }
+  return {
+    value: {
+      medicineId,
+      supplierName,
+      batchNumber,
+      quantityReceived,
+      purchasePrice,
+      manufacturingDate: manufacturingDate || null,
+      expiryDate,
+    },
+  }
 }
 
 function inventoryAuditInput(body) {
@@ -2340,12 +2398,17 @@ function inventoryAuditInput(body) {
 
 async function categoryId(client, name) {
   const result = await client.query(
-    `INSERT INTO categories (name) VALUES ($1)
-     ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name
-     RETURNING id`,
+    `SELECT category.id FROM categories category
+     WHERE lower(btrim(category.name)) = lower(btrim($1))
+       AND category.is_active
+       AND NOT EXISTS (
+         SELECT 1 FROM categories child
+         WHERE child.parent_id = category.id AND child.is_active
+       )
+     LIMIT 1`,
     [name],
   )
-  return result.rows[0].id
+  return result.rows[0]?.id ?? null
 }
 
 function supplierInput(body, { allowActive = false } = {}) {
@@ -2560,10 +2623,12 @@ async function createInventoryBatch(client, medicineId, item, quantity, batchNum
   if (quantity <= 0) return null
   const result = await client.query(
     `INSERT INTO inventory_batches
-      (medicine_id, batch_number, quantity_received, quantity_remaining, expiry_date)
-     VALUES ($1, $2, $3, $3, $4)
+      (medicine_id, batch_number, quantity_received, quantity_remaining, purchase_price,
+       purchase_cost_known, manufacturing_date, expiry_date)
+     VALUES ($1, $2, $3, $3, COALESCE($4, 0), $5, $6, $7)
      RETURNING id::int AS id`,
-    [medicineId, batchNumber, quantity, item.expiry],
+    [medicineId, batchNumber, quantity, item.purchasePrice, item.purchasePrice !== null,
+      item.manufacturingDate, item.expiry],
   )
   return result.rows[0].id
 }
@@ -3671,7 +3736,8 @@ app.get('/api/catalog/medicines', async (request, response, next) => {
        WHERE m.is_active AND (${availableStockExpression}) > 0
          AND ($1::bigint IS NULL OR m.pharmacy_id = $1)
          AND ($2 = '' OR m.name ILIKE '%' || $2 || '%' OR m.brand_name ILIKE '%' || $2 || '%'
-           OR m.generic_name ILIKE '%' || $2 || '%' OR m.strength ILIKE '%' || $2 || '%'
+           OR m.generic_name ILIKE '%' || $2 || '%' OR m.composition ILIKE '%' || $2 || '%'
+           OR m.barcode ILIKE '%' || $2 || '%' OR m.strength ILIKE '%' || $2 || '%'
            OR m.dosage_form ILIKE '%' || $2 || '%' OR m.manufacturer ILIKE '%' || $2 || '%'
            OR c.name ILIKE '%' || $2 || '%')
          AND ($3 = '' OR c.name = $3)
@@ -3900,6 +3966,7 @@ app.get('/api/owner/medicines/:id/batches', requireOwner, async (request, respon
            THEN 0 ELSE (b.quantity_remaining - b.quantity_blocked)::int
          END AS "sellableQuantity",
          b.purchase_price::float8 AS "purchasePrice",
+         to_char(b.manufacturing_date, 'YYYY-MM-DD') AS "manufacturingDate",
          to_char(b.expiry_date, 'YYYY-MM-DD') AS "expiryDate",
          b.received_at AS "receivedAt",
          (b.expiry_date IS NOT NULL AND b.expiry_date < ${inventoryTodayExpression}) AS "isExpired",
@@ -3963,11 +4030,12 @@ app.post('/api/owner/stock/receipts', requireOwner, async (request, response, ne
     )
     const batch = await client.query(
       `INSERT INTO inventory_batches
-        (medicine_id, supplier_id, batch_number, quantity_received, quantity_remaining, purchase_price, expiry_date)
-       VALUES ($1, $2, $3, $4, $4, $5, $6)
+        (medicine_id, supplier_id, batch_number, quantity_received, quantity_remaining,
+         purchase_price, manufacturing_date, expiry_date)
+       VALUES ($1, $2, $3, $4, $4, $5, $6, $7)
        RETURNING id::int AS id`,
       [receipt.medicineId, supplier.rows[0].id, receipt.batchNumber,
-        receipt.quantityReceived, receipt.purchasePrice, receipt.expiryDate],
+        receipt.quantityReceived, receipt.purchasePrice, receipt.manufacturingDate, receipt.expiryDate],
     )
     const stockTotal = await client.query(
       `SELECT COALESCE(SUM(quantity_remaining), 0)::bigint AS total
@@ -4001,6 +4069,7 @@ app.post('/api/owner/stock/receipts', requireOwner, async (request, response, ne
         batchNumber: receipt.batchNumber,
         quantityReceived: receipt.quantityReceived,
         purchasePrice: receipt.purchasePrice,
+        manufacturingDate: receipt.manufacturingDate,
         expiryDate: receipt.expiryDate,
       })],
     )
@@ -4216,6 +4285,44 @@ app.post(
   },
 )
 
+async function findDuplicateOwnerMedicine(client, pharmacyId, item, excludedMedicineId = null) {
+  const identity = [
+    pharmacyId,
+    item.brandName,
+    item.genericName,
+    item.composition,
+    item.strength,
+    item.dosageForm,
+    item.manufacturer,
+    item.packQuantity,
+    item.packUnit,
+  ].map((value) => String(value ?? '').normalize('NFKC').trim().toLocaleLowerCase('en'))
+  await client.query(
+    'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
+    [JSON.stringify(identity)],
+  )
+  const result = await client.query(
+    `SELECT id::int AS id, name
+     FROM medicines
+     WHERE pharmacy_id = $1
+       AND ($2::bigint IS NOT NULL AND catalogue_product_id = $2 OR
+         lower(btrim(coalesce(brand_name, ''))) = lower(btrim($3)) AND
+         lower(btrim(coalesce(generic_name, ''))) = lower(btrim($4)) AND
+         lower(btrim(coalesce(composition, ''))) = lower(btrim($5)) AND
+         lower(btrim(coalesce(strength, ''))) = lower(btrim($6)) AND
+         lower(btrim(coalesce(dosage_form, ''))) = lower(btrim($7)) AND
+         lower(btrim(coalesce(manufacturer, ''))) = lower(btrim($8)) AND
+         pack_quantity = $9 AND lower(btrim(coalesce(pack_unit, ''))) = lower(btrim($10)))
+       AND ($11::bigint IS NULL OR id <> $11)
+     ORDER BY is_active DESC, id
+     LIMIT 1`,
+    [pharmacyId, item.catalogueProductId, item.brandName, item.genericName,
+      item.composition, item.strength, item.dosageForm, item.manufacturer,
+      item.packQuantity, item.packUnit, excludedMedicineId],
+  )
+  return result.rows[0] ?? null
+}
+
 async function createOwnerMedicine(request, response, next) {
   const parsed = medicineInput(request.body)
   if (parsed.error) return response.status(400).json({ error: parsed.error })
@@ -4239,6 +4346,8 @@ async function createOwnerMedicine(request, response, next) {
         name: catalogueProduct.name,
         brandName: catalogueProduct.brandName ?? catalogueProduct.name,
         genericName: catalogueProduct.genericName,
+        composition: catalogueProduct.composition,
+        barcode: catalogueProduct.barcode,
         strength: catalogueProduct.strength,
         dosageForm: catalogueProduct.dosageForm,
         packQuantity: catalogueProduct.packQuantity,
@@ -4247,21 +4356,38 @@ async function createOwnerMedicine(request, response, next) {
         manufacturer: catalogueProduct.manufacturer,
         prescriptionRequired: catalogueProduct.prescriptionRequired,
         category: catalogueProduct.category,
+        imageUrl: item.imageUrl || catalogueProduct.referenceImageUrl,
+      })
+    }
+    const duplicate = await findDuplicateOwnerMedicine(client, request.user.pharmacyId, item)
+    if (duplicate) {
+      await client.query('ROLLBACK')
+      return response.status(409).json({
+        error: 'This exact medicine is already listed in your pharmacy. Select the existing listing to edit it or receive another batch.',
+        code: 'DUPLICATE_MEDICINE_LISTING',
+        existingMedicineId: duplicate.id,
+        existingMedicineName: duplicate.name,
       })
     }
     const category = await categoryId(client, item.category)
+    if (!category) {
+      await client.query('ROLLBACK')
+      return response.status(400).json({ error: 'Choose an active product category from the supported catalogue taxonomy.' })
+    }
     const inserted = await client.query(
       `INSERT INTO medicines
-        (pharmacy_id, sku, name, brand_name, generic_name, strength, dosage_form, pack_quantity, pack_unit,
-         category_id, pack, manufacturer, batch_number,
-         expiry_date, price, stock, reorder_level, gst_rate, hsn_code,
+        (pharmacy_id, sku, name, brand_name, generic_name, composition, barcode,
+         strength, dosage_form, pack_quantity, pack_unit, category_id, pack, manufacturer,
+         batch_number, expiry_date, price, mrp, stock, reorder_level, gst_rate, hsn_code,
          prescription_required, description, image_url, is_active, catalogue_product_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
+         $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27)
        RETURNING id`,
-      [request.user.pharmacyId, item.sku, item.name, item.brandName, item.genericName, item.strength,
-        item.dosageForm, item.packQuantity, item.packUnit, category, item.pack, item.manufacturer,
-        item.batchNumber, item.expiry, item.price, item.stock, item.reorderLevel, item.gstRate,
-        item.hsnCode, item.prescriptionRequired, item.description, item.imageUrl, item.isActive ?? true,
+      [request.user.pharmacyId, item.sku, item.name, item.brandName, item.genericName,
+        item.composition, item.barcode, item.strength, item.dosageForm, item.packQuantity,
+        item.packUnit, category, item.pack, item.manufacturer, item.batchNumber, item.expiry,
+        item.price, item.mrp, item.stock, item.reorderLevel, item.gstRate, item.hsnCode,
+        item.prescriptionRequired, item.description, item.imageUrl, item.isActive ?? true,
         item.catalogueProductId],
     )
     const id = inserted.rows[0].id
@@ -4353,6 +4479,8 @@ async function updateOwnerMedicine(request, response, next, includeInactive = fa
         name: catalogueProduct.name,
         brandName: catalogueProduct.brandName ?? catalogueProduct.name,
         genericName: catalogueProduct.genericName,
+        composition: catalogueProduct.composition,
+        barcode: catalogueProduct.barcode,
         strength: catalogueProduct.strength,
         dosageForm: catalogueProduct.dosageForm,
         packQuantity: catalogueProduct.packQuantity,
@@ -4361,25 +4489,46 @@ async function updateOwnerMedicine(request, response, next, includeInactive = fa
         manufacturer: catalogueProduct.manufacturer,
         prescriptionRequired: catalogueProduct.prescriptionRequired,
         category: catalogueProduct.category,
+        imageUrl: item.imageUrl || catalogueProduct.referenceImageUrl,
+      })
+    }
+    const duplicate = await findDuplicateOwnerMedicine(
+      client,
+      request.user.pharmacyId,
+      item,
+      id,
+    )
+    if (duplicate) {
+      await client.query('ROLLBACK')
+      return response.status(409).json({
+        error: 'This exact medicine is already listed in your pharmacy.',
+        code: 'DUPLICATE_MEDICINE_LISTING',
+        existingMedicineId: duplicate.id,
+        existingMedicineName: duplicate.name,
       })
     }
     const category = await categoryId(client, item.category)
+    if (!category) {
+      await client.query('ROLLBACK')
+      return response.status(400).json({ error: 'Choose an active product category from the supported catalogue taxonomy.' })
+    }
     await client.query(
       `UPDATE medicines SET
-        sku = $2, name = $3, brand_name = $4, generic_name = $5, strength = $6,
-        dosage_form = $7, pack_quantity = $8, pack_unit = $9, category_id = $10, pack = $11,
-        manufacturer = $12, price = $13,
-        reorder_level = COALESCE($14, reorder_level), gst_rate = $15, hsn_code = $16,
-        prescription_required = $17, description = $18, image_url = $19,
-        is_active = COALESCE($20, is_active),
-        catalogue_product_id = $22,
+        sku = $2, name = $3, brand_name = $4, generic_name = $5, composition = $6,
+        barcode = $7, strength = $8, dosage_form = $9, pack_quantity = $10, pack_unit = $11,
+        category_id = $12, pack = $13, manufacturer = $14, price = $15, mrp = $16,
+        reorder_level = COALESCE($17, reorder_level), gst_rate = $18, hsn_code = $19,
+        prescription_required = $20, description = $21, image_url = $22,
+        is_active = COALESCE($23, is_active),
+        catalogue_product_id = $25,
         updated_at = now()
-        WHERE id = $1 AND pharmacy_id = $21${includeInactive ? '' : ' AND is_active'}
+        WHERE id = $1 AND pharmacy_id = $24${includeInactive ? '' : ' AND is_active'}
        RETURNING id`,
-      [id, item.sku, item.name, item.brandName, item.genericName, item.strength, item.dosageForm,
-        item.packQuantity, item.packUnit, category, item.pack, item.manufacturer, item.price,
-        item.reorderLevel ?? null, item.gstRate, item.hsnCode, item.prescriptionRequired,
-        item.description, item.imageUrl, item.isActive, request.user.pharmacyId,
+      [id, item.sku, item.name, item.brandName, item.genericName, item.composition, item.barcode,
+        item.strength, item.dosageForm, item.packQuantity, item.packUnit, category, item.pack,
+        item.manufacturer, item.price, item.mrp, item.reorderLevel ?? null, item.gstRate,
+        item.hsnCode, item.prescriptionRequired, item.description, item.imageUrl, item.isActive,
+        request.user.pharmacyId,
         item.catalogueProductId],
     )
     const priceChanged = Number(existing.rows[0].price) !== item.price

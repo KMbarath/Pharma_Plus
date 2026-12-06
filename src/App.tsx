@@ -113,6 +113,7 @@ type InventoryRecord = {
   category: string
   pack: string
   price: number
+  mrp: number | null
   stock: number
   availableQuantity: number
   availableStock?: number
@@ -121,6 +122,8 @@ type InventoryRecord = {
   nextBatchExpiry?: string | null
   sku: string | null
   genericName: string | null
+  composition: string | null
+  barcode: string | null
   manufacturer: string | null
   batchNumber: string | null
   gstRate: number
@@ -157,6 +160,7 @@ type InventoryBatch = {
   quantityBlocked: number
   sellableQuantity: number
   purchasePrice: number
+  manufacturingDate: string | null
   expiryDate: string | null
   receivedAt: string
   isExpired: boolean
@@ -423,7 +427,12 @@ type MedicineForm = {
   expiry: string
   sku: string
   genericName: string
+  composition: string
   manufacturer: string
+  barcode: string
+  mrp: string
+  purchasePrice: string
+  manufacturingDate: string
   batchNumber: string
   gstRate: string
   hsnCode: string
@@ -437,6 +446,7 @@ type StockReceiptForm = {
   batchNumber: string
   quantityReceived: string
   purchasePrice: string
+  manufacturingDate: string
   expiryDate: string
 }
 
@@ -1466,7 +1476,12 @@ const emptyMedicineForm = (): MedicineForm => ({
   expiry: '',
   sku: '',
   genericName: '',
+  composition: '',
   manufacturer: '',
+  barcode: '',
+  mrp: '',
+  purchasePrice: '',
+  manufacturingDate: '',
   batchNumber: '',
   gstRate: '0',
   hsnCode: '',
@@ -1491,7 +1506,12 @@ const medicineFormFromInventory = (item: InventoryRecord): MedicineForm => ({
   expiry: item.expiry?.slice(0, 10) ?? '',
   sku: item.sku ?? '',
   genericName: item.genericName ?? '',
+  composition: item.composition ?? '',
   manufacturer: item.manufacturer ?? '',
+  barcode: item.barcode ?? '',
+  mrp: item.mrp === null || item.mrp === undefined ? '' : String(item.mrp),
+  purchasePrice: '',
+  manufacturingDate: '',
   batchNumber: item.batchNumber ?? '',
   gstRate: String(item.gstRate),
   hsnCode: item.hsnCode ?? '',
@@ -1508,6 +1528,8 @@ type CatalogueProductOption = {
   composition: string
   strength: string
   manufacturer: string
+  barcode: string | null
+  referenceImageUrl: string | null
   packQuantity: number
   packUnit: string
   prescriptionRequired: boolean
@@ -1522,9 +1544,11 @@ type CatalogueTaxonomyItem = { id: number; name: string; parentId: number | null
 function MedicineCataloguePicker({
   token,
   onSelect,
+  onManual,
 }: {
   token: string
   onSelect: (product: CatalogueProductOption) => void
+  onManual: () => void
 }) {
   const [categories, setCategories] = useState<CatalogueTaxonomyItem[]>([])
   const [dosageForms, setDosageForms] = useState<CatalogueTaxonomyItem[]>([])
@@ -1533,6 +1557,9 @@ function MedicineCataloguePicker({
   const [formRootId, setFormRootId] = useState('')
   const [formLeafId, setFormLeafId] = useState('')
   const [query, setQuery] = useState('')
+  const [mode, setMode] = useState<'catalogue' | 'manual'>('catalogue')
+  const [page, setPage] = useState(1)
+  const [retry, setRetry] = useState(0)
   const [results, setResults] = useState<CatalogueProductOption[]>([])
   const [total, setTotal] = useState(0)
   const [loading, setLoading] = useState(false)
@@ -1609,7 +1636,7 @@ function MedicineCataloguePicker({
     let cancelled = false
     const timer = window.setTimeout(() => {
       setLoading(true)
-      const params = new URLSearchParams({ page: '1', pageSize: '20' })
+      const params = new URLSearchParams({ page: String(page), pageSize: '20' })
       if (query.trim()) params.set('q', query.trim())
       if (categoryId) params.set('categoryId', categoryId)
       if (dosageFormId) params.set('dosageFormId', dosageFormId)
@@ -1634,57 +1661,80 @@ function MedicineCataloguePicker({
       cancelled = true
       window.clearTimeout(timer)
     }
-  }, [activeCategoryId, activeDosageFormId, hasSearchCriteria, query, token])
+  }, [activeCategoryId, activeDosageFormId, hasSearchCriteria, page, query, retry, token])
+
+  const pages = Math.max(1, Math.ceil(total / 20))
 
   return (
     <section className="medicine-catalogue-picker" aria-label="Approved medicine catalogue">
       <div>
-        <strong>Choose an approved catalogue product</strong>
-        <p>Search verified variants before adding pharmacy-specific price, stock, batch, and expiry details. Manual products remain available below.</p>
+        <strong>Medicine entry</strong>
+        <p>Choose an approved product or add a pharmacy-only manual listing. Manual entries are not published to the shared catalogue.</p>
       </div>
-      <label>Product category
-        <select value={categoryRootId} onChange={(event) => { setCategoryRootId(event.target.value); setCategoryLeafId('') }}>
-          <option value="">All categories</option>
-          {categoryRoots.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-        </select>
-      </label>
-      {categoryChildren.length > 0 && <label>Category
-        <select value={categoryLeafId} onChange={(event) => setCategoryLeafId(event.target.value)}>
-          <option value="">Choose category</option>
-          {categoryChildren.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-        </select>
-      </label>}
-      <label>Dosage family
-        <select value={formRootId} onChange={(event) => { setFormRootId(event.target.value); setFormLeafId('') }}>
-          <option value="">All dosage forms</option>
-          {formRoots.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-        </select>
-      </label>
-      {formChildren.length > 0 && <label>Dosage form
-        <select value={formLeafId} onChange={(event) => setFormLeafId(event.target.value)}>
-          <option value="">Choose dosage form</option>
-          {formChildren.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-        </select>
-      </label>}
-      <label className="medicine-catalogue-search">Search name, brand, generic, composition, strength, or manufacturer
-        <input value={query} onChange={(event) => setQuery(event.target.value)} maxLength={200} placeholder="Search approved medicine variants" />
-      </label>
-      {error && <p className="owner-form-error" role="alert">{error}</p>}
-      {loading && <p className="medicine-enquiry-hint" role="status">Searching approved catalogue…</p>}
-      {!loading && results.length > 0 && (
-        <div className="medicine-catalogue-results" role="list" aria-label={`${total} approved catalogue products`}>
-          {results.map((item) => (
-            <button type="button" role="listitem" key={item.id} onClick={() => onSelect(item)}>
-              <strong>{item.name}</strong>
-              <span>{[item.brandName, item.genericName, item.strength, item.dosageForm].filter(Boolean).join(' · ')}</span>
-              <small>{item.composition} · {item.manufacturer} · {item.packQuantity} {item.packUnit}</small>
-            </button>
-          ))}
-        </div>
-      )}
-      {!loading && hasSearchCriteria && results.length === 0 && !error && (
-        <p className="medicine-enquiry-hint">No approved variants match these filters. Use the missing-product request form below.</p>
-      )}
+      <div className="medicine-entry-tabs" role="tablist" aria-label="Medicine entry method">
+        <button type="button" role="tab" aria-selected={mode === 'catalogue'} className={mode === 'catalogue' ? 'active' : ''} onClick={() => { setMode('catalogue'); setPage(1) }}>From Catalogue</button>
+        <button type="button" role="tab" aria-selected={mode === 'manual'} className={mode === 'manual' ? 'active' : ''} onClick={() => { setMode('manual'); setPage(1); onManual() }}>Add Manually</button>
+      </div>
+      {mode === 'catalogue' ? (
+        <>
+          <label>Product category
+            <select value={categoryRootId} onChange={(event) => { setCategoryRootId(event.target.value); setCategoryLeafId(''); setPage(1) }}>
+              <option value="">All categories</option>
+              {categoryRoots.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+            </select>
+          </label>
+          {categoryChildren.length > 0 && <label>Category
+            <select value={categoryLeafId} onChange={(event) => { setCategoryLeafId(event.target.value); setPage(1) }}>
+              <option value="">Choose category</option>
+              {categoryChildren.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+            </select>
+          </label>}
+          <label>Dosage family
+            <select value={formRootId} onChange={(event) => { setFormRootId(event.target.value); setFormLeafId(''); setPage(1) }}>
+              <option value="">All dosage forms</option>
+              {formRoots.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+            </select>
+          </label>
+          {formChildren.length > 0 && <label>Dosage form
+            <select value={formLeafId} onChange={(event) => { setFormLeafId(event.target.value); setPage(1) }}>
+              <option value="">Choose dosage form</option>
+              {formChildren.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+            </select>
+          </label>}
+          <label className="medicine-catalogue-search">Search name, brand, generic, composition, strength, manufacturer, or barcode
+            <input value={query} onChange={(event) => { setQuery(event.target.value); setPage(1) }} maxLength={200} placeholder="Search approved medicine variants" />
+          </label>
+          {error && <div className="owner-form-error" role="alert">{error}<button type="button" className="quiet-action" onClick={() => setRetry((current) => current + 1)}>Retry</button></div>}
+          {loading && <p className="medicine-enquiry-hint" role="status">Searching approved catalogue…</p>}
+          {!loading && results.length > 0 && (
+            <div className="medicine-catalogue-results" role="list" aria-label={`${total} approved catalogue products`}>
+              {results.map((item) => (
+                <button type="button" role="listitem" key={item.id} onClick={() => onSelect(item)}>
+                  <span className="medicine-catalogue-thumb">
+                    {item.referenceImageUrl
+                      ? <img src={item.referenceImageUrl} alt="" loading="lazy" />
+                      : <Pill className="icon" aria-hidden="true" />}
+                  </span>
+                  <span><strong>{item.name}</strong>
+                    <span>{[item.brandName, item.genericName, item.strength, item.dosageForm].filter(Boolean).join(' · ')}</span>
+                    <small>{item.composition} · {item.manufacturer} · {item.packQuantity} {item.packUnit}{item.barcode ? ` · Barcode ${item.barcode}` : ''}</small>
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+          {!loading && hasSearchCriteria && results.length === 0 && !error && (
+            <p className="medicine-enquiry-hint">No approved variants match these filters. Use the missing-product request form below.</p>
+          )}
+          {!loading && total > 20 && (
+            <nav className="medicine-catalogue-pagination" aria-label="Catalogue results pages">
+              <button type="button" className="quiet-action" disabled={page <= 1} onClick={() => setPage((current) => current - 1)}>Previous</button>
+              <span>Page {page} of {pages}</span>
+              <button type="button" className="quiet-action" disabled={page >= pages} onClick={() => setPage((current) => current + 1)}>Next</button>
+            </nav>
+          )}
+        </>
+      ) : <p className="medicine-enquiry-hint">Manual medicines stay in this pharmacy only until reviewed and approved by Super Admin.</p>}
       <button type="button" className="quiet-action medicine-catalogue-request-toggle" onClick={() => setRequestOpen((open) => !open)}>
         {requestOpen ? 'Close missing-product request' : 'Request a missing product'}
       </button>
@@ -1729,6 +1779,22 @@ const categories = [
   { name: 'Sprays', icon: '🧪' },
   { name: 'Vitamins', icon: '🌿' },
   { name: 'Medical Devices', icon: '🩺' },
+]
+
+const ownerMedicineCategoryOptions = [
+  'Tablets', 'Capsules', 'Syrups', 'ORS', 'Sprays', 'Vitamins',
+  'Pain relief', 'Fever and inflammation', 'Cold and cough', 'Antibiotics',
+  'Diabetes care', 'Cardiac care', 'Blood pressure', 'Respiratory care',
+  'Allergy care', 'Digestive health', 'Vitamins and supplements', 'Skin care',
+  'Eye care', 'Ear care', "Women's health", 'Other medicines', 'First Aid',
+  'Medical Devices', 'Syringes', 'Personal care', 'Baby care',
+  'Surgical Products', 'Other',
+]
+const ownerMedicineDosageOptions = [
+  'Tablet', 'Capsule', 'Syrup', 'Suspension', 'Injection', 'Cream', 'Ointment',
+  'Gel', 'Eye drops', 'Ear drops', 'Nasal drops and sprays', 'Inhaler', 'Powder',
+  'Sachets', 'Solution', 'Suppositories', 'Patches', 'Medical devices',
+  'Surgical products', 'Other',
 ]
 
 type OwnerNavigationItem = {
@@ -10806,12 +10872,15 @@ const DEVELOPMENT_PREVIEW_INVENTORY: InventoryRecord[] = [
     category: 'Vitamins',
     pack: '10 tablets',
     price: 85,
+    mrp: null,
     stock: 18,
     availableQuantity: 18,
     reorderLevel: 30,
     expiry: '2027-10-31',
     sku: 'GL-VITC-500',
     genericName: 'Ascorbic acid',
+    composition: null,
+    barcode: null,
     manufacturer: 'Sample Healthcare Ltd.',
     batchNumber: 'GL-C-2611',
     gstRate: 5,
@@ -10834,12 +10903,15 @@ const DEVELOPMENT_PREVIEW_INVENTORY: InventoryRecord[] = [
     category: 'ORS',
     pack: '1 sachet',
     price: 22,
+    mrp: null,
     stock: 12,
     availableQuantity: 12,
     reorderLevel: 24,
     expiry: '2027-06-30',
     sku: 'GL-ORS-001',
     genericName: 'Oral rehydration salts',
+    composition: null,
+    barcode: null,
     manufacturer: 'Sample Healthcare Ltd.',
     batchNumber: 'GL-ORS-2610',
     gstRate: 5,
@@ -11659,6 +11731,8 @@ type CatalogueProductAdmin = {
   composition: string
   strength: string
   manufacturer: string
+  barcode: string | null
+  referenceImageUrl: string | null
   packQuantity: number
   packUnit: string
   prescriptionRequired: boolean
@@ -11735,6 +11809,8 @@ type CatalogueAdminForm = {
   composition: string
   strength: string
   manufacturer: string
+  barcode: string
+  referenceImageUrl: string
   packQuantity: string
   packUnit: string
   prescriptionRequired: boolean
@@ -11751,6 +11827,8 @@ const emptyCatalogueAdminForm: CatalogueAdminForm = {
   composition: '',
   strength: '',
   manufacturer: '',
+  barcode: '',
+  referenceImageUrl: '',
   packQuantity: '',
   packUnit: '',
   prescriptionRequired: false,
@@ -11924,6 +12002,8 @@ function AdminMedicineCatalogueScreen({ session }: { session: AccountSession }) 
       composition: product.composition,
       strength: product.strength,
       manufacturer: product.manufacturer,
+      barcode: product.barcode ?? '',
+      referenceImageUrl: product.referenceImageUrl ?? '',
       packQuantity: String(product.packQuantity),
       packUnit: product.packUnit,
       prescriptionRequired: product.prescriptionRequired,
@@ -12101,6 +12181,51 @@ function AdminMedicineCatalogueScreen({ session }: { session: AccountSession }) 
     }
   }
 
+  const editTaxonomyEntry = async (
+    kind: 'categories' | 'dosage-forms',
+    entry: CatalogueTaxonomyEntry,
+  ) => {
+    const name = window.prompt(`Edit ${kind === 'categories' ? 'category' : 'dosage form'} name`, entry.name)
+    if (name === null || !name.trim()) return
+    setSaving(true)
+    setError('')
+    try {
+      await adminCatalogueRequest(session, `/api/admin/medicine-catalogue/${kind}/${entry.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: name.trim() }),
+      })
+      setMessage('Catalogue taxonomy updated.')
+      await loadTaxonomy()
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not edit this taxonomy entry.')
+    } finally {
+      setSaving(false)
+    }
+  }
+  const setTaxonomyActive = async (
+    kind: 'categories' | 'dosage-forms',
+    entry: CatalogueTaxonomyEntry,
+  ) => {
+    const action = entry.isActive ? 'deactivate' : 'reactivate'
+    if (!window.confirm(`${action === 'deactivate' ? 'Deactivate' : 'Reactivate'} ${entry.name}?`)) return
+    setSaving(true)
+    setError('')
+    try {
+      await adminCatalogueRequest(session, `/api/admin/medicine-catalogue/${kind}/${entry.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ isActive: !entry.isActive }),
+      })
+      setMessage(`Catalogue entry ${action}d.`)
+      await loadTaxonomy()
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not update this taxonomy entry.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
   const leafCategories = categories.filter((entry) => entry.isActive && !categories.some((child) => child.parentId === entry.id && child.isActive))
   const leafDosageForms = dosageForms.filter((entry) => entry.isActive && !dosageForms.some((child) => child.parentId === entry.id && child.isActive))
   const sourceIsApproved = sourceStatus?.sources.some((source) =>
@@ -12160,6 +12285,8 @@ function AdminMedicineCatalogueScreen({ session }: { session: AccountSession }) 
               <label>Composition<input required maxLength={500} value={form.composition} onChange={(event) => updateProductField('composition', event.target.value)} /></label>
               <label>Strength<input required maxLength={100} value={form.strength} onChange={(event) => updateProductField('strength', event.target.value)} /></label>
               <label>Manufacturer<input required maxLength={200} value={form.manufacturer} onChange={(event) => updateProductField('manufacturer', event.target.value)} /></label>
+              <label>Barcode<input maxLength={100} value={form.barcode} onChange={(event) => updateProductField('barcode', event.target.value)} /></label>
+              <label>Verified reference image URL<input type="url" maxLength={2048} value={form.referenceImageUrl} onChange={(event) => updateProductField('referenceImageUrl', event.target.value)} /></label>
               <label>Pack quantity<input required type="number" min="1" max="1000000" step="1" value={form.packQuantity} onChange={(event) => updateProductField('packQuantity', event.target.value)} /></label>
               <label>Pack unit<input required maxLength={50} placeholder="tablet, mL, sachet" value={form.packUnit} onChange={(event) => updateProductField('packUnit', event.target.value)} /></label>
               <label>Data source<input required list="catalogue-approved-sources" maxLength={200} value={form.dataSource} onChange={(event) => chooseSource(event.target.value)} /><datalist id="catalogue-approved-sources">{sourceStatus?.sources.map((source) => <option key={source.name} value={source.name} />)}</datalist></label>
@@ -12276,7 +12403,7 @@ function AdminMedicineCatalogueScreen({ session }: { session: AccountSession }) 
               <label>Parent category<select value={categoryParentId} onChange={(event) => setCategoryParentId(event.target.value)}><option value="">Top-level category</option>{categories.filter((entry) => entry.isActive && !entry.parentId).map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select></label>
               <button type="submit" className="primary-cta dark" disabled={saving}>Add category</button>
             </form>
-            <div className="catalogue-taxonomy-list">{categories.map((entry) => <div key={entry.id}><span>{entry.parentId ? '↳ ' : ''}{entry.name}</span><small>{entry.isActive ? 'Active' : 'Inactive'} · #{entry.id}</small></div>)}</div>
+            <div className="catalogue-taxonomy-list">{categories.map((entry) => <div key={entry.id}><span>{entry.parentId ? '↳ ' : ''}{entry.name}</span><small>{entry.isActive ? 'Active' : 'Inactive'} · #{entry.id}</small><span className="catalogue-taxonomy-actions"><button type="button" className="quiet-action" disabled={saving} onClick={() => void editTaxonomyEntry('categories', entry)}>Edit</button><button type="button" className="quiet-action" disabled={saving} onClick={() => void setTaxonomyActive('categories', entry)}>{entry.isActive ? 'Deactivate' : 'Reactivate'}</button></span></div>)}</div>
           </article>
           <article className="catalogue-panel">
             <h3>Dosage forms</h3>
@@ -12285,7 +12412,7 @@ function AdminMedicineCatalogueScreen({ session }: { session: AccountSession }) 
               <label>Parent form<select value={dosageFormParentId} onChange={(event) => setDosageFormParentId(event.target.value)}><option value="">Top-level dosage form</option>{dosageForms.filter((entry) => entry.isActive && !entry.parentId).map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select></label>
               <button type="submit" className="primary-cta dark" disabled={saving}>Add dosage form</button>
             </form>
-            <div className="catalogue-taxonomy-list">{dosageForms.map((entry) => <div key={entry.id}><span>{entry.parentId ? '↳ ' : ''}{entry.name}</span><small>{entry.isActive ? 'Active' : 'Inactive'} · #{entry.id}</small></div>)}</div>
+            <div className="catalogue-taxonomy-list">{dosageForms.map((entry) => <div key={entry.id}><span>{entry.parentId ? '↳ ' : ''}{entry.name}</span><small>{entry.isActive ? 'Active' : 'Inactive'} · #{entry.id}</small><span className="catalogue-taxonomy-actions"><button type="button" className="quiet-action" disabled={saving} onClick={() => void editTaxonomyEntry('dosage-forms', entry)}>Edit</button><button type="button" className="quiet-action" disabled={saving} onClick={() => void setTaxonomyActive('dosage-forms', entry)}>{entry.isActive ? 'Deactivate' : 'Reactivate'}</button></span></div>)}</div>
           </article>
         </div>
       )}
@@ -16889,6 +17016,7 @@ function PharmacyMedicinesScreen({ onCatalogChange, token }: { onCatalogChange: 
     batchNumber: '',
     quantityReceived: '',
     purchasePrice: '',
+    manufacturingDate: '',
     expiryDate: '',
   })
   const [receiptError, setReceiptError] = useState('')
@@ -17046,6 +17174,7 @@ function PharmacyMedicinesScreen({ onCatalogChange, token }: { onCatalogChange: 
       batchNumber: '',
       quantityReceived: '',
       purchasePrice: '',
+      manufacturingDate: '',
       expiryDate: '',
     })
     setReceiptError('')
@@ -17188,6 +17317,7 @@ function PharmacyMedicinesScreen({ onCatalogChange, token }: { onCatalogChange: 
           batchNumber: receiptForm.batchNumber,
           quantityReceived: Number(receiptForm.quantityReceived),
           purchasePrice: Number(receiptForm.purchasePrice),
+          manufacturingDate: receiptForm.manufacturingDate || null,
           expiryDate: receiptForm.expiryDate,
         }),
       })
@@ -17196,7 +17326,7 @@ function PharmacyMedicinesScreen({ onCatalogChange, token }: { onCatalogChange: 
 
       const receivedMedicineId = receiptMedicine.id
       setReceiptMedicine(null)
-      setReceiptForm({ supplierName: '', batchNumber: '', quantityReceived: '', purchasePrice: '', expiryDate: '' })
+      setReceiptForm({ supplierName: '', batchNumber: '', quantityReceived: '', purchasePrice: '', manufacturingDate: '', expiryDate: '' })
       setBatchRecords((current) => {
         const next = { ...current }
         delete next[receivedMedicineId]
@@ -17229,6 +17359,8 @@ function PharmacyMedicinesScreen({ onCatalogChange, token }: { onCatalogChange: 
     const stock = Number(form.stock)
     const reorderLevel = Number(form.reorderLevel)
     const gstRate = Number(form.gstRate)
+    const mrp = form.mrp.trim() ? Number(form.mrp) : null
+    const purchasePrice = form.purchasePrice.trim() ? Number(form.purchasePrice) : null
     if (!Number.isFinite(price) || price < 0 || price > 9999999999.99
       || Math.abs(price * 100 - Math.round(price * 100)) > 0.000001) {
       setStepError('Enter a non-negative sale price with no more than two decimal places.')
@@ -17242,6 +17374,17 @@ function PharmacyMedicinesScreen({ onCatalogChange, token }: { onCatalogChange: 
     if (!Number.isFinite(gstRate) || gstRate < 0 || gstRate > 100
       || Math.abs(gstRate * 100 - Math.round(gstRate * 100)) > 0.000001) {
       setStepError('GST rate must be between 0 and 100 with no more than two decimal places.')
+      return
+    }
+    if (mrp !== null && (!Number.isFinite(mrp) || mrp < price || mrp > 9999999999.99
+      || Math.abs(mrp * 100 - Math.round(mrp * 100)) > 0.000001)) {
+      setStepError('MRP must be at least the sale price and have no more than two decimal places.')
+      return
+    }
+    if (purchasePrice !== null && (!Number.isFinite(purchasePrice) || purchasePrice < 0
+      || purchasePrice > 9999999999.99
+      || Math.abs(purchasePrice * 100 - Math.round(purchasePrice * 100)) > 0.000001)) {
+      setStepError('Purchase cost must be non-negative with no more than two decimal places.')
       return
     }
     if (form.sku.trim() && !/^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$/.test(form.sku.trim())) {
@@ -17286,11 +17429,14 @@ function PharmacyMedicinesScreen({ onCatalogChange, token }: { onCatalogChange: 
           pack: form.pack,
           brandName: form.brandName,
           genericName: form.genericName,
+          composition: form.composition,
+          barcode: form.barcode,
           strength: form.strength,
           dosageForm: form.dosageForm,
           packQuantity: Number(form.packQuantity),
           packUnit: form.packUnit,
           price,
+          mrp,
           sku: form.sku,
           manufacturer: form.manufacturer,
           gstRate,
@@ -17304,13 +17450,34 @@ function PharmacyMedicinesScreen({ onCatalogChange, token }: { onCatalogChange: 
           packQuantity: Number(form.packQuantity),
           imageUrl,
           price,
+          mrp,
+          purchasePrice,
           stock,
           reorderLevel,
           gstRate,
+          manufacturingDate: form.manufacturingDate || null,
           expiry: form.expiry || null,
         }),
       })
-      const result = await response.json()
+      const result = await response.json() as {
+        error?: string
+        code?: string
+        existingMedicineId?: number
+        existingMedicineName?: string
+      } & Partial<InventoryRecord>
+      const duplicateId = result.existingMedicineId
+      if (!response.ok && response.status === 409 &&
+          result.code === 'DUPLICATE_MEDICINE_LISTING' &&
+          typeof duplicateId === 'number' && Number.isSafeInteger(duplicateId) &&
+          editingId === null) {
+        const existingMedicine = inventory.find((item) => item.id === duplicateId)
+        setForm(null)
+        setSelectedImage(null)
+        setSelectedInventoryItemId(duplicateId)
+        setInventoryAuditNotice(`${result.existingMedicineName || 'This medicine'} is already listed. Use its batch tools to receive more stock.`)
+        if (existingMedicine) openBatchScreen(existingMedicine)
+        return
+      }
       if (!response.ok) throw new Error(result.error || 'Could not save medicine.')
       const saved = result as InventoryRecord
       setInventory((current) => editingId
@@ -17441,6 +17608,9 @@ function PharmacyMedicinesScreen({ onCatalogChange, token }: { onCatalogChange: 
           <label>Product identity
             <input maxLength={200} required value={form.genericName} onChange={(event) => setForm({ ...form, genericName: event.target.value })} />
           </label>
+          <label>Composition
+            <input maxLength={500} value={form.composition} onChange={(event) => setForm({ ...form, composition: event.target.value })} />
+          </label>
           <label>Brand
             <input maxLength={200} required value={form.brandName} onChange={(event) => setForm({ ...form, brandName: event.target.value })} />
           </label>
@@ -17456,12 +17626,18 @@ function PharmacyMedicinesScreen({ onCatalogChange, token }: { onCatalogChange: 
             <label>Selling price (₹)
               <input type="number" min="0" max="9999999999.99" step="0.01" required value={form.price} onChange={(event) => setForm({ ...form, price: event.target.value })} />
             </label>
+            <label>MRP (₹)
+              <input type="number" min="0" max="9999999999.99" step="0.01" value={form.mrp} onChange={(event) => setForm({ ...form, mrp: event.target.value })} />
+            </label>
             <label>Category
               <select required value={form.category} onChange={(event) => setForm({ ...form, category: event.target.value })}>
-                {inventoryCategories.filter((category) => category !== 'All categories').map((category) => <option key={category} value={category}>{category}</option>)}
+                {ownerMedicineCategoryOptions.map((category) => <option key={category} value={category}>{category}</option>)}
               </select>
             </label>
           </div>
+          <label>Barcode
+            <input maxLength={100} value={form.barcode} onChange={(event) => setForm({ ...form, barcode: event.target.value })} />
+          </label>
           <section className="o31-edit-toggles" aria-label="Medicine listing options">
             <label>
               <span><strong>Active listing</strong><small>Visible only if the pharmacy is approved and stock is sellable.</small></span>
@@ -17567,12 +17743,33 @@ function PharmacyMedicinesScreen({ onCatalogChange, token }: { onCatalogChange: 
               {editingId === null && (
                 <MedicineCataloguePicker
                   token={token}
+                  onManual={() => {
+                    setSelectedImage(null)
+                    setForm((current) => current ? {
+                      ...current,
+                      catalogueProductId: null,
+                      name: '',
+                      brandName: '',
+                      genericName: '',
+                      composition: '',
+                      strength: '',
+                      dosageForm: '',
+                      packQuantity: '',
+                      packUnit: '',
+                      category: '',
+                      manufacturer: '',
+                      barcode: '',
+                      imageUrl: '',
+                      prescriptionRequired: false,
+                    } : current)
+                  }}
                   onSelect={(product) => setForm((current) => current ? {
                     ...current,
                     catalogueProductId: product.id,
                     name: product.name,
                     brandName: product.brandName ?? product.name,
                     genericName: product.genericName,
+                    composition: product.composition,
                     strength: product.strength,
                     dosageForm: product.dosageForm,
                     packQuantity: String(product.packQuantity),
@@ -17580,6 +17777,8 @@ function PharmacyMedicinesScreen({ onCatalogChange, token }: { onCatalogChange: 
                     pack: `${product.packQuantity} ${product.packUnit}`,
                     category: product.category,
                     manufacturer: product.manufacturer,
+                    barcode: product.barcode ?? '',
+                    imageUrl: product.referenceImageUrl ?? '',
                     prescriptionRequired: product.prescriptionRequired,
                   } : current)}
                 />
@@ -17594,17 +17793,22 @@ function PharmacyMedicinesScreen({ onCatalogChange, token }: { onCatalogChange: 
                 <label className="medicine-field-wide">Medicine name<input autoFocus required readOnly={form.catalogueProductId !== null} placeholder="e.g. Paracetamol 500 mg" value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} /></label>
                 <label>Brand<input required readOnly={form.catalogueProductId !== null} placeholder="Brand as printed on pack" value={form.brandName} onChange={(event) => setForm({ ...form, brandName: event.target.value })} /></label>
                 <label>Generic ingredient<input required readOnly={form.catalogueProductId !== null} placeholder="Active ingredient(s)" value={form.genericName} onChange={(event) => setForm({ ...form, genericName: event.target.value })} /></label>
+                <label className="medicine-field-wide">Composition<input readOnly={form.catalogueProductId !== null} maxLength={500} placeholder="Active ingredients and amounts" value={form.composition} onChange={(event) => setForm({ ...form, composition: event.target.value })} /></label>
                 <label>Strength<input required readOnly={form.catalogueProductId !== null} placeholder="e.g. 500 mg" value={form.strength} onChange={(event) => setForm({ ...form, strength: event.target.value })} /></label>
-                <label>Dosage form<input required readOnly={form.catalogueProductId !== null} placeholder="e.g. tablet, capsule, syrup" value={form.dosageForm} onChange={(event) => setForm({ ...form, dosageForm: event.target.value })} /></label>
+                <label>Dosage form<select required disabled={form.catalogueProductId !== null} value={form.dosageForm} onChange={(event) => setForm({ ...form, dosageForm: event.target.value })}><option value="">Choose dosage form</option>{ownerMedicineDosageOptions.map((dosageForm) => <option key={dosageForm} value={dosageForm}>{dosageForm}</option>)}</select></label>
                 <label>Pack quantity<input required readOnly={form.catalogueProductId !== null} type="number" min="1" step="1" placeholder="e.g. 10" value={form.packQuantity} onChange={(event) => setForm({ ...form, packQuantity: event.target.value })} /></label>
                 <label>Pack unit<input required readOnly={form.catalogueProductId !== null} placeholder="e.g. tablets, capsules, mL" value={form.packUnit} onChange={(event) => setForm({ ...form, packUnit: event.target.value })} /></label>
-                <label>Category<input required readOnly={form.catalogueProductId !== null} list="medicine-category-options" placeholder="Choose or type a category" value={form.category} onChange={(event) => setForm({ ...form, category: event.target.value })} /><datalist id="medicine-category-options">{categories.map((category) => <option key={category.name} value={category.name} />)}</datalist></label>
+                <label>Category<select required disabled={form.catalogueProductId !== null} value={form.category} onChange={(event) => setForm({ ...form, category: event.target.value })}><option value="">Choose category</option>{ownerMedicineCategoryOptions.map((category) => <option key={category} value={category}>{category}</option>)}</select></label>
                 <label>Pack size<input required readOnly={form.catalogueProductId !== null} placeholder="e.g. 10 tablets" value={form.pack} onChange={(event) => setForm({ ...form, pack: event.target.value })} /></label>
+                <label>MRP (₹)<input type="number" min="0" max="9999999999.99" step="0.01" placeholder="Optional" value={form.mrp} onChange={(event) => setForm({ ...form, mrp: event.target.value })} /></label>
                 <label>Sale price (₹)<input required type="number" min="0" max="9999999999.99" step="0.01" placeholder="0.00" value={form.price} onChange={(event) => setForm({ ...form, price: event.target.value })} /></label>
+                <label>Purchase cost / unit (₹)<input type="number" min="0" max="9999999999.99" step="0.01" placeholder="Optional" value={form.purchasePrice} onChange={(event) => setForm({ ...form, purchasePrice: event.target.value })} /></label>
                 <label>Stock quantity<input required type="number" min="0" max="2147483647" step="1" placeholder="0" value={form.stock} onChange={(event) => setForm({ ...form, stock: event.target.value })} /></label>
                 <label>Low-stock alert<input required type="number" min="0" max="2147483647" step="1" placeholder="0" value={form.reorderLevel} onChange={(event) => setForm({ ...form, reorderLevel: event.target.value })} /></label>
+                <label>Manufacturing date<input type="date" value={form.manufacturingDate} onChange={(event) => setForm({ ...form, manufacturingDate: event.target.value })} /></label>
                 <label>Expiry date<input type="date" value={form.expiry} onChange={(event) => setForm({ ...form, expiry: event.target.value })} /></label>
-                <label>SKU / barcode<input maxLength={100} pattern="[A-Za-z0-9][A-Za-z0-9._/-]*" title="Use letters, numbers, dots, underscores, slashes, or hyphens." placeholder="Optional" value={form.sku} onChange={(event) => setForm({ ...form, sku: event.target.value })} /></label>
+                <label>SKU<input maxLength={100} pattern="[A-Za-z0-9][A-Za-z0-9._/-]*" title="Use letters, numbers, dots, underscores, slashes, or hyphens." placeholder="Optional" value={form.sku} onChange={(event) => setForm({ ...form, sku: event.target.value })} /></label>
+                <label>Barcode<input maxLength={100} pattern="[A-Za-z0-9][A-Za-z0-9._/-]*" title="Use letters, numbers, dots, underscores, slashes, or hyphens." placeholder="Optional" value={form.barcode} onChange={(event) => setForm({ ...form, barcode: event.target.value })} /></label>
                 <label>Manufacturer<input readOnly={form.catalogueProductId !== null} placeholder="Optional" value={form.manufacturer} onChange={(event) => setForm({ ...form, manufacturer: event.target.value })} /></label>
                 <label>Batch number<input maxLength={100} pattern="[A-Za-z0-9][A-Za-z0-9._/-]*" title="Use letters, numbers, dots, underscores, slashes, or hyphens." placeholder="Optional" value={form.batchNumber} onChange={(event) => setForm({ ...form, batchNumber: event.target.value })} /></label>
                 <label>GST rate (%)<input type="number" min="0" max="100" step="0.01" value={form.gstRate} onChange={(event) => setForm({ ...form, gstRate: event.target.value })} /></label>
@@ -17678,6 +17882,7 @@ function PharmacyMedicinesScreen({ onCatalogChange, token }: { onCatalogChange: 
                 <label>Lot / batch number<input required maxLength={100} pattern="[A-Za-z0-9][A-Za-z0-9._/-]*" title="Use letters, numbers, dots, underscores, slashes, or hyphens." value={receiptForm.batchNumber} onChange={(event) => setReceiptForm({ ...receiptForm, batchNumber: event.target.value })} /></label>
                 <label>Received quantity<input required type="number" min="1" max="2147483647" step="1" value={receiptForm.quantityReceived} onChange={(event) => setReceiptForm({ ...receiptForm, quantityReceived: event.target.value })} /></label>
                 <label>Purchase cost per unit (₹)<input required type="number" min="0" max="9999999999.99" step="0.01" value={receiptForm.purchasePrice} onChange={(event) => setReceiptForm({ ...receiptForm, purchasePrice: event.target.value })} /></label>
+                <label>Manufacturing date<input type="date" value={receiptForm.manufacturingDate} onChange={(event) => setReceiptForm({ ...receiptForm, manufacturingDate: event.target.value })} /></label>
                 <label>Expiry date<input required type="date" value={receiptForm.expiryDate} onChange={(event) => setReceiptForm({ ...receiptForm, expiryDate: event.target.value })} /></label>
               </div>
               <footer className="medicine-editor-actions">
@@ -17878,6 +18083,7 @@ function PharmacyMedicinesScreen({ onCatalogChange, token }: { onCatalogChange: 
                             <strong>Batch {batch.batchNumber}</strong>
                             <small>
                               Expiry: {batch.expiryDate ? new Date(`${batch.expiryDate}T00:00:00`).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : 'Not recorded'}
+                              {' · '}Mfg: {batch.manufacturingDate ? new Date(`${batch.manufacturingDate}T00:00:00`).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : 'Not recorded'}
                               {' · '}Cost ₹{batch.purchasePrice.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                             </small>
                             <small>{status}</small>

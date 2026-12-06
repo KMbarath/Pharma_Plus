@@ -12,6 +12,8 @@ export const medicineCatalogueColumns = [
   'composition',
   'strength',
   'manufacturer',
+  'barcode',
+  'referenceImageUrl',
   'packQuantity',
   'packUnit',
   'prescriptionRequired',
@@ -27,6 +29,8 @@ const fieldLimits = {
   packUnit: 50,
   category: 100,
   dosageForm: 100,
+  barcode: 100,
+  referenceImageUrl: 2048,
 }
 
 function plainText(value, maxLength) {
@@ -40,7 +44,7 @@ export function validateMedicineCatalogueFields(input) {
   for (const [field, maxLength] of Object.entries(fieldLimits)) {
     const text = plainText(input[field], maxLength)
     if (!text) {
-      if (['brandName', 'category'].includes(field)) {
+      if (['brandName', 'category', 'barcode', 'referenceImageUrl'].includes(field)) {
         value[field] = text
         continue
       }
@@ -49,6 +53,17 @@ export function validateMedicineCatalogueFields(input) {
       errors.push(`${field} must be ${maxLength} characters or fewer.`)
     }
     value[field] = text
+  }
+  if (value.barcode && !/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(value.barcode)) {
+    errors.push('barcode must contain only letters, numbers, dots, underscores, slashes, or hyphens.')
+  }
+  if (value.referenceImageUrl) {
+    try {
+      const url = new URL(value.referenceImageUrl)
+      if (url.protocol !== 'https:' || url.username || url.password) throw new Error('invalid image URL')
+    } catch {
+      errors.push('referenceImageUrl must be a secure HTTPS URL.')
+    }
   }
 
   const packQuantity = Number(input.packQuantity)

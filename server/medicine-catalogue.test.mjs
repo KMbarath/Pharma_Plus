@@ -24,6 +24,8 @@ test('CSV and XLSX templates round-trip through the catalogue importer', () => {
       'composition',
       'strength',
       'manufacturer',
+      'barcode',
+      'referenceImageUrl',
       'packQuantity',
       'packUnit',
       'prescriptionRequired',
@@ -33,7 +35,7 @@ test('CSV and XLSX templates round-trip through the catalogue importer', () => {
 
 test('CSV parser preserves quoted commas and rejects duplicate column headers', () => {
   const headers = createMedicineCatalogueCsvTemplate().toString('utf8').trim()
-  const row = 'Example medicine,Tablets,Tablet,Brand,"Generic, extended",Example ingredient,10 mg,Manufacturer,10,tablets,false'
+  const row = 'Example medicine,Tablets,Tablet,Brand,"Generic, extended",Example ingredient,10 mg,Manufacturer,123456789,,10,tablets,false'
   const parsed = parseMedicineCatalogueFile({
     buffer: Buffer.from(`${headers}\r\n${row}\r\n`),
     fileName: 'products.csv',
@@ -66,8 +68,11 @@ test('catalogue field validation rejects unsupported values and fingerprints exa
   const result = validateMedicineCatalogueFields(valid)
   assert.deepEqual(result.errors, [])
   assert.equal(result.value.prescriptionRequired, false)
+  assert.equal(result.value.barcode, '')
+  assert.equal(result.value.referenceImageUrl, '')
   assert.ok(catalogueProductFingerprint({ ...result.value, categoryId: 1, dosageFormId: 2 }))
   assert.ok(validateMedicineCatalogueFields({ ...valid, packQuantity: '1.5' }).errors.length > 0)
+  assert.ok(validateMedicineCatalogueFields({ ...valid, referenceImageUrl: 'http://example.test/image.png' }).errors.length > 0)
 })
 
 test('catalogue importer rejects oversized files and unsupported extensions', () => {

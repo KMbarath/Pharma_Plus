@@ -11,6 +11,8 @@ const productFields = [
   'composition',
   'strength',
   'manufacturer',
+  'barcode',
+  'referenceImageUrl',
   'packQuantity',
   'packUnit',
   'prescriptionRequired',
@@ -145,10 +147,10 @@ async function insertCatalogueProduct(executor, value, actorId, references, stat
   const inserted = await executor.query(
     `INSERT INTO medicine_catalogue_products
        (category_id, dosage_form_id, name, brand_name, generic_name, composition,
-        strength, manufacturer, pack_quantity, pack_unit, prescription_required,
+        strength, manufacturer, barcode, reference_image_url, pack_quantity, pack_unit, prescription_required,
         status, data_source, license_reference, created_by, updated_by,
         reviewed_by, reviewed_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $15,
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $17,
         NULL, NULL)
      RETURNING id::int AS id`,
     [
@@ -160,6 +162,8 @@ async function insertCatalogueProduct(executor, value, actorId, references, stat
       value.composition,
       value.strength,
       value.manufacturer,
+      value.barcode || null,
+      value.referenceImageUrl || null,
       value.packQuantity,
       value.packUnit,
       value.prescriptionRequired,
@@ -197,6 +201,7 @@ function catalogueRequestFields(body) {
 function productSelect() {
   return `SELECT p.id::int AS id, p.name, p.brand_name AS "brandName",
     p.generic_name AS "genericName", p.composition, p.strength,
+    p.barcode, p.reference_image_url AS "referenceImageUrl",
     p.manufacturer, p.pack_quantity AS "packQuantity", p.pack_unit AS "packUnit",
     p.prescription_required AS "prescriptionRequired", p.status,
     p.data_source AS "dataSource", p.license_reference AS "licenseReference",
@@ -283,6 +288,60 @@ export function createMedicineCatalogueRouter({ express, pool, requireAdmin, req
     }
   })
 
+  router.patch('/api/admin/medicine-catalogue/categories/:id', requireAdmin, async (request, response, next) => {
+    const id = positiveId(request.params.id)
+    const body = request.body
+    const name = Object.hasOwn(body ?? {}, 'name') ? cleanText(body.name, 100) : null
+    const isActive = Object.hasOwn(body ?? {}, 'isActive') ? body.isActive : null
+    const parentProvided = Object.hasOwn(body ?? {}, 'parentId')
+    const parentId = !parentProvided || body.parentId === null || body.parentId === ''
+      ? null
+      : positiveId(body.parentId)
+    if (!id || !body || typeof body !== 'object' || Array.isArray(body) ||
+        Object.keys(body).some((key) => !['name', 'parentId', 'isActive'].includes(key)) ||
+        (name !== null && (!name || name.length > 100)) ||
+        (isActive !== null && typeof isActive !== 'boolean') ||
+        (parentProvided && body.parentId !== null && body.parentId !== '' && !parentId) ||
+        (name === null && isActive === null && !parentProvided)) {
+      return response.status(400).json({ error: 'Provide a valid category name, parent, or active status.' })
+    }
+    try {
+      if (parentId) {
+        const parent = await pool.query(
+          'SELECT 1 FROM categories WHERE id = $1 AND is_active AND parent_id IS NULL AND id <> $2',
+          [parentId, id],
+        )
+        if (!parent.rowCount) return response.status(400).json({ error: 'Choose a different active top-level category.' })
+      }
+      if (isActive === false) {
+        const children = await pool.query(
+          'SELECT 1 FROM categories WHERE parent_id = $1 AND is_active LIMIT 1',
+          [id],
+        )
+        if (children.rowCount) return response.status(409).json({ error: 'Deactivate or move active child categories first.' })
+      }
+      const result = await pool.query(
+        `UPDATE categories
+         SET name = COALESCE($2, name),
+             parent_id = CASE WHEN $3 THEN $4 ELSE parent_id END,
+             is_active = COALESCE($5, is_active)
+         WHERE id = $1
+         RETURNING id::int AS id, name, parent_id::int AS "parentId", is_active AS "isActive"`,
+        [id, name, parentProvided, parentId, isActive],
+      )
+      if (!result.rowCount) return response.status(404).json({ error: 'Category was not found.' })
+      await writeCatalogueAudit(pool, request.user.id, 'category_updated', 'product', id, {
+        name: result.rows[0].name,
+        parentId: result.rows[0].parentId,
+        isActive: result.rows[0].isActive,
+      })
+      response.json(result.rows[0])
+    } catch (error) {
+      if (error.code === '23505') return response.status(409).json({ error: 'A category with this name already exists.' })
+      next(error)
+    }
+  })
+
   router.post('/api/admin/medicine-catalogue/dosage-forms', requireAdmin, async (request, response, next) => {
     const name = cleanText(request.body?.name, 100)
     const parentId = request.body?.parentId === null || request.body?.parentId === undefined || request.body?.parentId === ''
@@ -312,6 +371,61 @@ export function createMedicineCatalogueRouter({ express, pool, requireAdmin, req
     }
   })
 
+  router.patch('/api/admin/medicine-catalogue/dosage-forms/:id', requireAdmin, async (request, response, next) => {
+    const id = positiveId(request.params.id)
+    const body = request.body
+    const name = Object.hasOwn(body ?? {}, 'name') ? cleanText(body.name, 100) : null
+    const isActive = Object.hasOwn(body ?? {}, 'isActive') ? body.isActive : null
+    const parentProvided = Object.hasOwn(body ?? {}, 'parentId')
+    const parentId = !parentProvided || body.parentId === null || body.parentId === ''
+      ? null
+      : positiveId(body.parentId)
+    if (!id || !body || typeof body !== 'object' || Array.isArray(body) ||
+        Object.keys(body).some((key) => !['name', 'parentId', 'isActive'].includes(key)) ||
+        (name !== null && (!name || name.length > 100)) ||
+        (isActive !== null && typeof isActive !== 'boolean') ||
+        (parentProvided && body.parentId !== null && body.parentId !== '' && !parentId) ||
+        (name === null && isActive === null && !parentProvided)) {
+      return response.status(400).json({ error: 'Provide a valid dosage-form name, parent, or active status.' })
+    }
+    try {
+      if (parentId) {
+        const parent = await pool.query(
+          'SELECT 1 FROM medicine_dosage_forms WHERE id = $1 AND is_active AND parent_id IS NULL AND id <> $2',
+          [parentId, id],
+        )
+        if (!parent.rowCount) return response.status(400).json({ error: 'Choose a different active top-level dosage form.' })
+      }
+      if (isActive === false) {
+        const children = await pool.query(
+          'SELECT 1 FROM medicine_dosage_forms WHERE parent_id = $1 AND is_active LIMIT 1',
+          [id],
+        )
+        if (children.rowCount) return response.status(409).json({ error: 'Deactivate or move active child dosage forms first.' })
+      }
+      const result = await pool.query(
+        `UPDATE medicine_dosage_forms
+         SET name = COALESCE($2, name),
+             parent_id = CASE WHEN $3 THEN $4 ELSE parent_id END,
+             is_active = COALESCE($5, is_active),
+             updated_at = now()
+         WHERE id = $1
+         RETURNING id::int AS id, name, parent_id::int AS "parentId", is_active AS "isActive"`,
+        [id, name, parentProvided, parentId, isActive],
+      )
+      if (!result.rowCount) return response.status(404).json({ error: 'Dosage form was not found.' })
+      await writeCatalogueAudit(pool, request.user.id, 'dosage_form_updated', 'product', id, {
+        name: result.rows[0].name,
+        parentId: result.rows[0].parentId,
+        isActive: result.rows[0].isActive,
+      })
+      response.json(result.rows[0])
+    } catch (error) {
+      if (error.code === '23505') return response.status(409).json({ error: 'A dosage form with this name already exists.' })
+      next(error)
+    }
+  })
+
   router.get('/api/admin/medicine-catalogue', requireAdmin, async (request, response, next) => {
     const page = pagination(request.query)
     const status = typeof request.query.status === 'string' ? request.query.status : 'all'
@@ -324,14 +438,15 @@ export function createMedicineCatalogueRouter({ express, pool, requireAdmin, req
         `${productSelect()}
          WHERE ($1 = 'all' OR p.status = $1)
            AND ($2 = '' OR
-             to_tsvector('simple', concat_ws(' ', p.name, p.brand_name, p.generic_name, p.composition, p.strength, p.manufacturer))
+             to_tsvector('simple', concat_ws(' ', p.name, p.brand_name, p.generic_name, p.composition, p.strength, p.manufacturer, p.barcode))
                @@ websearch_to_tsquery('simple', $2) OR
              lower(p.name) LIKE lower($3) OR
              lower(coalesce(p.brand_name, '')) LIKE lower($3) OR
              lower(p.generic_name) LIKE lower($3) OR
              lower(p.composition) LIKE lower($3) OR
              lower(p.strength) LIKE lower($3) OR
-             lower(p.manufacturer) LIKE lower($3))
+             lower(p.manufacturer) LIKE lower($3) OR
+             lower(coalesce(p.barcode, '')) = lower($2))
          ORDER BY p.created_at DESC, p.id DESC
          LIMIT $4 OFFSET $5`,
         [status, search, `${search}%`, page.pageSize, page.offset],
@@ -341,14 +456,15 @@ export function createMedicineCatalogueRouter({ express, pool, requireAdmin, req
          FROM medicine_catalogue_products p
          WHERE ($1 = 'all' OR p.status = $1)
            AND ($2 = '' OR
-             to_tsvector('simple', concat_ws(' ', p.name, p.brand_name, p.generic_name, p.composition, p.strength, p.manufacturer))
+             to_tsvector('simple', concat_ws(' ', p.name, p.brand_name, p.generic_name, p.composition, p.strength, p.manufacturer, p.barcode))
                @@ websearch_to_tsquery('simple', $2) OR
              lower(p.name) LIKE lower($3) OR
              lower(coalesce(p.brand_name, '')) LIKE lower($3) OR
              lower(p.generic_name) LIKE lower($3) OR
              lower(p.composition) LIKE lower($3) OR
              lower(p.strength) LIKE lower($3) OR
-             lower(p.manufacturer) LIKE lower($3))`,
+             lower(p.manufacturer) LIKE lower($3) OR
+             lower(coalesce(p.barcode, '')) = lower($2))`,
         [status, search, `${search}%`],
       )
       response.set('Cache-Control', 'no-store')
@@ -378,9 +494,10 @@ export function createMedicineCatalogueRouter({ express, pool, requireAdmin, req
         return response.status(400).json({ error: 'Choose an active leaf category and dosage form.' })
       }
       const id = await insertCatalogueProduct(client, value, request.user.id, references)
+      const created = await client.query(`${productSelect()} WHERE p.id = $1`, [id])
       await writeCatalogueAudit(client, request.user.id, 'product_created', 'product', id, { status: 'pending' })
       await client.query('COMMIT')
-      response.status(201).json({ id, status: 'pending' })
+      response.status(201).json(created.rows[0])
     } catch (error) {
       if (client) await client.query('ROLLBACK')
       if (error.code === '23505') return response.status(409).json({ error: 'An exact catalogue variant already exists.' })
@@ -414,12 +531,14 @@ export function createMedicineCatalogueRouter({ express, pool, requireAdmin, req
         `UPDATE medicine_catalogue_products
          SET category_id = $2, dosage_form_id = $3, name = $4, brand_name = $5,
            generic_name = $6, composition = $7, strength = $8, manufacturer = $9,
-           pack_quantity = $10, pack_unit = $11, prescription_required = $12,
-           data_source = $13, license_reference = $14, updated_by = $15, updated_at = now()
+           barcode = $10, reference_image_url = $11, pack_quantity = $12, pack_unit = $13,
+           prescription_required = $14, data_source = $15, license_reference = $16,
+           updated_by = $17, updated_at = now()
          WHERE id = $1 RETURNING id::int AS id, status`,
         [id, value.categoryId, value.dosageFormId, value.name, value.brandName,
           value.genericName, value.composition, value.strength, value.manufacturer,
-          value.packQuantity, value.packUnit, value.prescriptionRequired,
+          value.barcode || null, value.referenceImageUrl || null, value.packQuantity,
+          value.packUnit, value.prescriptionRequired,
           value.dataSource, value.licenseReference, request.user.id],
       )
       if (!result.rowCount) {
@@ -985,14 +1104,15 @@ export function createMedicineCatalogueRouter({ express, pool, requireAdmin, req
            AND ($1::bigint IS NULL OR p.category_id = $1)
            AND ($2::bigint IS NULL OR p.dosage_form_id = $2)
            AND ($3 = '' OR
-             to_tsvector('simple', concat_ws(' ', p.name, p.brand_name, p.generic_name, p.composition, p.strength, p.manufacturer))
+             to_tsvector('simple', concat_ws(' ', p.name, p.brand_name, p.generic_name, p.composition, p.strength, p.manufacturer, p.barcode))
                @@ websearch_to_tsquery('simple', $3) OR
              lower(p.name) LIKE lower($4) OR
              lower(coalesce(p.brand_name, '')) LIKE lower($4) OR
              lower(p.generic_name) LIKE lower($4) OR
              lower(p.composition) LIKE lower($4) OR
              lower(p.strength) LIKE lower($4) OR
-             lower(p.manufacturer) LIKE lower($4))
+             lower(p.manufacturer) LIKE lower($4) OR
+             lower(coalesce(p.barcode, '')) = lower($3))
          ORDER BY p.name, p.strength, p.pack_quantity, p.id
          LIMIT $5 OFFSET $6`,
         [categoryId, dosageFormId, search, `${search}%`, page.pageSize, page.offset],
@@ -1003,14 +1123,15 @@ export function createMedicineCatalogueRouter({ express, pool, requireAdmin, req
            AND ($1::bigint IS NULL OR p.category_id = $1)
            AND ($2::bigint IS NULL OR p.dosage_form_id = $2)
            AND ($3 = '' OR
-             to_tsvector('simple', concat_ws(' ', p.name, p.brand_name, p.generic_name, p.composition, p.strength, p.manufacturer))
+             to_tsvector('simple', concat_ws(' ', p.name, p.brand_name, p.generic_name, p.composition, p.strength, p.manufacturer, p.barcode))
                @@ websearch_to_tsquery('simple', $3) OR
              lower(p.name) LIKE lower($4) OR
              lower(coalesce(p.brand_name, '')) LIKE lower($4) OR
              lower(p.generic_name) LIKE lower($4) OR
              lower(p.composition) LIKE lower($4) OR
              lower(p.strength) LIKE lower($4) OR
-             lower(p.manufacturer) LIKE lower($4))`,
+             lower(p.manufacturer) LIKE lower($4) OR
+             lower(coalesce(p.barcode, '')) = lower($3))`,
         [categoryId, dosageFormId, search, `${search}%`],
       )
       response.set('Cache-Control', 'no-store')

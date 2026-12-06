@@ -20,6 +20,10 @@ const ownerUpgradeMigration = await readFile(
   new URL('../database/migrations/2026-12-06-owner-catalogue-push.sql', import.meta.url),
   'utf8',
 )
+const medicineCatalogueMigration = await readFile(
+  new URL('../database/migrations/2026-12-07-medicine-catalogue-details.sql', import.meta.url),
+  'utf8',
+)
 const testRunId = randomUUID()
 const databaseName = `pharma_order_test_${process.pid}_${testRunId.replaceAll('-', '')}`
 const testDeliverySecret = 'order-test-delivery-secret-at-least-32-bytes'
@@ -1523,6 +1527,8 @@ before(async () => {
   await testPool.query(schema)
   await testPool.query(ownerUpgradeMigration)
   await testPool.query(ownerUpgradeMigration)
+  await testPool.query(medicineCatalogueMigration)
+  await testPool.query(medicineCatalogueMigration)
 
   await startApiServer()
 
@@ -5144,6 +5150,8 @@ test('catalogue APIs enforce admin approval, exact licensed source, search isola
       composition: 'Isolated test compound',
       strength: '5 mg',
       manufacturer: 'Isolated test manufacturer',
+      barcode: `CAT-${testRunId.slice(0, 8)}`,
+      referenceImageUrl: 'https://catalogue.example.test/isolated-test.png',
       packQuantity: 10,
       packUnit: 'tablets',
       prescriptionRequired: false,
@@ -5153,6 +5161,8 @@ test('catalogue APIs enforce admin approval, exact licensed source, search isola
   })
   assert.equal(product.response.status, 201, product.body?.error)
   assert.equal(product.body.status, 'pending')
+  assert.equal(product.body.barcode, `CAT-${testRunId.slice(0, 8)}`)
+  assert.equal(product.body.referenceImageUrl, 'https://catalogue.example.test/isolated-test.png')
 
   const pendingSearch = await apiRequest('/api/owner/medicine-catalogue/search?q=Isolated%20Test%20Catalogue', {
     token: ownerSession.token,
@@ -5172,6 +5182,47 @@ test('catalogue APIs enforce admin approval, exact licensed source, search isola
   assert.equal(visibleToOwner.response.status, 200)
   assert.equal(visibleToOwner.body.total, 1)
   assert.equal(visibleToOwner.body.items[0].id, product.body.id)
+  assert.equal(visibleToOwner.body.items[0].barcode, product.body.barcode)
+
+  const selectedProductBody = {
+    catalogueProductId: product.body.id,
+    name: 'Owner submitted name must not override verified catalogue data',
+    brandName: 'Owner submitted brand',
+    genericName: 'Owner submitted generic',
+    composition: 'Owner submitted composition',
+    strength: '999 mg',
+    dosageForm: 'Not a verified form',
+    packQuantity: 10,
+    packUnit: 'tablets',
+    category: category.rows[0].name,
+    pack: '10 tablets',
+    price: 2,
+    mrp: 3,
+    stock: 0,
+    reorderLevel: 5,
+    sku: `CAT-SKU-${testRunId.slice(0, 8)}`,
+    prescriptionRequired: false,
+  }
+  const ownerListing = await apiRequest('/api/owner/medicines', {
+    token: ownerSession.token,
+    method: 'POST',
+    body: selectedProductBody,
+  })
+  assert.equal(ownerListing.response.status, 201, ownerListing.body?.error)
+  assert.equal(ownerListing.body.composition, 'Isolated test compound')
+  assert.equal(ownerListing.body.barcode, product.body.barcode)
+  assert.equal(ownerListing.body.strength, '5 mg')
+  assert.equal(ownerListing.body.dosageForm, dosageForm.rows[0].name)
+  assert.equal(ownerListing.body.mrp, 3)
+  assert.equal(ownerListing.body.imageUrl, product.body.referenceImageUrl)
+  const duplicateListing = await apiRequest('/api/owner/medicines', {
+    token: ownerSession.token,
+    method: 'POST',
+    body: { ...selectedProductBody, sku: `CAT-SKU-DUP-${testRunId.slice(0, 8)}` },
+  })
+  assert.equal(duplicateListing.response.status, 409)
+  assert.equal(duplicateListing.body.code, 'DUPLICATE_MEDICINE_LISTING')
+  assert.equal(duplicateListing.body.existingMedicineId, ownerListing.body.id)
 
   const requested = await apiRequest('/api/owner/medicine-catalogue-requests', {
     token: ownerSession.token,
@@ -5231,6 +5282,8 @@ test('catalogue import previews validate rows, detect duplicates, and keep impor
     'Isolated Test Compound',
     '1 mg',
     'Isolated Test Manufacturer',
+    '',
+    '',
     '12',
     'tablets',
     'false',
@@ -5287,6 +5340,65 @@ test('catalogue import previews validate rows, detect duplicates, and keep impor
     method: 'POST',
   })
   assert.equal(blockedCommit.response.status, 503)
+})
+
+test('catalogue taxonomy edits are admin-only, auditable, and soft-deactivated', async () => {
+  const denied = await apiRequest('/api/admin/medicine-catalogue/categories/1', {
+    token: ownerSession.token,
+    method: 'PATCH',
+    body: { name: 'Owner must not manage global taxonomy' },
+  })
+  assert.equal(denied.response.status, 403)
+
+  const suffix = testRunId.slice(0, 8)
+  const createdCategory = await apiRequest('/api/admin/medicine-catalogue/categories', {
+    token: adminSession.token,
+    method: 'POST',
+    body: { name: `Isolated category ${suffix}` },
+  })
+  assert.equal(createdCategory.response.status, 201, createdCategory.body?.error)
+  const renamedCategory = await apiRequest(`/api/admin/medicine-catalogue/categories/${createdCategory.body.id}`, {
+    token: adminSession.token,
+    method: 'PATCH',
+    body: { name: `Renamed isolated category ${suffix}` },
+  })
+  assert.equal(renamedCategory.response.status, 200, renamedCategory.body?.error)
+  assert.equal(renamedCategory.body.name, `Renamed isolated category ${suffix}`)
+  const inactiveCategory = await apiRequest(`/api/admin/medicine-catalogue/categories/${createdCategory.body.id}`, {
+    token: adminSession.token,
+    method: 'PATCH',
+    body: { isActive: false },
+  })
+  assert.equal(inactiveCategory.response.status, 200, inactiveCategory.body?.error)
+  assert.equal(inactiveCategory.body.isActive, false)
+
+  const createdForm = await apiRequest('/api/admin/medicine-catalogue/dosage-forms', {
+    token: adminSession.token,
+    method: 'POST',
+    body: { name: `Isolated form ${suffix}` },
+  })
+  assert.equal(createdForm.response.status, 201, createdForm.body?.error)
+  const renamedForm = await apiRequest(`/api/admin/medicine-catalogue/dosage-forms/${createdForm.body.id}`, {
+    token: adminSession.token,
+    method: 'PATCH',
+    body: { name: `Renamed isolated form ${suffix}` },
+  })
+  assert.equal(renamedForm.response.status, 200, renamedForm.body?.error)
+  assert.equal(renamedForm.body.name, `Renamed isolated form ${suffix}`)
+  const inactiveForm = await apiRequest(`/api/admin/medicine-catalogue/dosage-forms/${createdForm.body.id}`, {
+    token: adminSession.token,
+    method: 'PATCH',
+    body: { isActive: false },
+  })
+  assert.equal(inactiveForm.response.status, 200, inactiveForm.body?.error)
+  assert.equal(inactiveForm.body.isActive, false)
+
+  const audit = await apiRequest('/api/admin/medicine-catalogue/audit?pageSize=100', {
+    token: adminSession.token,
+  })
+  assert.equal(audit.response.status, 200, audit.body?.error)
+  assert.ok(audit.body.items.some(({ action }) => action === 'category_updated'))
+  assert.ok(audit.body.items.some(({ action }) => action === 'dosage_form_updated'))
 })
 
 test('push devices are encrypted, recipient-scoped, and invalidated by authenticated logout', async () => {

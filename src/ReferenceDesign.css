@@ -535,7 +535,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   font-weight: 700;
 }
 .auth-field-wide, .medicine-field-wide, .profile-field-wide { grid-column: 1 / -1; }
-.auth-fields input, .medicine-editor-fields input, .medicine-editor-fields textarea, .profile-input-grid input {
+.auth-fields input, .medicine-editor-fields input, .medicine-editor-fields select, .medicine-editor-fields textarea, .profile-input-grid input {
   width: 100%;
   min-height: 43px;
   padding: 10px 12px;
@@ -2748,18 +2748,25 @@ html[data-customer-theme='dark'] .c23-message-composer { background: linear-grad
 .medicine-editor-step-heading h4 { margin-top: 4px; font-size: 17px; }
 .medicine-editor-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .medicine-catalogue-picker { display: grid; min-width: 0; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px; padding: 12px; border: 1px solid var(--line); border-radius: 13px; background: #f8fbf8; }
-.medicine-catalogue-picker > div:first-child, .medicine-catalogue-search, .medicine-catalogue-results, .medicine-catalogue-picker > .owner-form-error, .medicine-catalogue-picker > .medicine-enquiry-hint, .medicine-catalogue-request-toggle, .medicine-catalogue-request-form, .medicine-catalogue-picker > p[role="alert"], .medicine-catalogue-picker > p[role="status"] { grid-column: 1 / -1; }
+.medicine-catalogue-picker > div:first-child, .medicine-entry-tabs, .medicine-catalogue-search, .medicine-catalogue-results, .medicine-catalogue-pagination, .medicine-catalogue-picker > .owner-form-error, .medicine-catalogue-picker > .medicine-enquiry-hint, .medicine-catalogue-request-toggle, .medicine-catalogue-request-form, .medicine-catalogue-picker > p[role="alert"], .medicine-catalogue-picker > p[role="status"] { grid-column: 1 / -1; }
 .medicine-catalogue-picker > div:first-child { display: grid; gap: 4px; }
 .medicine-catalogue-picker > div:first-child strong { color: #314338; font-size: 12px; }
 .medicine-catalogue-picker > div:first-child p { color: var(--muted); font-size: 10px; line-height: 1.45; }
+.medicine-entry-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; border-radius: 10px; background: #e9eee9; }
+.medicine-entry-tabs button { min-height: 36px; border: 0; border-radius: 8px; color: #526259; background: transparent; font-size: 10px; font-weight: 800; }
+.medicine-entry-tabs button.active { color: #26382c; background: #fff; box-shadow: 0 2px 6px rgba(20, 52, 33, .08); }
 .medicine-catalogue-picker > label, .medicine-catalogue-request-form > label { display: grid; min-width: 0; gap: 5px; color: #526259; font-size: 10px; font-weight: 700; }
 .medicine-catalogue-picker :is(input, select, textarea) { width: 100%; min-width: 0; min-height: 38px; padding: 8px 10px; border: 1px solid #dce6de; border-radius: 9px; color: #26382c; background: #fff; font-size: 11px; }
 .medicine-catalogue-picker textarea { min-height: 68px; resize: vertical; }
 .medicine-catalogue-results { display: grid; max-height: 230px; gap: 6px; overflow-y: auto; overscroll-behavior: contain; }
-.medicine-catalogue-results > button { display: grid; min-width: 0; gap: 3px; padding: 9px 10px; border: 1px solid #e0e9e2; border-radius: 9px; color: #314338; background: #fff; text-align: left; }
+.medicine-catalogue-results > button { display: grid; min-width: 0; grid-template-columns: 40px minmax(0, 1fr); align-items: center; gap: 9px; padding: 9px 10px; border: 1px solid #e0e9e2; border-radius: 9px; color: #314338; background: #fff; text-align: left; }
 .medicine-catalogue-results > button:hover { border-color: #9dc9a8; background: #f4faf5; }
+.medicine-catalogue-results > button > span:last-child { display: grid; min-width: 0; gap: 3px; }
 .medicine-catalogue-results > button strong { overflow-wrap: anywhere; font-size: 11px; }
 .medicine-catalogue-results > button span, .medicine-catalogue-results > button small { color: var(--muted); font-size: 9px; line-height: 1.4; overflow-wrap: anywhere; }
+.medicine-catalogue-thumb { display: grid; width: 40px; height: 40px; place-items: center; overflow: hidden; border-radius: 8px; color: #5e7a5b; background: #f4f1ea; }
+.medicine-catalogue-thumb img { width: 100%; height: 100%; object-fit: contain; }
+.medicine-catalogue-pagination { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--muted); font-size: 10px; }
 .medicine-catalogue-request-toggle { justify-self: start; }
 .medicine-catalogue-request-form { display: grid; min-width: 0; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
 .medicine-catalogue-request-form > button { justify-self: start; }
@@ -2782,6 +2789,8 @@ html[data-customer-theme='dark'] .c23-message-composer { background: linear-grad
 .medicine-prescription-toggle strong, .medicine-prescription-toggle small { display: block; }
 .medicine-prescription-toggle small { margin-top: 3px; color: var(--muted); font-size: 9px; }
 .medicine-editor-actions { position: sticky; bottom: 0; display: flex; justify-content: flex-end; gap: 8px; margin: 14px -16px -15px; padding: 10px 16px max(10px, env(safe-area-inset-bottom)); border-top: 1px solid var(--line); background: rgba(255,255,255,.97); }
+.catalogue-taxonomy-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+.catalogue-taxonomy-actions button { min-height: 28px; padding: 0 7px; font-size: 9px; }
 
 @media (min-width: 700px) {
   .app-shell { padding: 20px; }
@@ -4676,6 +4685,25 @@ html[data-owner-theme="dark"] .owner-app-shell .medicine-catalogue-results > but
 html[data-owner-theme="dark"] .owner-app-shell .medicine-catalogue-results > button:hover {
   border-color: #65db99;
   background: #1b3022;
+}
+html[data-owner-theme="dark"] .owner-app-shell .medicine-entry-tabs {
+  background: #111c16;
+}
+html[data-owner-theme="dark"] .owner-app-shell .medicine-entry-tabs button {
+  color: var(--owner-muted);
+}
+html[data-owner-theme="dark"] .owner-app-shell .medicine-entry-tabs button.active {
+  color: var(--owner-text);
+  background: #25372a;
+}
+html[data-owner-theme="dark"] .owner-app-shell .medicine-catalogue-picker :is(input, select, textarea) {
+  border-color: var(--owner-border);
+  color: var(--owner-text);
+  background: #111c16;
+}
+html[data-owner-theme="dark"] .owner-app-shell .medicine-catalogue-thumb {
+  color: #a7c7a6;
+  background: #1a2a1e;
 }
 html[data-owner-theme="dark"] .owner-app-shell :is(.dashboard-header, .sidebar, .o23-pharmacy-card, .o23-profile-preferences, .o23-tool-item, .o23-tools-list, .o23-text-scale-options button, .o23-tool-open, .o23-tool-links a, .o23-sign-out, .o22-enquiry-summary, .o22-conversation, .o22-reply-form, .o23-profile-heading) {
   border-color: var(--owner-border);

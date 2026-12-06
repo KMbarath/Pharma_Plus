@@ -170,6 +170,8 @@ CREATE TABLE IF NOT EXISTS medicines (
   supplier_id BIGINT REFERENCES suppliers(id) ON DELETE SET NULL,
   pack TEXT NOT NULL DEFAULT '',
   manufacturer TEXT,
+  composition TEXT,
+  barcode TEXT,
   batch_number TEXT,
   expiry_date DATE,
   price NUMERIC(12, 2) NOT NULL DEFAULT 0 CHECK (price >= 0),
@@ -193,6 +195,8 @@ ALTER TABLE medicines ADD COLUMN IF NOT EXISTS strength TEXT;
 ALTER TABLE medicines ADD COLUMN IF NOT EXISTS dosage_form TEXT;
 ALTER TABLE medicines ADD COLUMN IF NOT EXISTS pack_quantity INTEGER;
 ALTER TABLE medicines ADD COLUMN IF NOT EXISTS pack_unit TEXT;
+ALTER TABLE medicines ADD COLUMN IF NOT EXISTS composition TEXT;
+ALTER TABLE medicines ADD COLUMN IF NOT EXISTS barcode TEXT;
 ALTER TABLE medicines DROP CONSTRAINT IF EXISTS medicines_pack_quantity_check;
 ALTER TABLE medicines ADD CONSTRAINT medicines_pack_quantity_check
   CHECK (pack_quantity IS NULL OR pack_quantity > 0);
@@ -222,12 +226,15 @@ CREATE TABLE IF NOT EXISTS inventory_batches (
   quantity_blocked INTEGER NOT NULL DEFAULT 0,
   purchase_price NUMERIC(12, 2) NOT NULL DEFAULT 0 CHECK (purchase_price >= 0),
   purchase_cost_known BOOLEAN NOT NULL DEFAULT false,
+  manufacturing_date DATE,
   expiry_date DATE,
   received_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   UNIQUE (medicine_id, batch_number)
 );
 ALTER TABLE inventory_batches
   ADD COLUMN IF NOT EXISTS purchase_cost_known BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE inventory_batches
+  ADD COLUMN IF NOT EXISTS manufacturing_date DATE;
 
 DO $$
 DECLARE
