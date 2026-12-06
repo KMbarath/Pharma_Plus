@@ -32,26 +32,28 @@ export async function processMedicineAlerts(databasePool, availableStockExpressi
        FOR UPDATE OF r SKIP LOCKED`,
     )
     for (const reminder of reminders.rows) {
-      await client.query(
+      const event = await client.query(
         `INSERT INTO medicine_alert_events
            (customer_account_id, medicine_id, pharmacy_id, alert_type, status, reason)
          VALUES ($1, $2, $3, 'refill_reminder', 'sent',
-                 'Opt-in refill reminder; no automatic order or medication advice')`,
+                   'Opt-in refill reminder; no automatic order or medication advice')
+           RETURNING id`,
         [reminder.customerId, reminder.medicineId, reminder.pharmacyId],
       )
       await client.query(
         `INSERT INTO notifications
            (recipient_user_id, recipient_role, pharmacy_id, type, reference_type, reference_id,
-            title, message)
+            title, message, dedupe_key)
          VALUES ($1, 'customer', $2, 'refill_reminder', 'medicine', $3,
                  'Refill reminder',
-                 $4)
+                 $4, $5)
          ON CONFLICT DO NOTHING`,
         [
           reminder.customerId,
           reminder.pharmacyId,
           reminder.medicineId,
           `${reminder.medicineName} at ${reminder.pharmacyName} may be due for a refill. Open the current catalog to check availability.`,
+          `medicine-alert:${event.rows[0].id}`,
         ],
       )
       await client.query(
@@ -82,26 +84,28 @@ export async function processMedicineAlerts(databasePool, availableStockExpressi
     )
     for (const alert of stockAlerts.rows) {
       if (alert.availableStock < 1) continue
-      await client.query(
+      const event = await client.query(
         `INSERT INTO medicine_alert_events
            (customer_account_id, medicine_id, pharmacy_id, alert_type, status, reason)
          VALUES ($1, $2, $3, 'stock_available', 'sent',
-                 'Sellable stock became available')`,
+                   'Sellable stock became available')
+           RETURNING id`,
         [alert.customerId, alert.medicineId, alert.pharmacyId],
       )
       await client.query(
         `INSERT INTO notifications
            (recipient_user_id, recipient_role, pharmacy_id, type, reference_type, reference_id,
-            title, message)
+            title, message, dedupe_key)
          VALUES ($1, 'customer', $2, 'stock_available', 'medicine', $3,
                  'Medicine available',
-                 $4)
+                 $4, $5)
          ON CONFLICT DO NOTHING`,
         [
           alert.customerId,
           alert.pharmacyId,
           alert.medicineId,
           `${alert.medicineName} is currently in stock at ${alert.pharmacyName}. Open the catalog to recheck availability and prescription requirements.`,
+          `medicine-alert:${event.rows[0].id}`,
         ],
       )
       await client.query(

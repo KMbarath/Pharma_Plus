@@ -25,6 +25,12 @@ import {
 } from './delivery-code.mjs'
 import { assertTestDatabaseIdentity } from './order-test-isolation.mjs'
 import { hasCompletePharmacyVerification } from './pharmacy-approval.mjs'
+import { createMedicineCatalogueRouter } from './medicine-catalogue-api.mjs'
+import {
+  encryptPushToken,
+  isPushTokenEncryptionConfigured,
+  startPushDeliveryWorker,
+} from './push-delivery.mjs'
 import {
   assertRuntimeDatabaseIdentity,
   getApiBindHost,
@@ -81,6 +87,9 @@ if (!clamAvEnabled) {
 app.set('trust proxy', trustedProxySetting)
 const pool = new pg.Pool(getDatabasePoolOptions())
 pool.on('error', (error) => console.error('Unexpected database pool client error:', safeErrorDetails(error)))
+const liveNotificationStreams = new Set()
+let notificationListenerClient = null
+let notificationListenerReconnectTimer = null
 
 const prescriptionUpload = multer({
   storage: multer.memoryStorage(),
@@ -97,6 +106,10 @@ const upiQrUpload = multer({
 const pharmacyEvidenceUpload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 5 * 1024 * 1024, files: 1, fields: 5, parts: 6, fieldSize: 1024 },
+})
+const medicineCatalogueUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024, files: 1, fields: 4, parts: 5, fieldSize: 1024 },
 })
 
 function pharmacyEvidenceEncryptionKey() {
@@ -448,6 +461,12 @@ function staffPermissionForRequest(request) {
   if (path === '/api/owner/prescriptions') return 'pharmacist'
   if (path.startsWith('/api/owner/pos/sales')) return 'pos'
   if (path === '/api/owner/product-images') return 'inventory'
+  if (path.startsWith('/api/owner/medicine-catalogue')) {
+    return method === 'GET' ? 'inventory_read' : 'inventory'
+  }
+  if (path.startsWith('/api/owner/medicine-catalogue-requests')) {
+    return method === 'GET' ? 'inventory_read' : 'inventory'
+  }
   if (path === '/api/medicines' && method === 'GET') return 'inventory_read'
   if (path === '/api/owner/alerts' && method === 'GET') return 'inventory_read'
   if (
@@ -500,6 +519,14 @@ const requireCustomer = (request, response, next) => {
 const requireAdmin = (request, response, next) => {
   requireAuth(request, response, () => requireRole('admin')(request, response, next))
 }
+
+app.use(createMedicineCatalogueRouter({
+  express,
+  pool,
+  requireAdmin,
+  requireOwner,
+  upload: medicineCatalogueUpload,
+}))
 
 async function pharmacistAuthorizationError(request, executor = pool) {
   if (!Number.isSafeInteger(request.user.pharmacyId) || request.user.pharmacyId < 1) {
@@ -918,10 +945,49 @@ app.get('/api/auth/me', requireAuth, (request, response) => {
   response.json({ user: request.user })
 })
 
-app.post('/api/auth/logout', requireAuth, (request, response) => {
-  authSessions.delete(request.sessionToken)
-  pool.query('DELETE FROM auth_sessions WHERE token_hash = $1', [hashSessionToken(request.sessionToken)]).catch(() => {})
-  response.status(204).end()
+app.post('/api/auth/logout', requireAuth, async (request, response, next) => {
+  const body = request.body ?? {}
+  const deviceInstanceId = body.deviceInstanceId
+  if (Object.keys(body).some((key) => key !== 'deviceInstanceId') ||
+      (deviceInstanceId !== undefined &&
+        (typeof deviceInstanceId !== 'string' ||
+          !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(deviceInstanceId)))) {
+    return response.status(400).json({ error: 'Invalid logout request.' })
+  }
+  const scope = deviceInstanceId === undefined ? null : pushRecipientScope(request)
+  if (deviceInstanceId !== undefined && !scope) {
+    return response.status(400).json({ error: 'This account has no push-device scope.' })
+  }
+  const client = await pool.connect()
+  try {
+    await client.query('BEGIN')
+    if (deviceInstanceId !== undefined) {
+      const migration = await client.query(
+        `SELECT to_regclass('public.push_devices') IS NOT NULL AS ready`,
+      )
+      if (!migration.rows[0].ready) {
+        await client.query('ROLLBACK')
+        return response.status(503).json({ error: 'Push-device storage is not available yet.' })
+      }
+      await client.query(
+        `UPDATE push_devices
+         SET is_active = false, invalidated_at = now(), updated_at = now()
+         WHERE user_account_id = $1 AND recipient_role = $2
+           AND pharmacy_id IS NOT DISTINCT FROM $3
+           AND device_instance_id = $4 AND is_active`,
+        [request.user.id, scope.role, scope.pharmacyId, deviceInstanceId],
+      )
+    }
+    await client.query('DELETE FROM auth_sessions WHERE token_hash = $1', [hashSessionToken(request.sessionToken)])
+    await client.query('COMMIT')
+    authSessions.delete(request.sessionToken)
+    response.status(204).end()
+  } catch (error) {
+    await rollbackTransaction(client)
+    next(error)
+  } finally {
+    client.release()
+  }
 })
 
 app.post('/api/auth/password', requireAuth, async (request, response, next) => {
@@ -2020,6 +2086,7 @@ const medicineQuery = `
   SELECT
     m.id::int AS id, m.pharmacy_id::int AS "pharmacyId", p.name AS "pharmacyName",
     m.name, COALESCE(c.name, 'Uncategorized') AS category,
+    m.catalogue_product_id::int AS "catalogueProductId",
     m.brand_name AS "brandName", m.generic_name AS "genericName", m.strength,
     m.dosage_form AS "dosageForm", m.pack_quantity AS "packQuantity", m.pack_unit AS "packUnit",
     m.pack, m.price::float8 AS price, m.stock,
@@ -2036,6 +2103,12 @@ const medicineQuery = `
 
 function medicineInput(body, { includeInventory = true } = {}) {
   const input = body && typeof body === 'object' && !Array.isArray(body) ? body : {}
+  const catalogueProductId = input.catalogueProductId === undefined || input.catalogueProductId === null || input.catalogueProductId === ''
+    ? null
+    : Number(input.catalogueProductId)
+  if (catalogueProductId !== null && (!Number.isSafeInteger(catalogueProductId) || catalogueProductId < 1)) {
+    return { error: 'Choose a valid approved catalogue product.' }
+  }
   const name = typeof input.name === 'string' ? input.name.trim() : ''
   const category = typeof input.category === 'string' ? input.category.trim() : ''
   const pack = typeof input.pack === 'string' ? input.pack.trim() : ''
@@ -2056,13 +2129,13 @@ function medicineInput(body, { includeInventory = true } = {}) {
   const hsnCode = typeof input.hsnCode === 'string' ? input.hsnCode.trim() : ''
   const imageUrl = typeof input.imageUrl === 'string' ? input.imageUrl.trim() : ''
 
-  if (!name || !category || !pack || !brandName || !genericName || !strength || !dosageForm || !packUnit) {
+  if (!catalogueProductId && (!name || !category || !pack || !brandName || !genericName || !strength || !dosageForm || !packUnit)) {
     return { error: 'Name, category, pack label, product identity, strength, dosage form, and pack unit are required.' }
   }
   if ([name, category, pack, brandName, genericName, strength, dosageForm, packUnit].some((value) => value.length > 200)) {
     return { error: 'Medicine details must be 200 characters or fewer.' }
   }
-  if (!Number.isSafeInteger(packQuantity) || packQuantity < 1 || packQuantity > 100000) {
+  if (!catalogueProductId && (!Number.isSafeInteger(packQuantity) || packQuantity < 1 || packQuantity > 100000)) {
     return { error: 'Pack quantity must be a whole number between 1 and 100000.' }
   }
   if (!Number.isFinite(price) || price <= 0 || price > 9999999999.99 ||
@@ -2106,6 +2179,7 @@ function medicineInput(body, { includeInventory = true } = {}) {
 
   return {
     value: {
+      catalogueProductId,
       name,
       category,
       pack,
@@ -2142,6 +2216,24 @@ function isValidProductImageUrl(imageUrl) {
   } catch {
     return false
   }
+}
+
+async function loadApprovedCatalogueProduct(executor, catalogueProductId) {
+  const result = await executor.query(
+    `SELECT cp.id::int AS id, cp.name, cp.brand_name AS "brandName",
+       cp.generic_name AS "genericName", cp.strength, f.name AS "dosageForm",
+       cp.pack_quantity AS "packQuantity", cp.pack_unit AS "packUnit",
+       cp.manufacturer, cp.prescription_required AS "prescriptionRequired",
+       c.name AS category
+     FROM medicine_catalogue_products cp
+     JOIN categories c ON c.id = cp.category_id AND c.is_active
+     JOIN medicine_dosage_forms f ON f.id = cp.dosage_form_id AND f.is_active
+     WHERE cp.id = $1 AND cp.status = 'approved'
+       AND NOT EXISTS (SELECT 1 FROM categories child WHERE child.parent_id = c.id AND child.is_active)
+       AND NOT EXISTS (SELECT 1 FROM medicine_dosage_forms child WHERE child.parent_id = f.id AND child.is_active)`,
+    [catalogueProductId],
+  )
+  return result.rows[0] ?? null
 }
 
 function medicineIdFromRoute(rawId) {
@@ -4136,20 +4228,41 @@ async function createOwnerMedicine(request, response, next) {
   try {
     client = await pool.connect()
     await client.query('BEGIN')
-    const category = await categoryId(client, parsed.value.category)
     const item = parsed.value
+    if (item.catalogueProductId) {
+      const catalogueProduct = await loadApprovedCatalogueProduct(client, item.catalogueProductId)
+      if (!catalogueProduct) {
+        await client.query('ROLLBACK')
+        return response.status(400).json({ error: 'The selected catalogue product is no longer approved or available.' })
+      }
+      Object.assign(item, {
+        name: catalogueProduct.name,
+        brandName: catalogueProduct.brandName ?? catalogueProduct.name,
+        genericName: catalogueProduct.genericName,
+        strength: catalogueProduct.strength,
+        dosageForm: catalogueProduct.dosageForm,
+        packQuantity: catalogueProduct.packQuantity,
+        packUnit: catalogueProduct.packUnit,
+        pack: `${catalogueProduct.packQuantity} ${catalogueProduct.packUnit}`,
+        manufacturer: catalogueProduct.manufacturer,
+        prescriptionRequired: catalogueProduct.prescriptionRequired,
+        category: catalogueProduct.category,
+      })
+    }
+    const category = await categoryId(client, item.category)
     const inserted = await client.query(
       `INSERT INTO medicines
         (pharmacy_id, sku, name, brand_name, generic_name, strength, dosage_form, pack_quantity, pack_unit,
          category_id, pack, manufacturer, batch_number,
          expiry_date, price, stock, reorder_level, gst_rate, hsn_code,
-         prescription_required, description, image_url, is_active)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)
+         prescription_required, description, image_url, is_active, catalogue_product_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24)
        RETURNING id`,
       [request.user.pharmacyId, item.sku, item.name, item.brandName, item.genericName, item.strength,
         item.dosageForm, item.packQuantity, item.packUnit, category, item.pack, item.manufacturer,
         item.batchNumber, item.expiry, item.price, item.stock, item.reorderLevel, item.gstRate,
-        item.hsnCode, item.prescriptionRequired, item.description, item.imageUrl, item.isActive ?? true],
+        item.hsnCode, item.prescriptionRequired, item.description, item.imageUrl, item.isActive ?? true,
+        item.catalogueProductId],
     )
     const id = inserted.rows[0].id
     if (item.stock > 0) {
@@ -4198,7 +4311,8 @@ async function updateOwnerMedicine(request, response, next, includeInactive = fa
     client = await pool.connect()
     await client.query('BEGIN')
     const existing = await client.query(
-      `SELECT id, price::text AS price, is_active AS "isActive" FROM medicines
+      `SELECT id, price::text AS price, is_active AS "isActive",
+         catalogue_product_id::int AS "catalogueProductId" FROM medicines
        WHERE id = $1 AND pharmacy_id = $2${includeInactive ? '' : ' AND is_active'} FOR UPDATE`,
       [id, request.user.pharmacyId],
     )
@@ -4225,8 +4339,31 @@ async function updateOwnerMedicine(request, response, next, includeInactive = fa
       await client.query('ROLLBACK')
       return response.status(400).json({ error: 'GST rate must be between 0 and 100.' })
     }
-    const category = await categoryId(client, parsed.value.category)
     const item = parsed.value
+    if (!Object.hasOwn(body, 'catalogueProductId')) {
+      item.catalogueProductId = existing.rows[0].catalogueProductId
+    }
+    if (item.catalogueProductId) {
+      const catalogueProduct = await loadApprovedCatalogueProduct(client, item.catalogueProductId)
+      if (!catalogueProduct) {
+        await client.query('ROLLBACK')
+        return response.status(400).json({ error: 'The selected catalogue product is no longer approved or available.' })
+      }
+      Object.assign(item, {
+        name: catalogueProduct.name,
+        brandName: catalogueProduct.brandName ?? catalogueProduct.name,
+        genericName: catalogueProduct.genericName,
+        strength: catalogueProduct.strength,
+        dosageForm: catalogueProduct.dosageForm,
+        packQuantity: catalogueProduct.packQuantity,
+        packUnit: catalogueProduct.packUnit,
+        pack: `${catalogueProduct.packQuantity} ${catalogueProduct.packUnit}`,
+        manufacturer: catalogueProduct.manufacturer,
+        prescriptionRequired: catalogueProduct.prescriptionRequired,
+        category: catalogueProduct.category,
+      })
+    }
+    const category = await categoryId(client, item.category)
     await client.query(
       `UPDATE medicines SET
         sku = $2, name = $3, brand_name = $4, generic_name = $5, strength = $6,
@@ -4235,13 +4372,15 @@ async function updateOwnerMedicine(request, response, next, includeInactive = fa
         reorder_level = COALESCE($14, reorder_level), gst_rate = $15, hsn_code = $16,
         prescription_required = $17, description = $18, image_url = $19,
         is_active = COALESCE($20, is_active),
+        catalogue_product_id = $22,
         updated_at = now()
         WHERE id = $1 AND pharmacy_id = $21${includeInactive ? '' : ' AND is_active'}
        RETURNING id`,
       [id, item.sku, item.name, item.brandName, item.genericName, item.strength, item.dosageForm,
         item.packQuantity, item.packUnit, category, item.pack, item.manufacturer, item.price,
         item.reorderLevel ?? null, item.gstRate, item.hsnCode, item.prescriptionRequired,
-        item.description, item.imageUrl, item.isActive, request.user.pharmacyId],
+        item.description, item.imageUrl, item.isActive, request.user.pharmacyId,
+        item.catalogueProductId],
     )
     const priceChanged = Number(existing.rows[0].price) !== item.price
     const listingChanged = existing.rows[0].isActive !== (item.isActive ?? existing.rows[0].isActive)
@@ -4768,10 +4907,11 @@ async function replyToMedicineEnquiry(request, response, next, { scopeColumn, sc
       await client.query(
         `INSERT INTO notifications
            (recipient_user_id, recipient_role, pharmacy_id, type, reference_type,
-            reference_id, title, message)
+            reference_id, title, message, dedupe_key)
          VALUES ($1, 'customer', $2, 'enquiry_reply', 'medicine_enquiry',
-                 $3, 'Pharmacy replied', 'Your pharmacy replied to your medicine enquiry.')`,
-        [enquiry.rows[0].customerAccountId, enquiry.rows[0].pharmacyId, enquiryId],
+                 $3, 'Pharmacy replied', 'Your pharmacy replied to your medicine enquiry.', $4)`,
+        [enquiry.rows[0].customerAccountId, enquiry.rows[0].pharmacyId, enquiryId,
+          `enquiry-reply:${inserted.rows[0].id}`],
       )
     }
     await client.query(
@@ -5356,10 +5496,11 @@ async function createOrderNotification(client, {
     await client.query(
       `INSERT INTO notifications
          (order_status_event_id, recipient_user_id, recipient_role, pharmacy_id,
-          type, reference_type, reference_id, title, message)
-       VALUES ($1, $2, $3, $4, $5, 'sales_order', $6, $7, $8)
-       ON CONFLICT (order_status_event_id, recipient_user_id) DO NOTHING`,
-      [eventId, recipient.id, recipientRole, pharmacyId, type, orderId, title, message],
+          type, reference_type, reference_id, title, message, dedupe_key)
+       VALUES ($1, $2, $3, $4, $5, 'sales_order', $6, $7, $8, $9)
+       ON CONFLICT DO NOTHING`,
+      [eventId, recipient.id, recipientRole, pharmacyId, type, orderId, title, message,
+        `order-status-event:${eventId}:${recipient.id}`],
     )
   }
 }
@@ -7630,11 +7771,13 @@ app.post('/api/me/returns', requireCustomer, async (request, response, next) => 
       await client.query(
         `INSERT INTO notifications
           (recipient_user_id, recipient_role, pharmacy_id, type, reference_type,
-           reference_id, title, message)
+           reference_id, title, message, dedupe_key)
          VALUES ($1, 'pharmacy_owner', $2, 'order_status', 'sales_order', $3,
-           'Customer return request', $4)`,
+           'Customer return request', $4, $5)
+         ON CONFLICT DO NOTHING`,
         [owner.id, order.rows[0].pharmacyId, orderId,
-          `A return was requested for order ${orderId}: ${parsed.value.reason}`],
+          `A return was requested for order ${orderId}: ${parsed.value.reason}`,
+          `return-request:${inserted.rows[0].id}:${owner.id}`],
       )
     }
     await client.query(
@@ -7946,13 +8089,15 @@ app.post('/api/owner/returns/:id/decision', requireOwner, async (request, respon
     await client.query(
       `INSERT INTO notifications
         (recipient_user_id, recipient_role, pharmacy_id, type, reference_type,
-         reference_id, title, message)
-       VALUES ($1, 'customer', $2, 'order_status', 'sales_order', $3, $4, $5)`,
+         reference_id, title, message, dedupe_key)
+       VALUES ($1, 'customer', $2, 'order_status', 'sales_order', $3, $4, $5, $6)
+       ON CONFLICT DO NOTHING`,
       [current.customerUserId, current.pharmacyId, current.orderId,
         decision === 'approved' ? 'Return request approved' : 'Return request declined',
         decision === 'approved'
           ? `Return ${returnId} for order ${current.orderNumber} was approved. Refund status: ${refundStatus.replaceAll('_', ' ')}.`
-          : `Return ${returnId} for order ${current.orderNumber} was declined: ${decisionReason}`],
+          : `Return ${returnId} for order ${current.orderNumber} was declined: ${decisionReason}`,
+        `return-decision:${returnId}:${current.customerUserId}`],
     )
     await client.query(
       `INSERT INTO audit_events (actor, action, entity_type, entity_id, details)
@@ -8275,6 +8420,97 @@ async function listNotifications(request, response, next, recipientRole) {
   }
 }
 
+function publishNotificationChange(notificationId) {
+  const parsedId = Number(notificationId)
+  if (!Number.isSafeInteger(parsedId) || parsedId < 1) return
+  void pool.query(
+    `SELECT recipient_user_id::text AS "recipientUserId", recipient_role AS "recipientRole",
+       pharmacy_id::text AS "pharmacyId"
+     FROM notifications
+     WHERE id = $1`,
+    [parsedId],
+  ).then(({ rows }) => {
+    const notification = rows[0]
+    if (!notification) return
+    for (const stream of liveNotificationStreams) {
+      if (stream.userId !== notification.recipientUserId || stream.role !== notification.recipientRole) continue
+      if (stream.role === 'pharmacy_owner' && stream.pharmacyId !== notification.pharmacyId) continue
+      if (!stream.response.destroyed && !stream.response.writableEnded) {
+        stream.response.write(`event: notifications_changed\ndata: {"id":${parsedId}}\n\n`)
+      }
+    }
+  }).catch((error) => console.error('Could not publish notification update:', safeErrorDetails(error)))
+}
+
+function openNotificationStream(request, response, recipientRole) {
+  response.status(200).set({
+    'Cache-Control': 'no-cache, no-transform',
+    Connection: 'keep-alive',
+    'Content-Type': 'text/event-stream; charset=utf-8',
+    'X-Accel-Buffering': 'no',
+  })
+  response.flushHeaders()
+  response.write('event: ready\ndata: {}\n\n')
+  const stream = {
+    userId: String(request.user.id),
+    role: recipientRole,
+    pharmacyId: recipientRole === 'pharmacy_owner' ? String(request.user.pharmacyId) : null,
+    response,
+  }
+  const heartbeat = setInterval(() => {
+    if (!response.destroyed && !response.writableEnded) response.write(': keep-alive\n\n')
+  }, 25_000)
+  heartbeat.unref()
+  const closeStream = () => {
+    clearInterval(heartbeat)
+    liveNotificationStreams.delete(stream)
+  }
+  request.once('close', closeStream)
+  response.once('close', closeStream)
+  response.once('error', closeStream)
+  liveNotificationStreams.add(stream)
+}
+
+function scheduleNotificationListenerReconnect() {
+  if (notificationListenerReconnectTimer) return
+  notificationListenerReconnectTimer = setTimeout(() => {
+    notificationListenerReconnectTimer = null
+    void startNotificationListener()
+  }, 5_000)
+  notificationListenerReconnectTimer.unref()
+}
+
+async function startNotificationListener() {
+  let client
+  try {
+    client = await pool.connect()
+    await client.query('LISTEN pharma_plus_notifications')
+    notificationListenerClient = client
+    const handleDisconnect = (error) => {
+      if (notificationListenerClient !== client) return
+      notificationListenerClient = null
+      client.release(true)
+      if (error) console.error('Notification event listener disconnected:', safeErrorDetails(error))
+      scheduleNotificationListenerReconnect()
+    }
+    client.on('notification', ({ channel, payload }) => {
+      if (channel === 'pharma_plus_notifications') publishNotificationChange(payload)
+    })
+    client.once('error', handleDisconnect)
+    client.once('end', () => handleDisconnect())
+  } catch (error) {
+    if (client && notificationListenerClient !== client) client.release(true)
+    console.error('Could not start notification event listener:', safeErrorDetails(error))
+    scheduleNotificationListenerReconnect()
+  }
+}
+
+app.get('/api/me/notifications/stream', requireCustomer, (request, response) => {
+  openNotificationStream(request, response, 'customer')
+})
+app.get('/api/owner/notifications/stream', requireOwner, (request, response) => {
+  openNotificationStream(request, response, 'pharmacy_owner')
+})
 app.get('/api/me/notifications', requireCustomer, (request, response, next) => {
   void listNotifications(request, response, next, 'customer')
 })
@@ -8282,19 +8518,146 @@ app.get('/api/owner/notifications', requireOwner, (request, response, next) => {
   void listNotifications(request, response, next, 'pharmacy_owner')
 })
 
-async function markNotificationRead(request, response, next, recipientRole) {
-  const id = Number(request.params.id)
-  if (!Number.isSafeInteger(id) || id < 1) return response.status(400).json({ error: 'Invalid notification ID.' })
+function pushRecipientScope(request) {
+  if (request.user.role === 'customer') {
+    return { role: 'customer', pharmacyId: null }
+  }
+  if (!Number.isSafeInteger(request.user.pharmacyId) || request.user.pharmacyId < 1) {
+    return null
+  }
+  return { role: 'pharmacy_owner', pharmacyId: request.user.pharmacyId }
+}
+
+app.post(['/api/me/push-devices', '/api/owner/push-devices'], requireAuth, async (request, response, next) => {
+  const scope = pushRecipientScope(request)
+  const { platform, token, deviceInstanceId } = request.body ?? {}
+  const validToken = platform === 'android'
+    ? typeof token === 'string' && token.length >= 20 && token.length <= 4096 && !/\s/.test(token)
+    : platform === 'ios' && typeof token === 'string' && /^[a-f\d]{64}$/i.test(token)
+  if (!scope || !['android', 'ios'].includes(platform) || !validToken ||
+      typeof deviceInstanceId !== 'string' ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(deviceInstanceId) ||
+      Object.keys(request.body ?? {}).some((key) => !['platform', 'token', 'deviceInstanceId'].includes(key))) {
+    return response.status(400).json({ error: 'Provide a valid platform, device identifier, and push token.' })
+  }
+  if (request.user.role !== 'customer' && request.user.role !== 'pharmacy_owner' &&
+      request.user.role !== 'pharmacy_staff') {
+    return response.status(403).json({ error: 'This account cannot register push notifications.' })
+  }
+  if (!isPushTokenEncryptionConfigured()) {
+    return response.status(503).json({
+      error: 'Push token registration is unavailable until token encryption is configured.',
+      code: 'PUSH_TOKEN_ENCRYPTION_NOT_CONFIGURED',
+    })
+  }
+  try {
+    const encrypted = encryptPushToken(token)
+    const fingerprint = createHash('sha256').update(token).digest('hex')
+    const result = await pool.query(
+      `INSERT INTO push_devices
+         (user_account_id, recipient_role, pharmacy_id, platform, device_instance_id,
+          token_fingerprint, token_ciphertext, token_nonce, token_auth_tag,
+          is_active, registered_at, last_seen_at, invalidated_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, true, now(), now(), NULL, now())
+       ON CONFLICT (user_account_id, device_instance_id) DO UPDATE
+       SET platform = EXCLUDED.platform,
+         token_fingerprint = EXCLUDED.token_fingerprint,
+         token_ciphertext = EXCLUDED.token_ciphertext,
+         token_nonce = EXCLUDED.token_nonce,
+         token_auth_tag = EXCLUDED.token_auth_tag,
+         is_active = true, last_seen_at = now(), invalidated_at = NULL, updated_at = now()
+       WHERE push_devices.recipient_role = EXCLUDED.recipient_role
+         AND push_devices.pharmacy_id IS NOT DISTINCT FROM EXCLUDED.pharmacy_id
+       RETURNING id::text AS "deviceId"`,
+      [request.user.id, scope.role, scope.pharmacyId, platform, deviceInstanceId,
+        fingerprint, encrypted.ciphertext, encrypted.nonce, encrypted.authTag],
+    )
+    if (!result.rowCount) {
+      return response.status(409).json({ error: 'The device registration does not match this account.' })
+    }
+    response.status(200).json({ deviceId: result.rows[0].deviceId })
+  } catch (error) {
+    if (error.code === '23505') {
+      return response.status(409).json({ error: 'This push token is already registered to another device.' })
+    }
+    next(error)
+  }
+})
+
+app.delete(['/api/me/push-devices/:deviceInstanceId', '/api/owner/push-devices/:deviceInstanceId'], requireAuth, async (request, response, next) => {
+  const scope = pushRecipientScope(request)
+  const { deviceInstanceId } = request.params
+  if (!scope || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(deviceInstanceId)) {
+    return response.status(400).json({ error: 'Invalid device identifier.' })
+  }
+  try {
+    const result = await pool.query(
+      `UPDATE push_devices
+       SET is_active = false, invalidated_at = now(), updated_at = now()
+       WHERE user_account_id = $1 AND recipient_role = $2
+         AND pharmacy_id IS NOT DISTINCT FROM $3
+         AND device_instance_id = $4 AND is_active
+       RETURNING id`,
+      [request.user.id, scope.role, scope.pharmacyId, deviceInstanceId],
+    )
+    response.json({ invalidated: result.rowCount > 0 })
+  } catch (error) {
+    next(error)
+  }
+})
+
+async function markAllNotificationsRead(request, response, next, recipientRole) {
   try {
     const result = await pool.query(
       `UPDATE notifications
        SET is_read = true, read_at = COALESCE(read_at, now())
+       WHERE recipient_user_id = $1 AND recipient_role = $2 AND NOT is_read
+         AND ($3::bigint IS NULL OR pharmacy_id = $3)
+       RETURNING id`,
+      [request.user.id, recipientRole, recipientRole === 'pharmacy_owner' ? request.user.pharmacyId : null],
+    )
+    response.json({ updatedCount: result.rowCount })
+  } catch (error) {
+    next(error)
+  }
+}
+
+app.patch('/api/me/notifications/read-all', requireCustomer, (request, response, next) => {
+  void markAllNotificationsRead(request, response, next, 'customer')
+})
+app.patch('/api/owner/notifications/read-all', requireOwner, (request, response, next) => {
+  void markAllNotificationsRead(request, response, next, 'pharmacy_owner')
+})
+
+async function updateNotificationReadState(request, response, next, recipientRole) {
+  const id = Number(request.params.id)
+  if (!Number.isSafeInteger(id) || id < 1) return response.status(400).json({ error: 'Invalid notification ID.' })
+  const isRead = request.body?.isRead === undefined ? true : request.body.isRead
+  if (typeof isRead !== 'boolean' ||
+      Object.keys(request.body ?? {}).some((key) => key !== 'isRead')) {
+    return response.status(400).json({ error: 'isRead must be a boolean.' })
+  }
+  try {
+    const result = await pool.query(
+      `UPDATE notifications
+       SET is_read = $5, read_at = CASE WHEN $5 THEN COALESCE(read_at, now()) ELSE NULL END
        WHERE id = $1 AND recipient_user_id = $2 AND recipient_role = $3
          AND ($4::bigint IS NULL OR pharmacy_id = $4)
+         AND is_read IS DISTINCT FROM $5
        RETURNING id::int AS id, is_read AS "isRead", read_at AS "readAt"`,
-      [id, request.user.id, recipientRole, recipientRole === 'pharmacy_owner' ? request.user.pharmacyId : null],
+      [id, request.user.id, recipientRole, recipientRole === 'pharmacy_owner' ? request.user.pharmacyId : null, isRead],
     )
-    if (!result.rowCount) return response.status(404).json({ error: 'Notification was not found.' })
+    if (!result.rowCount) {
+      const existing = await pool.query(
+        `SELECT id::int AS id, is_read AS "isRead", read_at AS "readAt"
+         FROM notifications
+         WHERE id = $1 AND recipient_user_id = $2 AND recipient_role = $3
+           AND ($4::bigint IS NULL OR pharmacy_id = $4)`,
+        [id, request.user.id, recipientRole, recipientRole === 'pharmacy_owner' ? request.user.pharmacyId : null],
+      )
+      if (!existing.rowCount) return response.status(404).json({ error: 'Notification was not found.' })
+      return response.json(existing.rows[0])
+    }
     response.json(result.rows[0])
   } catch (error) {
     next(error)
@@ -8302,10 +8665,10 @@ async function markNotificationRead(request, response, next, recipientRole) {
 }
 
 app.patch('/api/me/notifications/:id', requireCustomer, (request, response, next) => {
-  void markNotificationRead(request, response, next, 'customer')
+  void updateNotificationReadState(request, response, next, 'customer')
 })
 app.patch('/api/owner/notifications/:id', requireOwner, (request, response, next) => {
-  void markNotificationRead(request, response, next, 'pharmacy_owner')
+  void updateNotificationReadState(request, response, next, 'pharmacy_owner')
 })
 
 app.get('/api/me/reminders', requireCustomer, async (request, response, next) => {
@@ -10161,6 +10524,13 @@ try {
   logTestStartup('checking database connectivity')
   await pool.query('SELECT 1')
   logTestStartup('database connectivity confirmed')
+  await startNotificationListener()
+  const pushQueueReady = await pool.query(
+    `SELECT to_regclass('public.push_delivery_queue') IS NOT NULL AS ready`,
+  )
+  const stopPushDeliveryWorker = pushQueueReady.rows[0].ready
+    ? startPushDeliveryWorker(pool)
+    : () => console.error('Push delivery is disabled until the catalogue/push database migration is applied.')
   void purgeExpiredPrescriptionFiles().catch((error) => console.error('Prescription retention cleanup failed:', safeErrorDetails(error)))
   const retentionTimer = setInterval(
     () => void purgeExpiredPrescriptionFiles().catch((error) => console.error('Prescription retention cleanup failed:', safeErrorDetails(error))),
@@ -10185,6 +10555,14 @@ try {
     if (shuttingDown) return
     shuttingDown = true
     console.log(`Pharma Plus API received ${signal}; shutting down gracefully`)
+    for (const stream of liveNotificationStreams) stream.response.end()
+    liveNotificationStreams.clear()
+    stopPushDeliveryWorker()
+    if (notificationListenerReconnectTimer) clearTimeout(notificationListenerReconnectTimer)
+    if (notificationListenerClient) {
+      notificationListenerClient.release()
+      notificationListenerClient = null
+    }
     httpServer.close(async () => {
       await pool.end()
       process.exit(0)

@@ -5,6 +5,10 @@ import { assertRuntimeDatabaseIdentity, getDatabasePoolOptions, safeErrorDetails
 
 const schemaPath = fileURLToPath(new URL('../database/schema.sql', import.meta.url))
 const schema = await readFile(schemaPath, 'utf8')
+const ownerUpgradeMigrationPath = fileURLToPath(
+  new URL('../database/migrations/2026-12-06-owner-catalogue-push.sql', import.meta.url),
+)
+const ownerUpgradeMigration = await readFile(ownerUpgradeMigrationPath, 'utf8')
 const production = process.env.NODE_ENV === 'production'
 const migrationConnectionString = process.env.DATABASE_URL_UNPOOLED || process.env.DATABASE_URL
 if (production && !process.env.DATABASE_URL_UNPOOLED) {
@@ -29,6 +33,7 @@ const pool = new pg.Pool(getDatabasePoolOptions({
 try {
   await assertRuntimeDatabaseIdentity(pool)
   await pool.query(schema)
+  await pool.query(ownerUpgradeMigration)
   console.log('Pharma Plus database schema is ready.')
 } catch (error) {
   console.error('Could not apply the Pharma Plus database schema:', safeErrorDetails(error))

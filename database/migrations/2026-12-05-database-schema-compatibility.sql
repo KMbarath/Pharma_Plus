@@ -38,6 +38,22 @@ ALTER TABLE notifications
   ADD CONSTRAINT notifications_reference_type_check
   CHECK (reference_type IN ('sales_order', 'medicine', 'medicine_enquiry'));
 
+CREATE OR REPLACE FUNCTION notify_pharma_plus_notification_change()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  PERFORM pg_notify('pharma_plus_notifications', NEW.id::text);
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS notifications_publish_change ON notifications;
+CREATE TRIGGER notifications_publish_change
+  AFTER INSERT OR UPDATE ON notifications
+  FOR EACH ROW
+  EXECUTE FUNCTION notify_pharma_plus_notification_change();
+
 ALTER TABLE pharmacy_verifications
   ADD COLUMN IF NOT EXISTS license_expiry_date DATE,
   ADD COLUMN IF NOT EXISTS evidence_storage_key TEXT,

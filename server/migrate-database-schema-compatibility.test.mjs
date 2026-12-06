@@ -97,6 +97,7 @@ after(async () => {
 
 test('database schema migration upgrades legacy settings, notifications and verification metadata repeatably', async () => {
   const client = await testPool.connect()
+  let notificationListener
   try {
     for (let run = 0; run < 2; run += 1) {
       await client.query('BEGIN')
@@ -129,10 +130,25 @@ test('database schema migration upgrades legacy settings, notifications and veri
       { column_name: 'stock_alerts_enabled', is_nullable: 'NO', column_default: 'true' },
     ])
 
-    await client.query(
+    notificationListener = await testPool.connect()
+    await notificationListener.query('LISTEN pharma_plus_notifications')
+    const notificationEventPromise = new Promise((resolve) => {
+      notificationListener.once('notification', resolve)
+    })
+    const insertedNotification = await client.query(
       `INSERT INTO notifications (type, reference_type)
-       VALUES ('enquiry_reply', 'medicine_enquiry')`,
+       VALUES ('enquiry_reply', 'medicine_enquiry')
+       RETURNING id::int AS id`,
     )
+    let notificationTimeout
+    const notificationEvent = await Promise.race([
+      notificationEventPromise,
+      new Promise((_, reject) => {
+        notificationTimeout = setTimeout(() => reject(new Error('Notification trigger did not publish its event.')), 3000)
+      }),
+    ]).finally(() => clearTimeout(notificationTimeout))
+    assert.equal(notificationEvent.channel, 'pharma_plus_notifications')
+    assert.equal(notificationEvent.payload, String(insertedNotification.rows[0].id))
     const notifications = await client.query(
       'SELECT type, reference_type FROM notifications ORDER BY id',
     )
@@ -177,6 +193,7 @@ test('database schema migration upgrades legacy settings, notifications and veri
     }
     throw error
   } finally {
+    notificationListener?.release()
     client.release()
   }
 })

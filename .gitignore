@@ -27,3 +27,5 @@ dist-ssr
 .devcerts/
 uploads/
 android/app/src/debug/res/raw/pharmaplus_dev_ca.pem
+android/app/google-services.json
+ios/App/App/GoogleService-Info.plist
