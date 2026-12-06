@@ -11,7 +11,7 @@ pgAdmin 4 is the database management client; PostgreSQL Server must also be inst
 
 ## Set up the database
 
-Create a database named `pharma_plus` in pgAdmin, then run `database/schema.sql` in its Query Tool. This creates the pharmacy, medicine, supplier, inventory, customer, staff, sales, payment, discount, settings, and account tables, along with starter categories. It also creates order-status history, persisted order notifications, and verified-purchase product-review tables. Customer accounts are platform-wide. Each pharmacy-owner account creates its own pharmacy, and its products and inventory are isolated from other pharmacies.
+Create a database named `pharma_plus` in pgAdmin. Use the versioned migration runner below rather than executing `database/schema.sql` directly; it records migration history and verifies that the installed schema matches the running API. The baseline creates the pharmacy, medicine, supplier, inventory, customer, staff, sales, payment, discount, settings, and account tables, along with starter categories, order-status history, persisted notifications, and verified-purchase product-review tables.
 
 Alternatively, create a `.env` file from `.env.example`, then set your PostgreSQL password in it. The `.env` file is ignored by Git.
 
@@ -26,10 +26,15 @@ On macOS or Linux, you can instead use the current OS user when it is allowed to
 
 ```sh
 createdb pharma_plus
+DATABASE_MIGRATIONS_APPROVED=true \
+DATABASE_EXPECTED_HOST=/tmp \
+DATABASE_EXPECTED_NAME=pharma_plus \
+DATABASE_EXPECTED_ROLE="$(id -un)" \
 npm run db:setup
 ```
 
 The API uses `127.0.0.1` on Windows and the local PostgreSQL socket at `/tmp` on macOS/Linux. It defaults to port `5432`, database `pharma_plus`, and the current OS username. Override these with `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, and `PGPASSWORD` in `.env` when needed.
+The migration command reads `.env` but intentionally does not load `.env.local`; set the expected host, database, role, and `DATABASE_MIGRATIONS_APPROVED=true` for the exact target before running it. The API never applies migrations automatically.
 
 To connect in pgAdmin, register a server with host `127.0.0.1`, port `5432`, maintenance database `postgres`, and your macOS username. The local Homebrew setup accepts local connections without a password by default. Select the `pharma_plus` database to browse its tables.
 
@@ -37,7 +42,6 @@ To connect in pgAdmin, register a server with host `127.0.0.1`, port `5432`, mai
 
 ```sh
 npm install
-npm run db:setup
 npm run dev
 ```
 
@@ -176,7 +180,7 @@ Family profiles are optional and scoped to the signed-in customer account. They 
 
 `GET/PATCH /api/me/settings` stores the customer's language, theme, text scale, order notifications, refill-reminder opt-in, and stock-alert opt-in. The C29 `/profile/reminders` screen creates and edits account-scoped reminder schedules using current catalog listings, manages saved stock alerts, and shows persisted alert history. Reminder dates must be today or later and repeat intervals are limited to 1–365 days. Opt-outs pause future in-app alerts without deleting subscriptions; native push is not configured, reminders do not place orders, and schedules are not medical or dosing advice. Existing customers' former shared medicine-alert preference is migrated to both new opt-ins. Re-run `npm run db:setup` after updating to apply the additive settings migration. Notification preferences do not erase existing inbox entries or change order status history. English is the only selectable language until complete customer-facing translations are verified. The i18n catalog is structured to add a locale only when its required customer text catalog is complete. Profile photos remain device-local.
 
-For a deployment where the existing schema predates the separate alert opt-ins, secure pharmacy-verification metadata, medicine-scoped discounts, or enquiry notification types, run `npm run db:migrate:schema-compatibility` before deploying the matching API version. The command requires explicit `DATABASE_EXPECTED_NAME` and `DATABASE_EXPECTED_ROLE` values, verifies the connected identity, and applies the repeatable migration in a transaction while preserving existing preference values, evidence references, and notifications. It is not run automatically by the Docker entrypoint; do not remove the columns or narrow the notification constraints when rolling back application code.
+The versioned migration runner applies the baseline only to an empty database. For an existing Pharma Plus schema without a migration ledger, it records the baseline as adopted and applies migrations `2026-12-05` through `2026-12-07` in order. Each migration runs transactionally under a PostgreSQL advisory lock; checksums and ordering are checked on every run. Failed migrations roll back without recording success. Migrations are never applied by API startup. The `db:migrate:schema-compatibility` alias now uses this same runner.
 
 ## Product details, recommendations, and favorites
 
@@ -230,9 +234,9 @@ npm run mobile:build
 
 The command detects the Mac's LAN address, generates a local development TLS certificate, builds and syncs the Android app, and writes `release/Pharma-Plus-mobile-debug.apk`. The certificate authority is bundled into this debug APK; its private key remains in the ignored `.devcerts/` directory.
 
-Configure the backend in `.env` before starting it. Local PostgreSQL can use `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, and `PGPASSWORD`; a hosted PostgreSQL service can use `DATABASE_URL`. The API uses `DATABASE_URL` when it is explicitly loaded, and `npm run db:setup` prefers `DATABASE_URL_UNPOOLED` for schema setup. Verify the database target before applying the schema.
+Configure the backend in `.env` before starting it. Local PostgreSQL can use `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, and `PGPASSWORD`; a hosted PostgreSQL service can use `DATABASE_URL`. The API uses `DATABASE_URL` when it is explicitly loaded. Migration commands prefer `DATABASE_URL_UNPOOLED`, require a direct unpooled endpoint, and read `.env` only. Before a hosted migration, verify the approved branch using sanitized host, database, and role values; set `DATABASE_EXPECTED_HOST`, `DATABASE_EXPECTED_NAME`, `DATABASE_EXPECTED_ROLE`, and `DATABASE_MIGRATIONS_APPROVED=true` only for that explicitly approved target.
 
-For production, configure `DATABASE_EXPECTED_NAME` and `DATABASE_EXPECTED_ROLE`. Exact HTTPS origins are required: set `CORS_ALLOWED_ORIGINS` when the frontend is hosted separately or when adding app origins. PostgreSQL URL connections always use TLS with certificate verification; `DATABASE_SSL=false` cannot disable verification. Production schema setup requires `DATABASE_URL_UNPOOLED` and checks the connected database and role before applying schema changes. Use `/api/health/ready` as the dependency readiness check and `/api/health/live` as the liveness check.
+For production, configure `DATABASE_EXPECTED_NAME` and `DATABASE_EXPECTED_ROLE`; optionally set `DATABASE_EXPECTED_HOST` to make the API verify its configured database endpoint as well. Exact HTTPS origins are required: set `CORS_ALLOWED_ORIGINS` when the frontend is hosted separately or when adding app origins. PostgreSQL URL connections always use TLS with certificate verification; `DATABASE_SSL=false` cannot disable verification. Production migrations require `DATABASE_URL_UNPOOLED` and exact expected host, database, and role values plus explicit approval. Readiness checks verify the migration ledger and required schema objects; when incompatible, API routes and background workers fail closed until the approved migration/repair workflow restores the schema and the API is restarted. Use `/api/health/ready` as the dependency readiness check and `/api/health/live` as the liveness check.
 
 For Render, the API uses Render's injected `PORT` (default `10000`) and binds to `0.0.0.0` in production; the Docker image exposes port `10000`. Render provides `RENDER=true` and `RENDER_EXTERNAL_URL`; when no explicit `CORS_ALLOWED_ORIGINS` is supplied, the API allows only that exact Render HTTPS origin. Add `capacitor://localhost` or any separately hosted HTTPS origin explicitly when those clients are used. Render's public web-service ingress terminates TLS and is not directly reachable by clients; on Render the API trusts exactly the single ingress proxy hop for forwarded HTTPS, without inventing proxy CIDRs. Other production hosts must provide explicit `TRUSTED_PROXY_CIDRS`. See [Render port binding](https://render.com/docs/web-services#port-binding) and [Render environment variables](https://render.com/docs/environment-variables).
 

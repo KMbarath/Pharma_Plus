@@ -4,7 +4,10 @@ async function rollbackTransaction(client) {
   try {
     await client.query('ROLLBACK')
   } catch (error) {
-    console.error('Could not roll back a medicine alert transaction:', safeErrorDetails(error))
+    console.error('Pharma Plus background operation failed:', {
+      operation: 'medicine_alert_rollback',
+      ...safeErrorDetails(error),
+    })
   }
 }
 

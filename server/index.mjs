@@ -32,6 +32,10 @@ import {
   startPushDeliveryWorker,
 } from './push-delivery.mjs'
 import {
+  assertDatabaseSchemaReady,
+  DatabaseSchemaNotReadyError,
+} from './database-migrations.mjs'
+import {
   assertRuntimeDatabaseIdentity,
   getApiBindHost,
   getApiPort,
@@ -87,6 +91,7 @@ if (!clamAvEnabled) {
 app.set('trust proxy', trustedProxySetting)
 const pool = new pg.Pool(getDatabasePoolOptions())
 pool.on('error', (error) => console.error('Unexpected database pool client error:', safeErrorDetails(error)))
+let databaseSchemaReadyAtStartup = false
 const liveNotificationStreams = new Set()
 let notificationListenerClient = null
 let notificationListenerReconnectTimer = null
@@ -227,6 +232,33 @@ function priceToCents(value) {
   return Math.round(price * 100)
 }
 
+function logApiFailure(operation, request, error) {
+  const routePath = request?.route?.path
+  const routePaths = Array.isArray(routePath) ? routePath : routePath ? [routePath] : []
+  console.error('Pharma Plus API request failed:', {
+    requestId: request?.requestId ?? null,
+    method: request?.method ?? null,
+    route: routePaths.length
+      ? routePaths.map((path) => `${request.baseUrl || ''}${path}`).join('|')
+      : null,
+    operation,
+    ...safeErrorDetails(error),
+  })
+}
+
+function logBackgroundFailure(operation, error) {
+  console.error('Pharma Plus background operation failed:', {
+    operation,
+    ...safeErrorDetails(error),
+  })
+}
+
+app.use((request, response, next) => {
+  request.requestId = randomUUID()
+  response.setHeader('X-Request-ID', request.requestId)
+  next()
+})
+
 app.use((request, response, next) => {
   response.set({
     'X-Content-Type-Options': 'nosniff',
@@ -251,6 +283,18 @@ app.use(cors({
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
 }))
 app.use(express.json({ limit: '32kb' }))
+app.use((request, response, next) => {
+  if (!request.path.startsWith('/api/') ||
+      ['/api/health', '/api/health/live', '/api/health/ready'].includes(request.path) ||
+      databaseSchemaReadyAtStartup) {
+    return next()
+  }
+  response.status(503).json({
+    error: 'The service database schema is incompatible. Restore required objects through the approved schema workflow and restart the API.',
+    code: 'DATABASE_SCHEMA_NOT_READY',
+    requestId: request.requestId,
+  })
+})
 
 function productImageExtension(contentType, image) {
   if (
@@ -2634,6 +2678,13 @@ async function createInventoryBatch(client, medicineId, item, quantity, batchNum
 }
 
 async function checkReadiness() {
+  await assertDatabaseSchemaReady(pool)
+  if (!databaseSchemaReadyAtStartup) {
+    throw new DatabaseSchemaNotReadyError(
+      'DATABASE_SCHEMA_NOT_READY',
+      'The API must be restarted after its database migrations have been applied.',
+    )
+  }
   await pool.query('SELECT 1')
   if (objectStorage) await objectStorage.checkReady()
 }
@@ -2642,13 +2693,17 @@ app.get('/api/health/live', (_request, response) => {
   response.json({ status: 'ok' })
 })
 
-app.get(['/api/health', '/api/health/ready'], async (_request, response) => {
+app.get(['/api/health', '/api/health/ready'], async (request, response) => {
   try {
     await checkReadiness()
     response.json({ status: 'ok', database: 'ok', objectStorage: objectStorage ? 'ok' : 'not-configured' })
   } catch (error) {
-    console.error('API readiness check failed:', safeErrorDetails(error))
-    response.status(503).json({ status: 'unavailable' })
+    logApiFailure('database_readiness', request, error)
+    response.status(503).json({
+      status: 'unavailable',
+      code: error.code === 'DATABASE_SCHEMA_NOT_READY' ? error.code : 'SERVICE_NOT_READY',
+      requestId: request.requestId,
+    })
   }
 })
 
@@ -8588,7 +8643,7 @@ function publishNotificationChange(notificationId) {
         stream.response.write(`event: notifications_changed\ndata: {"id":${parsedId}}\n\n`)
       }
     }
-  }).catch((error) => console.error('Could not publish notification update:', safeErrorDetails(error)))
+  }).catch((error) => logBackgroundFailure('notification_publish', error))
 }
 
 function openNotificationStream(request, response, recipientRole) {
@@ -8639,7 +8694,7 @@ async function startNotificationListener() {
       if (notificationListenerClient !== client) return
       notificationListenerClient = null
       client.release(true)
-      if (error) console.error('Notification event listener disconnected:', safeErrorDetails(error))
+      if (error) logBackgroundFailure('notification_listener_disconnect', error)
       scheduleNotificationListenerReconnect()
     }
     client.on('notification', ({ channel, payload }) => {
@@ -8649,7 +8704,7 @@ async function startNotificationListener() {
     client.once('end', () => handleDisconnect())
   } catch (error) {
     if (client && notificationListenerClient !== client) client.release(true)
-    console.error('Could not start notification event listener:', safeErrorDetails(error))
+    logBackgroundFailure('notification_listener_start', error)
     scheduleNotificationListenerReconnect()
   }
 }
@@ -10544,8 +10599,8 @@ async function purgeExpiredPrescriptionFiles() {
   }
 }
 
-app.use((error, _request, response, _next) => {
-  console.error('Pharma Plus API request failed:', safeErrorDetails(error))
+app.use((error, request, response, _next) => {
+  logApiFailure('route_handler', request, error)
   if (error instanceof multer.MulterError) {
     const status = error.code === 'LIMIT_FILE_SIZE' ? 413 : 400
     return response.status(status).json({
@@ -10572,6 +10627,7 @@ app.use((error, _request, response, _next) => {
     error: status === 500
       ? 'The request could not be completed. Check the API logs for details.'
       : error.message,
+    requestId: request.requestId,
   })
 })
 
@@ -10651,6 +10707,7 @@ async function prepareDeliveryCodes() {
 }
 
 logTestStartup('route registration complete')
+let stopPushDeliveryWorker = () => {}
 try {
   logTestStartup('checking disposable database identity')
   if (process.env.PHARMA_TEST_EXPECTED_DATABASE || process.env.PHARMA_TEST_RUN_ID) {
@@ -10667,34 +10724,42 @@ try {
   logTestStartup('checking object storage readiness')
   if (objectStorage) await objectStorage.checkReady()
   logTestStartup('object storage readiness confirmed')
-  logTestStartup('initializing admin account')
-  await ensureAdminAccount()
-  logTestStartup('admin initialization complete')
   logTestStartup('checking database connectivity')
   await pool.query('SELECT 1')
   logTestStartup('database connectivity confirmed')
-  await startNotificationListener()
-  const pushQueueReady = await pool.query(
-    `SELECT to_regclass('public.push_delivery_queue') IS NOT NULL AS ready`,
-  )
-  const stopPushDeliveryWorker = pushQueueReady.rows[0].ready
-    ? startPushDeliveryWorker(pool)
-    : () => console.error('Push delivery is disabled until the catalogue/push database migration is applied.')
-  void purgeExpiredPrescriptionFiles().catch((error) => console.error('Prescription retention cleanup failed:', safeErrorDetails(error)))
-  const retentionTimer = setInterval(
-    () => void purgeExpiredPrescriptionFiles().catch((error) => console.error('Prescription retention cleanup failed:', safeErrorDetails(error))),
-    60 * 60 * 1000,
-  )
-  retentionTimer.unref()
-  logTestStartup('preparing delivery codes')
-  await prepareDeliveryCodes()
-  logTestStartup('delivery-code preparation complete')
-  const reminderTimer = setInterval(
-    () => void processMedicineAlerts(pool, availableStockExpression)
-      .catch((error) => console.error('Medicine reminder/stock alert check failed:', safeErrorDetails(error))),
-    60 * 1000,
-  )
-  reminderTimer.unref()
+  try {
+    await assertDatabaseSchemaReady(pool)
+    databaseSchemaReadyAtStartup = true
+  } catch (error) {
+    if (!(error instanceof DatabaseSchemaNotReadyError)) throw error
+    logBackgroundFailure('database_schema_compatibility', error)
+  }
+
+  if (databaseSchemaReadyAtStartup) {
+    logTestStartup('initializing admin account')
+    await ensureAdminAccount()
+    logTestStartup('admin initialization complete')
+    await startNotificationListener()
+    stopPushDeliveryWorker = startPushDeliveryWorker(pool)
+    void purgeExpiredPrescriptionFiles().catch((error) => logBackgroundFailure('prescription_retention', error))
+    const retentionTimer = setInterval(
+      () => void purgeExpiredPrescriptionFiles().catch((error) => logBackgroundFailure('prescription_retention', error)),
+      60 * 60 * 1000,
+    )
+    retentionTimer.unref()
+    logTestStartup('preparing delivery codes')
+    await prepareDeliveryCodes()
+    logTestStartup('delivery-code preparation complete')
+    const reminderTimer = setInterval(
+      () => void processMedicineAlerts(pool, availableStockExpression)
+        .catch((error) => logBackgroundFailure('medicine_alerts', error)),
+      60 * 1000,
+    )
+    reminderTimer.unref()
+  } else {
+    console.error('Database-dependent API routes and background workers are disabled until migrations are applied and the API is restarted.')
+  }
+
   const httpServer = app.listen(port, apiBindHost, () => {
     console.log(`Pharma Plus API listening on http://${apiBindHost}:${port}`)
     logTestStartup('HTTP listener ready')

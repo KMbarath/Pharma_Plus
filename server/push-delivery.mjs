@@ -12,6 +12,13 @@ let firebaseMessagingPromise = null
 let apnsKeyPromise = null
 let apnsJwtCache = null
 
+function logBackgroundFailure(operation, error) {
+  console.error('Pharma Plus background operation failed:', {
+    operation,
+    ...safeErrorDetails(error),
+  })
+}
+
 function pushError(code, status = 503, invalidToken = false) {
   const error = new Error(code)
   error.code = code
@@ -272,7 +279,7 @@ async function claimPendingDeliveries(pool) {
     try {
       await client.query('ROLLBACK')
     } catch (rollbackError) {
-      console.error('Could not roll back push delivery claim:', safeErrorDetails(rollbackError))
+      logBackgroundFailure('push_claim_rollback', rollbackError)
     }
     throw error
   } finally {
@@ -324,16 +331,16 @@ export async function drainPushDeliveryQueue(pool) {
         try {
           await recordDeliveryResult(pool, delivery, error)
         } catch (recordError) {
-          console.error('Could not record push delivery result:', safeErrorDetails(recordError))
+          logBackgroundFailure('push_record_result', recordError)
         }
         if (error.code !== 'push_token_encryption_not_configured' &&
             !String(error.code || '').endsWith('_provider_not_configured')) {
-          console.error('Push delivery failed:', String(error.code || 'push_delivery_failed'))
+          logBackgroundFailure('push_delivery', error)
         }
       }
     }))
   } catch (error) {
-    console.error('Push delivery queue could not be processed:', safeErrorDetails(error))
+    logBackgroundFailure('push_queue', error)
   } finally {
     workerRunning = false
   }

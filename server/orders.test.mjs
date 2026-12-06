@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { randomBytes, randomUUID, scryptSync } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { createHash, randomBytes, randomUUID, scryptSync } from 'node:crypto'
 import { createServer } from 'node:net'
 import { after, before, test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import pg from 'pg'
+import {
+  applyVersionedMigrations,
+  assertDatabaseSchemaReady,
+  databaseMigrations,
+} from './database-migrations.mjs'
 import {
   assertTestDatabaseIdentity,
   createTestApiEnvironment,
@@ -15,15 +19,6 @@ import { createMedicineCatalogueCsvTemplate } from './medicine-catalogue.mjs'
 import { processMedicineAlerts } from './medicine-alerts.mjs'
 
 const projectRoot = fileURLToPath(new URL('../', import.meta.url))
-const schema = await readFile(new URL('../database/schema.sql', import.meta.url), 'utf8')
-const ownerUpgradeMigration = await readFile(
-  new URL('../database/migrations/2026-12-06-owner-catalogue-push.sql', import.meta.url),
-  'utf8',
-)
-const medicineCatalogueMigration = await readFile(
-  new URL('../database/migrations/2026-12-07-medicine-catalogue-details.sql', import.meta.url),
-  'utf8',
-)
 const testRunId = randomUUID()
 const databaseName = `pharma_order_test_${process.pid}_${testRunId.replaceAll('-', '')}`
 const testDeliverySecret = 'order-test-delivery-secret-at-least-32-bytes'
@@ -37,6 +32,7 @@ const adminPool = new pg.Pool({
 })
 let testPool
 let testPoolRawQuery
+let migrationPool
 let apiProcess
 let apiSpawnError
 let apiBaseUrl
@@ -1276,7 +1272,8 @@ test('pharmacy discounts are scoped and finance reports withhold incomplete COGS
     [paidKnownSale.body.id],
   )
   assert.deepEqual(knownAllocation.rows, [{ cost: 12.3 }])
-  const today = new Date().toISOString().slice(0, 10)
+  const todayResult = await testPool.query('SELECT CURRENT_DATE::text AS today')
+  const today = todayResult.rows[0].today
   const knownAnalytics = await apiRequest(
     `/api/owner/analytics?period=day&channel=POS&from=${today}&to=${today}`,
     { token: ownerSession.token },
@@ -1414,7 +1411,7 @@ async function stopApiServer() {
   apiProcess = undefined
 }
 
-async function waitForApi() {
+async function waitForApi({ expectUnready = false } = {}) {
   const timeoutMs = 30_000
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
@@ -1427,7 +1424,8 @@ async function waitForApi() {
       )
     }
     try {
-      const response = await fetch(`${apiBaseUrl}/api/health`, { signal: AbortSignal.timeout(1000) })
+      const healthPath = expectUnready ? '/api/health/live' : '/api/health'
+      const response = await fetch(`${apiBaseUrl}${healthPath}`, { signal: AbortSignal.timeout(1000) })
       if (response.ok) {
         const body = await response.json()
         if (body.status === 'ok') return
@@ -1444,7 +1442,7 @@ async function waitForApi() {
   )
 }
 
-async function startApiServer(deliveryCodeEnv = {}) {
+async function startApiServer(deliveryCodeEnv = {}, options = {}) {
   const port = await findAvailablePort()
   apiBaseUrl = `http://127.0.0.1:${port}`
   apiOutput = ''
@@ -1480,7 +1478,7 @@ async function startApiServer(deliveryCodeEnv = {}) {
   apiProcess.stderr.on('data', captureApiOutput)
   apiProcess.once('error', (error) => { apiSpawnError = error })
   try {
-    await waitForApi()
+    await waitForApi(options)
     if (process.env.PHARMA_TEST_CAPTURE_STARTUP_LOGS === '1') {
       console.log(`[order-test-api] captured startup output:\n${sanitizedApiOutput()}`)
     }
@@ -1523,12 +1521,81 @@ before(async () => {
     await assertTestDatabaseIdentity({ query: testPoolRawQuery }, databaseName, testRunId)
     return testPoolRawQuery(...args)
   }
-  await testPool.query(schema)
-  await testPool.query(schema)
-  await testPool.query(ownerUpgradeMigration)
-  await testPool.query(ownerUpgradeMigration)
-  await testPool.query(medicineCatalogueMigration)
-  await testPool.query(medicineCatalogueMigration)
+  migrationPool = {
+    async connect() {
+      await assertTestDatabaseIdentity({ query: testPoolRawQuery }, databaseName, testRunId)
+      return testPool.connect()
+    },
+  }
+  const migrationRuns = await Promise.all([
+    applyVersionedMigrations(migrationPool),
+    applyVersionedMigrations(migrationPool),
+  ])
+  assert.equal(migrationRuns.filter((run) => run.applied.length > 0).length, 1)
+  assert.deepEqual(await assertDatabaseSchemaReady(testPool), {
+    ready: true,
+    currentVersion: databaseMigrations.at(-1).version,
+    pendingMigrations: [],
+    historyError: null,
+    missingRelations: [],
+    missingColumns: [],
+    missingTriggers: [],
+  })
+
+  await testPool.query(
+    `CREATE TABLE pharma_test_migration_preserved (value TEXT NOT NULL);
+     INSERT INTO pharma_test_migration_preserved (value) VALUES ('preserve-existing-data')`,
+  )
+  await testPool.query('DROP TABLE pharma_schema_migrations')
+  const adoptedMigrationRun = await applyVersionedMigrations(migrationPool)
+  assert.deepEqual(adoptedMigrationRun.applied, databaseMigrations.slice(1).map(({ version }) => version))
+  const baselineHistory = await testPool.query(
+    `SELECT execution_kind FROM pharma_schema_migrations WHERE version = $1`,
+    [databaseMigrations[0].version],
+  )
+  assert.deepEqual(baselineHistory.rows, [{ execution_kind: 'adopted' }])
+  const preservedData = await testPool.query('SELECT value FROM pharma_test_migration_preserved')
+  assert.deepEqual(preservedData.rows, [{ value: 'preserve-existing-data' }])
+  await assertDatabaseSchemaReady(testPool)
+
+  const checksumMismatch = databaseMigrations.map((migration, index) => (
+    index === 1 ? { ...migration, checksum: 'a'.repeat(64) } : migration
+  ))
+  await assert.rejects(
+    applyVersionedMigrations(migrationPool, checksumMismatch),
+    (error) => error.code === 'DATABASE_MIGRATION_CHECKSUM_MISMATCH',
+  )
+  await assert.rejects(
+    applyVersionedMigrations(migrationPool, [...databaseMigrations].reverse()),
+    /strictly ordered versions and checksums/,
+  )
+
+  const rollbackVersion = '2026-12-08-test-rollback'
+  const rollbackSql = `CREATE TABLE pharma_test_migration_rollback_probe (value INTEGER);
+    INSERT INTO pharma_test_migration_rollback_probe VALUES (1);
+    SELECT 1 / 0;`
+  const rollbackMigration = {
+    version: rollbackVersion,
+    sql: rollbackSql,
+    checksum: createHash('sha256').update(rollbackSql).digest('hex'),
+  }
+  await assert.rejects(
+    applyVersionedMigrations(migrationPool, [...databaseMigrations, rollbackMigration]),
+    (error) => {
+      assert.equal(error.code, '22012')
+      assert.equal(error.migrationVersion, rollbackVersion)
+      return true
+    },
+  )
+  const rollbackProbe = await testPool.query(
+    `SELECT to_regclass('public.pharma_test_migration_rollback_probe') AS relation`,
+  )
+  const failedMigrationHistory = await testPool.query(
+    'SELECT version FROM pharma_schema_migrations WHERE version = $1',
+    [rollbackVersion],
+  )
+  assert.equal(rollbackProbe.rows[0].relation, null)
+  assert.deepEqual(failedMigrationHistory.rows, [])
 
   await startApiServer()
 
@@ -1574,6 +1641,42 @@ after(async () => {
     await adminPool.end()
   }
   if (cleanupError) throw cleanupError
+})
+
+test('versioned migrations preserve legacy data and record an ordered checksum ledger', async () => {
+  const history = await testPool.query(
+    `SELECT version, ordinal, checksum, execution_kind
+     FROM pharma_schema_migrations ORDER BY ordinal`,
+  )
+  assert.deepEqual(history.rows.map(({ version, ordinal, checksum, execution_kind }) => ({
+    version,
+    ordinal,
+    checksum,
+    execution_kind,
+  })), databaseMigrations.map((migration, index) => ({
+    version: migration.version,
+    ordinal: index,
+    checksum: migration.checksum,
+    execution_kind: index === 0 ? 'adopted' : 'applied',
+  })))
+  const preservedData = await testPool.query('SELECT value FROM pharma_test_migration_preserved')
+  assert.deepEqual(preservedData.rows, [{ value: 'preserve-existing-data' }])
+})
+
+test('health endpoints report schema readiness and correlate requests', async () => {
+  const liveResponse = await fetch(`${apiBaseUrl}/api/health/live`)
+  assert.equal(liveResponse.status, 200)
+  assert.match(liveResponse.headers.get('x-request-id'), /^[0-9a-f-]{36}$/i)
+  assert.deepEqual(await liveResponse.json(), { status: 'ok' })
+
+  const readyResponse = await fetch(`${apiBaseUrl}/api/health/ready`)
+  assert.equal(readyResponse.status, 200)
+  assert.match(readyResponse.headers.get('x-request-id'), /^[0-9a-f-]{36}$/i)
+  assert.deepEqual(await readyResponse.json(), {
+    status: 'ok',
+    database: 'ok',
+    objectStorage: 'not-configured',
+  })
 })
 
 test('scanner-disabled mode permits text enquiries but blocks every image submission', async () => {
@@ -2850,7 +2953,7 @@ test('orders allocate FEFO across valid batches and decline restores those same 
   await testPool.query(
     `INSERT INTO inventory_batches
       (medicine_id, batch_number, quantity_received, quantity_remaining, expiry_date)
-     VALUES ($1, 'FEFO-EXPIRED', 2, 2, CURRENT_DATE - 1),
+      VALUES ($1, 'FEFO-EXPIRED', 2, 2, (now() AT TIME ZONE 'UTC')::date - 1),
             ($1, 'FEFO-EARLY', 2, 2, '2030-01-01'),
             ($1, 'FEFO-LATE', 2, 2, '2032-01-01')`,
     [medicine.id],
@@ -5503,4 +5606,22 @@ test('notification trigger queues only for matching recipient devices and rolls 
   )
   assert.equal(queueRows.rowCount, 1)
   assert.equal(String(queueRows.rows[0].user_account_id), String(secondCustomerSession.user.id))
+})
+
+test('API readiness detects schema drift and blocks business routes without database retries', async () => {
+  await stopApiServer()
+  await testPool.query('ALTER TABLE customer_settings DROP COLUMN stock_alerts_enabled')
+  await startApiServer({}, { expectUnready: true })
+
+  const live = await fetch(`${apiBaseUrl}/api/health/live`)
+  assert.equal(live.status, 200)
+
+  const readiness = await fetch(`${apiBaseUrl}/api/health/ready`)
+  assert.equal(readiness.status, 503)
+  assert.equal((await readiness.json()).code, 'DATABASE_SCHEMA_NOT_READY')
+
+  const blockedApi = await fetch(`${apiBaseUrl}/api/medicines`)
+  assert.equal(blockedApi.status, 503)
+  assert.match(blockedApi.headers.get('x-request-id'), /^[0-9a-f-]{36}$/i)
+  assert.equal((await blockedApi.json()).code, 'DATABASE_SCHEMA_NOT_READY')
 })
