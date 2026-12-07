@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
+import { motion, useReducedMotion } from 'framer-motion'
 import ArrowLeft from 'lucide-react/icons/arrow-left'
 import ArrowUpRight from 'lucide-react/icons/arrow-up-right'
 import BadgeAlert from 'lucide-react/icons/badge-alert'
@@ -42,10 +42,12 @@ import Send from 'lucide-react/icons/send'
 import CalendarDays from 'lucide-react/icons/calendar-days'
 import Package from 'lucide-react/icons/package'
 import CircleCheck from 'lucide-react/icons/circle-check'
+import Settings from 'lucide-react/icons/settings'
 import Pencil from 'lucide-react/icons/pencil'
 import Trash2 from 'lucide-react/icons/trash-2'
 import ShieldCheck from 'lucide-react/icons/shield-check'
 import Store from 'lucide-react/icons/store'
+import Tag from 'lucide-react/icons/tag'
 import type { LucideIcon } from 'lucide-react'
 import { BrowserRouter, Navigate, NavLink, Route, Routes, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { customerText, supportedCustomerLocales, type CustomerLocale } from './i18n'
@@ -112,6 +114,7 @@ type InventoryRecord = {
   availableStock?: number
   reorderLevel: number
   expiry: string | null
+  nextBatchExpiry?: string | null
   sku: string | null
   genericName: string | null
   manufacturer: string | null
@@ -156,17 +159,6 @@ type InventoryBatch = {
   isSellable: boolean
 }
 
-type InventoryCountLine = {
-  batchId: number
-  batchNumber: string
-  expiryDate: string | null
-  isExpired: boolean
-  systemQuantity: number
-  systemSellableQuantity: number
-  countedQuantity: string
-  countedSellableQuantity: string
-}
-
 type SupplierRecord = {
   id: number
   name: string
@@ -177,6 +169,112 @@ type SupplierRecord = {
   gstin: string | null
   isActive: boolean
 }
+
+type DemoSupplierReceipt = {
+  id: number
+  receiptNumber: string
+  supplierInvoiceNumber: string
+  receivedAt: string
+  itemCount: number
+  total: number
+}
+
+type DemoSupplierPurchaseOrder = {
+  id: number
+  orderNumber: string
+  supplierId: number
+  status: 'submitted' | 'ordered' | 'partially_received' | 'received'
+  createdAt: string
+  total: number
+  lines: Array<{ medicineName: string; orderedQuantity: number; receivedQuantity: number }>
+  receipts: DemoSupplierReceipt[]
+}
+
+const DEMO_SUPPLIERS: SupplierRecord[] = [
+  {
+    id: 9201,
+    name: 'Sample Medical Supply',
+    contactName: 'Priya Raman',
+    phone: '+91 00000 92001',
+    email: 'orders@sample-medical.example',
+    address: 'Unit 14, Demo Pharma Park, Guindy, Chennai 600032',
+    gstin: 'DEMO-GSTIN-9201',
+    isActive: true,
+  },
+  {
+    id: 9202,
+    name: 'Olive Wholesale',
+    contactName: 'Arun Dev',
+    phone: '+91 00000 92002',
+    email: 'sales@olive-wholesale.example',
+    address: '28 Sample Market Road, T. Nagar, Chennai 600017',
+    gstin: 'DEMO-GSTIN-9202',
+    isActive: true,
+  },
+  {
+    id: 9203,
+    name: 'Greenridge Pharma Traders',
+    contactName: 'Meera Nair',
+    phone: '+91 00000 92003',
+    email: 'care@greenridge-traders.example',
+    address: '5 Test Industrial Estate, Ambattur, Chennai 600058',
+    gstin: 'DEMO-GSTIN-9203',
+    isActive: false,
+  },
+]
+
+const DEMO_SUPPLIER_PURCHASE_ORDERS: DemoSupplierPurchaseOrder[] = [
+  {
+    id: 9401,
+    orderNumber: 'PO-DEMO-104',
+    supplierId: 9201,
+    status: 'partially_received',
+    createdAt: '2026-12-02',
+    total: 6840,
+    lines: [
+      { medicineName: 'DEMO Vitamin C 500 mg', orderedQuantity: 48, receivedQuantity: 24 },
+      { medicineName: 'DEMO Daily Multivitamin', orderedQuantity: 24, receivedQuantity: 0 },
+    ],
+    receipts: [{
+      id: 9502,
+      receiptNumber: 'GRN-DEMO-202',
+      supplierInvoiceNumber: 'SMS-INV-202',
+      receivedAt: '2026-12-03',
+      itemCount: 1,
+      total: 1800,
+    }],
+  },
+  {
+    id: 9402,
+    orderNumber: 'PO-DEMO-103',
+    supplierId: 9202,
+    status: 'submitted',
+    createdAt: '2026-12-03',
+    total: 4320,
+    lines: [{ medicineName: 'DEMO Oral Rehydration Sachet', orderedQuantity: 120, receivedQuantity: 0 }],
+    receipts: [],
+  },
+  {
+    id: 9403,
+    orderNumber: 'PO-DEMO-098',
+    supplierId: 9201,
+    status: 'received',
+    createdAt: '2026-11-27',
+    total: 5120,
+    lines: [
+      { medicineName: 'DEMO First Aid Dressing Kit', orderedQuantity: 32, receivedQuantity: 32 },
+      { medicineName: 'DEMO Syringe 5 ml', orderedQuantity: 160, receivedQuantity: 160 },
+    ],
+    receipts: [{
+      id: 9501,
+      receiptNumber: 'GRN-DEMO-198',
+      supplierInvoiceNumber: 'SMS-INV-198',
+      receivedAt: '2026-11-29',
+      itemCount: 2,
+      total: 5120,
+    }],
+  },
+]
 
 type PurchaseOrderLine = {
   id: number
@@ -302,44 +400,7 @@ type OwnerDiscount = {
   expiresAt: string | null
   isActive: boolean
   createdAt: string
-}
-
-type StockMovementSummary = StockMovement & {
-  changeCount: number
-}
-
-function summarizeRecentStockMovements(movements: StockMovement[]): StockMovementSummary[] {
-  const summaries: StockMovementSummary[] = []
-  const adjustmentGroups = new Map<string, StockMovementSummary>()
-
-  for (const movement of movements) {
-    if (movement.type !== 'adjustment') {
-      summaries.push({ ...movement, changeCount: 1 })
-      continue
-    }
-
-    const timestamp = Date.parse(movement.createdAt)
-    const key = `${movement.medicineId}:${movement.type}:${movement.note ?? ''}:${movement.actorUserId ?? 'unknown'}`
-    const existing = adjustmentGroups.get(key)
-    const previousTimestamp = existing ? Date.parse(existing.createdAt) : Number.NaN
-    if (
-      existing &&
-      Number.isFinite(timestamp) &&
-      Number.isFinite(previousTimestamp) &&
-      previousTimestamp >= timestamp &&
-      previousTimestamp - timestamp <= 30_000
-    ) {
-      existing.quantityChange += movement.quantityChange
-      existing.changeCount += 1
-      continue
-    }
-
-    const summary = { ...movement, changeCount: 1 }
-    adjustmentGroups.set(key, summary)
-    summaries.push(summary)
-  }
-
-  return summaries
+  medicineIds: number[]
 }
 
 type MedicineForm = {
@@ -451,6 +512,13 @@ type PrescriptionRecord = {
   items: PrescriptionItem[]
 }
 
+type PrescriptionReviewAccess = {
+  reviewAuthorized: boolean
+  restrictionReason: string | null
+  secureDocumentUploadsAvailable: boolean
+  secureDocumentUploadsBlocker: string | null
+}
+
 type PharmacyChoice = {
   id: number
   name: string
@@ -472,6 +540,7 @@ type PublicPharmacyProfile = {
   city: string | null
   state: string | null
   pickupAvailable: boolean
+  deliveryAvailable: boolean
   deliveryFee: number | null
   upiQrAvailable: boolean
   distanceKm: number | null
@@ -531,6 +600,7 @@ type ProductComparisonListing = {
   available: boolean
   availableStock: number
   pickupAvailable: boolean
+  deliveryAvailable: boolean
   deliveryFee: number | null
   distanceKm: number | null
   description: string | null
@@ -1161,6 +1231,30 @@ const emptyMedicineForm = (): MedicineForm => ({
   imageUrl: '',
 })
 
+const medicineFormFromInventory = (item: InventoryRecord): MedicineForm => ({
+  name: item.name,
+  brandName: item.brandName ?? '',
+  category: item.category,
+  pack: item.pack,
+  strength: item.strength ?? '',
+  dosageForm: item.dosageForm ?? '',
+  packQuantity: item.packQuantity === null ? '' : String(item.packQuantity),
+  packUnit: item.packUnit ?? '',
+  price: String(item.price),
+  stock: String(item.stock),
+  reorderLevel: String(item.reorderLevel),
+  expiry: item.expiry?.slice(0, 10) ?? '',
+  sku: item.sku ?? '',
+  genericName: item.genericName ?? '',
+  manufacturer: item.manufacturer ?? '',
+  batchNumber: item.batchNumber ?? '',
+  gstRate: String(item.gstRate),
+  hsnCode: item.hsnCode ?? '',
+  prescriptionRequired: item.prescriptionRequired,
+  description: item.description ?? '',
+  imageUrl: item.imageUrl ?? '',
+})
+
 function isValidOwnerImageUrl(imageUrl: string) {
   if (imageUrl.startsWith('/') && !imageUrl.startsWith('//') && !imageUrl.includes('\\')) {
     return !imageUrl.split('/').includes('..')
@@ -1192,12 +1286,21 @@ type OwnerNavigationItem = {
   group?: 'business' | 'clinical'
 }
 
+type OwnerMoreEntry = {
+  label: string
+  description: string
+  icon: LucideIcon
+  links: Array<{ label: string; section: string }>
+}
+
 const sidebarItems: OwnerNavigationItem[] = [
   { label: 'Home', section: 'home', icon: LayoutGrid },
   { label: 'Orders', section: 'orders', icon: ClipboardList },
   { label: 'Inventory', section: 'medicines', icon: Pill },
   { label: 'POS', section: 'pos', icon: ShoppingBag },
-  { label: 'Finance', section: 'finance', icon: ClipboardList, group: 'business' },
+  { label: 'Business settings', section: 'settings', icon: Settings, group: 'business' },
+  { label: 'Finance & sales', section: 'finance', icon: ClipboardList, group: 'business' },
+  { label: 'Discount campaigns', section: 'discounts', icon: ClipboardList, group: 'business' },
   { label: 'Prescriptions', section: 'prescriptions', icon: ClipboardList, group: 'clinical' },
   { label: 'Medicine enquiries', section: 'medicine-enquiries', icon: MessageCircle, group: 'clinical' },
   { label: 'Notifications', section: 'notifications', icon: BellRing, group: 'clinical' },
@@ -1205,6 +1308,8 @@ const sidebarItems: OwnerNavigationItem[] = [
   { label: 'Purchases', section: 'purchases', icon: PackageCheck, group: 'business' },
   { label: 'Delivery', section: 'delivery', icon: Truck, group: 'business' },
   { label: 'Verification', section: 'verification', icon: BadgeAlert, group: 'clinical' },
+  { label: 'Application status', section: 'application-status', icon: ClipboardList, group: 'clinical' },
+  { label: 'Stock alerts', section: 'alerts', icon: BadgeAlert, group: 'clinical' },
   { label: 'Staff', section: 'staff', icon: Users, group: 'clinical' },
 ]
 
@@ -1213,6 +1318,21 @@ const mobilePrimarySections = new Set(['home', 'orders', 'medicines', 'pos'])
 const customerTabs = ['Home', 'Explore', 'Orders', 'Enquiries', 'Account']
 
 function App() {
+  const isDevelopmentPreview = import.meta.env.DEV && /^\/__preview\/(?:o(?:20|21|27|28|29|33)|a0[1-5])\/?$/.test(window.location.pathname)
+  if (isDevelopmentPreview) {
+    return (
+      <BrowserRouter>
+        <Routes>
+          <Route path="/__preview/:screen" element={<DevelopmentScreenPreview />} />
+          <Route path="*" element={<Navigate to="/__preview/o20" replace />} />
+        </Routes>
+      </BrowserRouter>
+    )
+  }
+  return <Application />
+}
+
+function Application() {
   const [cart, setCart] = useState<CartItem[]>([])
   const [cartError, setCartError] = useState('')
   const [products, setProducts] = useState<Product[]>([])
@@ -1588,6 +1708,12 @@ function ApplicationRoutes({
     navigate('/welcome', { replace: true })
   }
 
+  const handlePharmacyNameChange = (name: string) => {
+    setAccountSession((current) => current
+      ? { ...current, user: { ...current.user, pharmacyName: name } }
+      : current)
+  }
+
   if (!authReady) {
     return (
       <div className="app-shell auth-shell">
@@ -1639,10 +1765,14 @@ function ApplicationRoutes({
       <div className="app-shell owner-app-shell">
         <div className="app-frame owner-app-frame">
           <Routes>
-            <Route path="/dashboard/orders/:orderId" element={<DashboardPage ownerSession={accountSession} onCatalogChange={onCatalogChange} onSignOut={() => void signOut()} />} />
+            <Route path="/dashboard/orders/:orderId/:orderView?" element={<DashboardPage ownerSession={accountSession} onCatalogChange={onCatalogChange} onPharmacyNameChange={handlePharmacyNameChange} onSignOut={() => void signOut()} />} />
+            <Route
+              path="/dashboard/medicine-enquiries/:enquiryId"
+              element={<DashboardPage ownerSession={accountSession} onCatalogChange={onCatalogChange} onPharmacyNameChange={handlePharmacyNameChange} onSignOut={() => void signOut()} />}
+            />
             <Route
               path="/dashboard/:section?"
-              element={<DashboardPage ownerSession={accountSession} onCatalogChange={onCatalogChange} onSignOut={() => void signOut()} />}
+              element={<DashboardPage ownerSession={accountSession} onCatalogChange={onCatalogChange} onPharmacyNameChange={handlePharmacyNameChange} onSignOut={() => void signOut()} />}
             />
             <Route path="*" element={<Navigate to="/dashboard" replace />} />
           </Routes>
@@ -2462,7 +2592,7 @@ function CustomerPharmacyProfilePage({
         <h2>Delivery and pickup</h2>
         <p>
           <Truck className="icon" />
-          {currentPharmacy.deliveryFee === null
+          {!currentPharmacy.deliveryAvailable || currentPharmacy.deliveryFee === null
             ? 'Delivery unavailable'
             : `Delivery available · ₹${currentPharmacy.deliveryFee.toLocaleString('en-IN')} fee`}
         </p>
@@ -3486,17 +3616,34 @@ function CustomerMedicineEnquiryThreadPage({
   )
 }
 
-function PharmacyMedicineEnquiriesScreen({ token }: { token: string }) {
+function PharmacyMedicineEnquiriesScreen({
+  token,
+  enquiryId,
+  apiFetch = ownerApiFetch,
+  basePath = '/dashboard/medicine-enquiries',
+  previewMode = false,
+}: {
+  token: string
+  enquiryId?: string
+  apiFetch?: typeof ownerApiFetch
+  basePath?: string
+  previewMode?: boolean
+}) {
+  const navigate = useNavigate()
   const [enquiries, setEnquiries] = useState<MedicineEnquirySummary[]>([])
   const [enquiry, setEnquiry] = useState<MedicineEnquiry | null>(null)
   const [reply, setReply] = useState('')
+  const [filter, setFilter] = useState<'open' | 'answered' | 'all'>('open')
   const [loading, setLoading] = useState(true)
+  const [threadLoading, setThreadLoading] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [threadError, setThreadError] = useState('')
 
   const loadEnquiries = useCallback(async () => {
+    setLoading(true)
     try {
-      const response = await ownerApiFetch('/api/owner/medicine-enquiries', token)
+      const response = await apiFetch('/api/owner/medicine-enquiries', token)
       const result = await response.json() as MedicineEnquirySummary[] & { error?: string }
       if (!response.ok) throw new Error(result.error || 'Could not load pharmacy medicine enquiries.')
       setEnquiries(result)
@@ -3506,31 +3653,52 @@ function PharmacyMedicineEnquiriesScreen({ token }: { token: string }) {
     } finally {
       setLoading(false)
     }
-  }, [token])
+  }, [apiFetch, token])
 
-  const loadThread = async (id: number) => {
+  const loadThread = useCallback(async (id: string | number) => {
+    const parsedId = Number(id)
+    if (!Number.isSafeInteger(parsedId) || parsedId < 1) {
+      setEnquiry(null)
+      setThreadError('This enquiry link is invalid.')
+      setThreadLoading(false)
+      return
+    }
+    setThreadLoading(true)
+    setThreadError('')
     try {
-      const response = await ownerApiFetch(`/api/owner/medicine-enquiries/${id}`, token)
+      const response = await apiFetch(`/api/owner/medicine-enquiries/${parsedId}`, token)
       const result = await response.json() as MedicineEnquiry & { error?: string }
       if (!response.ok) throw new Error(result.error || 'Could not open this enquiry.')
       setEnquiry(result)
-      setError('')
     } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : 'Could not open this enquiry.')
+      setEnquiry(null)
+      setThreadError(requestError instanceof Error ? requestError.message : 'Could not open this enquiry.')
+    } finally {
+      setThreadLoading(false)
     }
-  }
+  }, [apiFetch, token])
 
   useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect
     void loadEnquiries()
   }, [loadEnquiries])
+
+  useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect
+    if (enquiryId) void loadThread(enquiryId)
+  }, [enquiryId, loadThread])
 
   const sendReply = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (!enquiry) return
+    if (!reply.trim()) {
+      setThreadError('Enter a reply of 1 to 2000 characters.')
+      return
+    }
     setBusy(true)
-    setError('')
+    setThreadError('')
     try {
-      const response = await ownerApiFetch(`/api/owner/medicine-enquiries/${enquiry.id}/messages`, token, {
+      const response = await apiFetch(`/api/owner/medicine-enquiries/${enquiry.id}/messages`, token, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ message: reply }),
@@ -3539,54 +3707,112 @@ function PharmacyMedicineEnquiriesScreen({ token }: { token: string }) {
       if (!response.ok) throw new Error(result.error || 'Could not send the pharmacy reply.')
       setReply('')
       await loadEnquiries()
-      await loadThread(enquiry.id)
+      navigate(basePath)
     } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : 'Could not send the pharmacy reply.')
+      setThreadError(requestError instanceof Error ? requestError.message : 'Could not send the pharmacy reply.')
     } finally {
       setBusy(false)
     }
   }
 
+  const visibleEnquiries = enquiries.filter((item) => filter === 'all' || item.status === filter)
+  const openCount = enquiries.filter((item) => item.status === 'open').length
+  const answeredCount = enquiries.filter((item) => item.status === 'answered').length
+  const threadView = Boolean(enquiryId)
+
   return (
-    <section className="owner-medicine-enquiries">
-      <div className="owner-medicine-enquiries-heading">
-        <div><h3>Customer medicine enquiries</h3><p>Respond to customers who selected this pharmacy.</p></div>
-        <button type="button" className="quiet-action" disabled={loading} onClick={() => void loadEnquiries()}>Refresh</button>
-      </div>
-      <p className="medicine-enquiry-disclaimer">Replies do not authorize dispensing prescription-only medicines. Follow the existing prescription verification process.</p>
-      {error && <p className="owner-form-error" role="alert">{error}</p>}
-      <div className="owner-medicine-enquiries-layout">
-        <section className="medicine-enquiry-list-panel" aria-label="Customer enquiries">
-          {loading ? <p className="medicine-enquiry-hint">Loading enquiries…</p> : enquiries.length ? (
-            <div className="medicine-enquiry-list">
-              {enquiries.map((item) => (
-                <button type="button" key={item.id} className={enquiry?.id === item.id ? 'medicine-enquiry-list-item selected' : 'medicine-enquiry-list-item'} onClick={() => void loadThread(item.id)}>
-                  <span className="medicine-enquiry-list-icon"><MessageCircle className="icon" /></span>
-                  <span className="medicine-enquiry-list-copy"><strong>{item.lastSenderRole === 'customer' ? 'Customer follow-up' : 'Customer enquiry'} · #{item.id}</strong><small>{item.lastMessage}</small><time>{new Date(item.updatedAt).toLocaleString()}</time></span>
-                  <span className={`medicine-enquiry-status ${item.status}`}>{item.status === 'answered' ? 'Answered' : 'Needs reply'}</span>
-                </button>
-              ))}
+    <section className={`owner-medicine-enquiries${threadView ? ' o22-reply-screen' : ''}`}>
+      {threadView ? (
+        <>
+          <header className="o22-reply-header">
+            <button type="button" aria-label="Return to enquiries" onClick={() => navigate(basePath)}><ArrowLeft aria-hidden="true" /></button>
+            <div><p>PHARMACY WORKSPACE</p><h1>Reply to enquiry</h1></div>
+          </header>
+          <section className="o22-customer-card" aria-label="Selected customer enquiry">
+            <span className="o22-customer-avatar" aria-hidden="true">C</span>
+            <span><strong>Customer enquiry</strong><small>{enquiry?.pharmacyName ?? 'Private conversation'}</small></span>
+            {enquiry && <span className={`medicine-enquiry-status ${enquiry.status}`}>{enquiry.status === 'answered' ? 'Answered' : 'Open'}</span>}
+          </section>
+          {threadLoading ? (
+            <p className="medicine-enquiry-hint" role="status">Loading conversation…</p>
+          ) : !enquiry ? (
+            <div className="medicine-enquiry-hint" role="alert">
+              <p>{threadError || 'This enquiry could not be opened.'}</p>
+              <button type="button" className="quiet-action" onClick={() => navigate(basePath)}>Return to enquiries</button>
             </div>
-          ) : <p className="medicine-enquiry-hint">No customer enquiries yet.</p>}
-        </section>
-        <section className="medicine-enquiry-thread-panel" aria-label="Selected customer enquiry">
-          {enquiry ? (
+          ) : (
             <>
-              <div className="medicine-enquiry-panel-heading"><div><h2>Enquiry #{enquiry.id}</h2><small>{enquiry.status === 'answered' ? 'Answered' : 'Awaiting pharmacy reply'}</small></div></div>
+              {threadError && <p className="owner-form-error" role="alert">{threadError}</p>}
               <MedicineEnquiryMessages
                 messages={enquiry.messages}
                 token={token}
                 endpoint="/api/owner/medicine-enquiries/attachments"
+                compact
               />
-              <form className="medicine-enquiry-reply" onSubmit={sendReply}>
-                <label htmlFor="owner-enquiry-reply">Pharmacy reply</label>
-                <textarea id="owner-enquiry-reply" required maxLength={2000} value={reply} onChange={(event) => setReply(event.target.value)} placeholder="Write a reply…" />
-                <button type="submit" className="accept-action" disabled={busy}><Send className="icon" />{busy ? 'Sending…' : 'Send reply'}</button>
-              </form>
             </>
-          ) : <p className="medicine-enquiry-hint">Select an enquiry to view its messages.</p>}
-        </section>
-      </div>
+          )}
+          {enquiry && !threadLoading && (
+            <form className="o22-reply-form" onSubmit={sendReply}>
+              <label htmlFor="owner-enquiry-reply">Your reply</label>
+              <textarea
+                id="owner-enquiry-reply"
+                required
+                maxLength={2000}
+                value={reply}
+                onChange={(event) => setReply(event.target.value)}
+                placeholder="Type a response about product availability…"
+              />
+              <p className="o22-reply-warning"><BadgeAlert aria-hidden="true" />Do not issue an automatic recommendation or approve dispensing through an enquiry.</p>
+              <button type="submit" className="accept-action" disabled={busy || !reply.trim()}>
+                <Send className="icon" />{busy ? 'Sending…' : 'Send reply'}
+              </button>
+            </form>
+          )}
+        </>
+      ) : (
+        <>
+          <div className="owner-medicine-enquiries-heading">
+            <div>
+              <h3>Customer medicine enquiries</h3>
+              <p>Respond to customers who selected this pharmacy.</p>
+            </div>
+            <button type="button" className="quiet-action" disabled={loading} onClick={() => void loadEnquiries()}>Refresh</button>
+          </div>
+          <p className="medicine-enquiry-disclaimer">Replies do not authorize dispensing prescription-only medicines. Follow the existing prescription verification process.</p>
+        </>
+      )}
+      {!threadView && (
+        <>
+          {error && <p className="owner-form-error" role="alert">{error}</p>}
+          <div className="owner-medicine-enquiries-layout">
+            <section className="medicine-enquiry-list-panel" aria-label="Customer enquiries">
+            <div className="owner-enquiry-filter-tabs" role="group" aria-label="Filter customer enquiries">
+              <button type="button" className={filter === 'open' ? 'active' : ''} aria-pressed={filter === 'open'} onClick={() => setFilter('open')}>Awaiting reply <span>{openCount}</span></button>
+              <button type="button" className={filter === 'answered' ? 'active' : ''} aria-pressed={filter === 'answered'} onClick={() => setFilter('answered')}>Replied <span>{answeredCount}</span></button>
+              <button type="button" className={filter === 'all' ? 'active' : ''} aria-pressed={filter === 'all'} onClick={() => setFilter('all')}>All <span>{enquiries.length}</span></button>
+            </div>
+            {loading ? <p className="medicine-enquiry-hint">Loading enquiries…</p> : error && enquiries.length === 0 ? (
+              <p className="medicine-enquiry-hint">Could not load enquiries. Use Refresh to try again.</p>
+            ) : visibleEnquiries.length ? (
+              <div className="medicine-enquiry-list">
+                {visibleEnquiries.map((item) => (
+                  <button
+                    type="button"
+                    key={item.id}
+                    className="medicine-enquiry-list-item"
+                    onClick={() => navigate(previewMode ? `${basePath}?enquiryId=${item.id}` : `${basePath}/${item.id}`)}
+                  >
+                    <span className="medicine-enquiry-list-icon"><MessageCircle className="icon" /></span>
+                    <span className="medicine-enquiry-list-copy"><strong>{item.lastSenderRole === 'customer' ? 'Customer follow-up' : 'Customer enquiry'} · #{item.id}</strong><small>{item.lastMessage}</small><time>{new Date(item.updatedAt).toLocaleString()}</time></span>
+                    <span className={`medicine-enquiry-status ${item.status}`}>{item.status === 'answered' ? 'Replied' : 'Awaiting reply'}</span>
+                  </button>
+                ))}
+              </div>
+            ) : <p className="medicine-enquiry-hint">{filter === 'all' ? 'No customer enquiries yet.' : `No ${filter === 'open' ? 'awaiting reply' : 'replied'} enquiries.`}</p>}
+            </section>
+          </div>
+        </>
+      )}
     </section>
   )
 }
@@ -4006,6 +4232,20 @@ const orderStatusLabel: Record<string, string> = {
   cancelled: 'Cancelled',
 }
 
+type OwnerOrderQueue = 'pending' | 'in_progress' | 'completed'
+
+const ownerOrderQueueStatuses: Record<OwnerOrderQueue, string[]> = {
+  pending: ['pending'],
+  in_progress: ['accepted', 'preparing', 'ready', 'out_for_delivery'],
+  completed: ['delivered', 'declined', 'cancelled'],
+}
+
+function ownerOrderQueueForStatus(status: string | null): OwnerOrderQueue {
+  if (status === 'in_progress' || ownerOrderQueueStatuses.in_progress.includes(status ?? '')) return 'in_progress'
+  if (status === 'completed' || ownerOrderQueueStatuses.completed.includes(status ?? '')) return 'completed'
+  return 'pending'
+}
+
 function orderStatusLabelForOrder(order: CustomerOrder, status: string) {
   if (order.fulfillmentMethod === 'pickup') {
     if (status === 'preparing') return 'Preparing order'
@@ -4078,6 +4318,465 @@ function OrderTimeline({ order, pendingPreview = false }: { order: CustomerOrder
         </div>
       )}
     </div>
+  )
+}
+
+function OwnerOrderFulfillmentScreen({
+  order,
+  handoffView,
+  progressView = false,
+  saving,
+  note,
+  handoffCode,
+  handoffFeedback,
+  onNoteChange,
+  onAdvance,
+  onOpenHandoff,
+  onVerifyHandoff,
+  onHandoffCodeChange,
+}: {
+  order: CustomerOrder
+  handoffView: boolean
+  progressView?: boolean
+  saving: boolean
+  note: string
+  handoffCode: string
+  handoffFeedback: { message: string; attemptsRemaining?: number; lockedUntil?: string } | null
+  onNoteChange: (value: string) => void
+  onAdvance: (status: string) => void
+  onOpenHandoff: () => void
+  onVerifyHandoff: () => void
+  onHandoffCodeChange: (value: string) => void
+}) {
+  const navigate = useNavigate()
+  const currentStepIndex = orderSteps.indexOf(order.status)
+  const nextStatusByCurrent: Record<string, { status: string; label: string }> = {
+    accepted: { status: 'preparing', label: 'Start preparation' },
+    preparing: { status: 'ready', label: 'Mark ready for dispatch' },
+    ready: {
+      status: 'out_for_delivery',
+      label: order.fulfillmentMethod === 'pickup' ? 'Start pickup handoff' : 'Start delivery',
+    },
+  }
+  const nextAction = nextStatusByCurrent[order.status]
+  const formatEventTime = (value: string) => new Intl.DateTimeFormat('en-IN', {
+    dateStyle: 'medium',
+    timeStyle: 'short',
+  }).format(new Date(value))
+  const futureStepCopy: Record<string, string> = {
+    pending: 'Placement time unavailable',
+    accepted: 'Awaiting pharmacy acceptance',
+    preparing: 'Not started',
+    ready: 'Awaiting preparation',
+    out_for_delivery: order.fulfillmentMethod === 'pickup' ? 'Awaiting pickup handoff' : 'Awaiting dispatch',
+    delivered: order.fulfillmentMethod === 'pickup' ? 'Verify customer pickup code' : 'Verify customer handoff code',
+  }
+  const parsedLockUntil = handoffFeedback?.lockedUntil ? Date.parse(handoffFeedback.lockedUntil) : Number.NaN
+  const verificationLocked = Boolean(handoffFeedback?.lockedUntil)
+  const lockUntilLabel = Number.isFinite(parsedLockUntil)
+    ? new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeStyle: 'short' }).format(parsedLockUntil)
+    : null
+
+  return (
+    <section className={`o09-fulfillment-screen${handoffView ? ' o10-handoff-screen' : ''}${progressView ? ' o32-order-progress-screen' : ''}`}>
+      <header className="o09-header">
+        <BackButton fallback={handoffView ? `/dashboard/orders/${order.id}` : '/dashboard/orders?status=in_progress'} />
+        <div>
+          <span>PHARMACY WORKSPACE</span>
+          <h1>{handoffView ? 'Handoff verification' : 'Order fulfillment'}</h1>
+          <p>{handoffView ? 'Confirm the customer handoff securely.' : progressView && order.status === 'accepted' ? 'Accepted order · preparation has not started.' : 'Recorded fulfillment timeline'}</p>
+        </div>
+      </header>
+
+      {handoffView ? (
+        order.status === 'out_for_delivery' ? (
+          <>
+            <div className="o10-confirmation-heading">
+              <span><ShieldCheck className="icon" aria-hidden="true" /></span>
+              <h2>Confirm delivery</h2>
+              <p>Order #{order.orderNumber} · {orderStatusLabelForOrder(order, order.status)}</p>
+            </div>
+            <form
+              className="o10-verification-card"
+              onSubmit={(event) => {
+                event.preventDefault()
+                if (!saving && !verificationLocked && handoffCode.length === 6) onVerifyHandoff()
+              }}
+            >
+              <label className="o10-code-field">
+                {order.fulfillmentMethod === 'pickup' ? 'Customer pickup code' : 'Customer delivery code'}
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  aria-label="Customer handoff code"
+                  pattern="[0-9]{6}"
+                  maxLength={6}
+                  required
+                  value={handoffCode}
+                  disabled={saving || verificationLocked}
+                  onChange={(event) => onHandoffCodeChange(event.target.value)}
+                  placeholder="Enter code provided at handoff"
+                />
+              </label>
+              {handoffFeedback && (
+                <p className="o10-verification-error" role="alert">
+                  {handoffFeedback.message}
+                  {handoffFeedback.attemptsRemaining !== undefined && handoffFeedback.attemptsRemaining > 0 &&
+                    ` ${handoffFeedback.attemptsRemaining} attempt${handoffFeedback.attemptsRemaining === 1 ? '' : 's'} remaining.`}
+                  {verificationLocked && lockUntilLabel && ` Try again after ${lockUntilLabel}.`}
+                </p>
+              )}
+              <button
+                type="submit"
+                className="o09-primary-action"
+                disabled={saving || verificationLocked || handoffCode.length !== 6}
+              >
+                {saving ? 'Verifying…' : order.fulfillmentMethod === 'pickup' ? 'Verify and complete pickup' : 'Verify and complete delivery'}
+              </button>
+            </form>
+            <p className="o10-verification-warning">
+              <BadgeAlert className="icon" aria-hidden="true" />
+              Only complete at physical handoff. Failed attempts are limited and may temporarily lock verification.
+            </p>
+            <section className="o10-payment-card" aria-label="Order payment status">
+              <div><span>Payment status</span><strong className={`o10-payment-pill ${order.paymentStatus}`}>{order.paymentStatus.replaceAll('_', ' ')}</strong></div>
+              <p>Delivery verification is not payment gateway confirmation.</p>
+            </section>
+            <button type="button" className="o09-text-action" onClick={() => navigate(`/dashboard/orders/${order.id}`)}>
+              Back to fulfillment
+            </button>
+          </>
+        ) : (
+          <section className="o10-verification-card" role="status">
+            <h2>Verification unavailable</h2>
+            <p>This order is no longer out for delivery. Refresh the fulfillment page to see its current status.</p>
+            <button type="button" className="o09-primary-action" onClick={() => navigate(`/dashboard/orders/${order.id}`)}>
+              Back to fulfillment
+            </button>
+          </section>
+        )
+      ) : (
+        <>
+          <article className={`o09-status-hero ${order.status}`}>
+            <span>ORDER #{order.orderNumber}</span>
+            <strong>{orderStatusLabelForOrder(order, order.status)}</strong>
+            <small>
+              {order.items.length} {order.items.length === 1 ? 'item' : 'items'} · {order.paymentMethod === 'Cash on Delivery' ? 'COD' : order.paymentMethod === 'UPI Payment' ? 'UPI' : order.paymentMethod}
+            </small>
+            <span className="o09-hero-icon" aria-hidden="true">
+              {order.status === 'out_for_delivery' ? <Truck className="icon" /> : <PackageCheck className="icon" />}
+            </span>
+          </article>
+
+          <section className="o09-order-context" aria-label="Order details">
+            <div>
+              <strong>{order.customerName || 'Customer'}</strong>
+              {order.customerPhone && <span>{order.customerPhone}</span>}
+            </div>
+            <div>
+              <strong>{order.fulfillmentMethod === 'pickup' ? 'Pickup location' : 'Delivery address'}</strong>
+              <span>{formatOrderLocation(order)}</span>
+            </div>
+          </section>
+
+          <section className="o09-timeline-card" aria-labelledby="o09-timeline-title">
+            <h2 id="o09-timeline-title">Order progress</h2>
+            <div className="o09-timeline" aria-label="Recorded order status history">
+              {orderSteps.map((status, index) => {
+                const event = order.events.find((entry) => entry.status === status)
+                const active = order.status === status
+                const completed = Boolean(event) && (!active || order.status === 'delivered')
+                const isFuture = index > currentStepIndex
+                return (
+                  <div
+                    className={`o09-timeline-step${completed ? ' reached' : ''}${active ? ' current' : ''}`}
+                    aria-current={active ? 'step' : undefined}
+                    key={status}
+                  >
+                    <span className="o09-timeline-marker">
+                      {completed ? <Check className="icon" /> : active && status === 'out_for_delivery' ? <Truck className="icon" /> : active ? <span className="o09-timeline-current-dot" /> : !event ? <Clock3 className="icon" /> : null}
+                    </span>
+                    <div>
+                      <strong>{orderStatusLabelForOrder(order, status)}</strong>
+                      {event
+                        ? <small>{formatEventTime(event.createdAt)}</small>
+                        : isFuture && <small>{futureStepCopy[status]}</small>}
+                      {event?.note && <small className="o09-event-note">{event.note}</small>}
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          </section>
+
+          <section className="o09-next-action-card" aria-label="Next permitted action">
+            {order.status === 'out_for_delivery' ? (
+              <button type="button" className="o09-handoff-link" onClick={onOpenHandoff}>
+                <span><LockKeyhole className="icon" aria-hidden="true" /></span>
+                <span><strong>Handoff verification</strong><small>Customer code required to complete</small></span>
+                <ChevronRight className="icon" aria-hidden="true" />
+              </button>
+            ) : nextAction ? (
+              <>
+                <p>Next permitted step</p>
+                <label className="o09-transition-note">
+                  Optional update for the customer
+                  <textarea maxLength={500} rows={2} value={note} onChange={(event) => onNoteChange(event.target.value)} />
+                </label>
+                <button type="button" className="o09-primary-action" disabled={saving} onClick={() => onAdvance(nextAction.status)}>
+                  {saving ? 'Saving…' : nextAction.label}
+                </button>
+              </>
+            ) : (
+              <p role="status">No fulfillment action is available for this order status.</p>
+            )}
+          </section>
+          {progressView && (
+            <>
+              <p className="o32-transition-guidance"><ShieldCheck className="icon" aria-hidden="true" />Only the next action allowed for this order status can be saved. The server validates every transition.</p>
+              <button type="button" className="o32-back-queue" onClick={() => navigate('/dashboard/orders?status=in_progress')}>Back to order queue</button>
+            </>
+          )}
+        </>
+      )}
+    </section>
+  )
+}
+
+function OwnerOrderReviewScreen({
+  order,
+  saving,
+  onAccept,
+  onOpenDecline,
+}: {
+  order: CustomerOrder
+  saving: boolean
+  onAccept: () => void
+  onOpenDecline: () => void
+}) {
+  const formatPrice = (amount: number) => `₹${amount.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`
+  const paymentStatus = order.paymentStatus.replaceAll('_', ' ')
+  const placedAt = new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(order.createdAt))
+
+  return (
+    <section className="o08-review-screen" aria-labelledby="o08-review-title">
+      <header className="o08-review-header">
+        <BackButton fallback="/dashboard/orders?status=pending" />
+        <div>
+          <span>PHARMACY WORKSPACE</span>
+          <h1 id="o08-review-title">Review order <strong>#{order.orderNumber}</strong></h1>
+        </div>
+      </header>
+
+      <article className="o08-order-summary">
+        <div className="o08-order-summary-top">
+          <span className="order-status-pill pending">Pending</span>
+          <time dateTime={order.createdAt}>{placedAt}</time>
+        </div>
+        <strong>{order.fulfillmentMethod === 'pickup' ? 'Pharmacy pickup' : 'Delivery'} · {order.paymentMethod}</strong>
+        <span>{order.customerName || 'Customer'}{order.customerPhone ? ` · ${order.customerPhone}` : ''}</span>
+        <div className="o08-delivery-address">
+          <MapPin className="icon" aria-hidden="true" />
+          <div>
+            <strong>{order.fulfillmentMethod === 'pickup' ? 'Pickup location' : 'Delivery address'}</strong>
+            <span>{formatOrderLocation(order)}</span>
+          </div>
+        </div>
+      </article>
+
+      <section className="o08-order-items" aria-label="Order items">
+        {order.items.map((item) => (
+          <article className="o08-order-item" key={item.orderItemId}>
+            <span className="o08-item-icon"><Pill className="icon" aria-hidden="true" /></span>
+            <div className="o08-item-description">
+              <strong>{item.name}</strong>
+              <span>{formatOrderItemQuantity(item)} · {formatPrice(item.unitPrice)} each</span>
+              {item.prescriptionRequired && <small>Prescription required{item.prescriptionId ? ` · #${item.prescriptionId}` : ''}</small>}
+            </div>
+            <strong className="o08-item-total">{formatPrice(item.lineTotal)}</strong>
+          </article>
+        ))}
+      </section>
+
+      <section className="o08-order-totals" aria-label="Order total and payment">
+        <div><span>Items total</span><strong>{formatPrice(order.subtotal)}</strong></div>
+        {order.discountAmount > 0 && <div><span>{order.discountCode ? `Discount · ${order.discountCode}` : 'Discount'}</span><strong>−{formatPrice(order.discountAmount)}</strong></div>}
+        <div><span>Tax</span><strong>{formatPrice(order.taxAmount)}</strong></div>
+        <div><span>Delivery fee</span><strong>{formatPrice(order.deliveryFee)}</strong></div>
+        <div><span>Payment status</span><strong className={`o08-payment-status ${paymentStatus}`}>{paymentStatus}</strong></div>
+        <div className="o08-order-grand-total"><span>Order total</span><strong>{formatPrice(order.total)}</strong></div>
+      </section>
+
+      <p className="o08-review-guidance">
+        <ShieldCheck className="icon" aria-hidden="true" />
+        Accept only when inventory and order requirements are met.
+      </p>
+
+      <footer className="o08-decision-bar">
+        <div className="o08-decision-buttons">
+          <button type="button" className="o08-secondary-button" onClick={onOpenDecline} disabled={saving}>Decline</button>
+          <button type="button" className="o08-accept-button" onClick={onAccept} disabled={saving}>
+            {saving ? 'Accepting…' : 'Accept order'}
+          </button>
+        </div>
+      </footer>
+    </section>
+  )
+}
+
+const ownerOrderDeclineReasons = [
+  { value: 'out_of_stock', label: 'Out of stock' },
+  { value: 'prescription_issue', label: 'Prescription could not be verified' },
+  { value: 'fulfillment_unavailable', label: 'Delivery or pickup unavailable' },
+  { value: 'unable_to_fulfill', label: 'Unable to meet order requirements' },
+  { value: 'other', label: 'Other' },
+] as const
+
+function OwnerOrderDeclineScreen({
+  order,
+  saving,
+  onConfirm,
+}: {
+  order: CustomerOrder
+  saving: boolean
+  onConfirm: (reason: string) => void
+}) {
+  const navigate = useNavigate()
+  const [reasonType, setReasonType] = useState('')
+  const [details, setDetails] = useState('')
+  const selectedReason = ownerOrderDeclineReasons.find((reason) => reason.value === reasonType)
+  const detailText = details.trim()
+  const reason = selectedReason
+    ? detailText ? `${selectedReason.label}: ${detailText}` : selectedReason.label
+    : ''
+  const needsDetails = reasonType === 'other'
+  const valid = Boolean(selectedReason) &&
+    (!needsDetails || detailText.length >= 3) &&
+    reason.length <= 500
+
+  return (
+    <section className="o11-decline-screen" aria-labelledby="o11-decline-title">
+      <header className="o11-decline-header">
+        <BackButton fallback={`/dashboard/orders/${order.id}`} />
+        <div><span>PHARMACY WORKSPACE</span><h1 id="o11-decline-title">Decline order</h1></div>
+      </header>
+
+      <article className="o11-decline-order-card">
+        <span className="o11-decline-lock"><LockKeyhole className="icon" aria-hidden="true" /></span>
+        <div><strong>Order #{order.orderNumber}</strong><small>Pending · ₹{order.total.toLocaleString('en-IN', { maximumFractionDigits: 2 })}</small></div>
+        <span className="order-status-pill pending">Pending</span>
+      </article>
+
+      <form className="o11-decline-form" onSubmit={(event) => {
+        event.preventDefault()
+        if (valid && !saving) onConfirm(reason)
+      }}>
+        <label>
+          Reason
+          <select required value={reasonType} onChange={(event) => setReasonType(event.target.value)}>
+            <option value="">Select reason</option>
+            {ownerOrderDeclineReasons.map((option) => (
+              <option value={option.value} key={option.value}>{option.label}</option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Details{needsDetails ? ' (required)' : ' (optional)'}
+          <textarea
+            maxLength={450}
+            rows={3}
+            required={needsDetails}
+            value={details}
+            onChange={(event) => setDetails(event.target.value)}
+            placeholder="Explain why you cannot fulfill this order"
+          />
+        </label>
+        <p className="o11-decline-warning">
+          <BadgeAlert className="icon" aria-hidden="true" />
+          The customer receives the recorded reason; stock and refund changes follow server rules.
+        </p>
+        <footer className="o11-decline-actions">
+          <button type="button" className="o11-back-action" onClick={() => navigate(`/dashboard/orders/${order.id}`)} disabled={saving}>Go back</button>
+          <button type="submit" className="o11-confirm-action" disabled={!valid || saving}>
+            {saving ? 'Declining…' : 'Confirm decline'}
+          </button>
+        </footer>
+      </form>
+    </section>
+  )
+}
+
+function OwnerOrderDeclinedScreen({ order }: { order: CustomerOrder }) {
+  const navigate = useNavigate()
+  const declineEvent = [...order.events].reverse().find((event) => event.status === 'declined')
+  const refund = order.returnRequests.find((request) => request.type === 'cancellation')
+
+  return (
+    <section className="o11-declined-screen" aria-labelledby="o11-declined-title">
+      <BackButton fallback="/dashboard/orders?status=completed" />
+      <div className="o11-declined-content">
+        <span className="o11-declined-icon"><Check className="icon" aria-hidden="true" /></span>
+        <span className="o11-eyebrow">ORDER #{order.orderNumber}</span>
+        <h1 id="o11-declined-title">Order declined</h1>
+        <p>This order is closed and has moved out of the pending queue.</p>
+        {declineEvent?.note && <blockquote>{declineEvent.note}</blockquote>}
+        {refund?.refundStatus === 'pending_reconciliation' && (
+          <p className="o11-refund-note">A refund of ₹{refund.refundAmount.toLocaleString('en-IN', { maximumFractionDigits: 2 })} is awaiting payment reconciliation.</p>
+        )}
+        <button type="button" className="o11-queue-button" onClick={() => navigate('/dashboard/orders?status=completed')}>View completed orders</button>
+      </div>
+    </section>
+  )
+}
+
+function OwnerOrderDeliveredScreen({
+  order,
+  previewMode = false,
+}: {
+  order: Pick<CustomerOrder, 'orderNumber' | 'fulfillmentMethod' | 'events' | 'paymentStatus' | 'paymentMethod'>
+  previewMode?: boolean
+}) {
+  const navigate = useNavigate()
+  const deliveredEvent = [...order.events].reverse().find((event) => event.status === 'delivered')
+  const deliveredTimestamp = deliveredEvent ? Date.parse(deliveredEvent.createdAt) : Number.NaN
+  const deliveredAt = Number.isFinite(deliveredTimestamp)
+    ? new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(deliveredTimestamp))
+    : 'Time unavailable'
+  const isPickup = order.fulfillmentMethod === 'pickup'
+
+  return (
+    <section className="o33-delivered-screen" aria-labelledby="o33-delivered-title" role="status">
+      <header className="o09-header">
+        <BackButton fallback="/dashboard/orders?status=completed" />
+        <div><span>PHARMACY WORKSPACE</span><h1>{isPickup ? 'Pickup completed' : 'Delivery completed'}</h1></div>
+      </header>
+      <div className="o33-completion-heading">
+        <span className="o33-delivered-icon"><Check className="icon" aria-hidden="true" /></span>
+        <h2 id="o33-delivered-title">Handoff complete</h2>
+        <p>{previewMode ? 'Illustrative successful verification state' : 'Customer handoff verified'}</p>
+      </div>
+      <article className="o33-delivered-card">
+        <div><span>Order</span><strong>#{order.orderNumber}</strong></div>
+        <div><span>Fulfillment</span><strong className="o33-result-pill">{isPickup ? 'Collected' : 'Delivered'}</strong></div>
+        <div><span>{isPickup ? 'Pickup code' : 'Delivery code'}</span><strong className="o33-result-pill">{deliveredEvent ? 'Verified' : 'Verification record unavailable'}</strong></div>
+        <div className="o33-payment-row">
+          <span>Payment status</span>
+          <div>
+            <strong className={`o10-payment-pill ${order.paymentStatus}`}>{order.paymentStatus.replaceAll('_', ' ')}</strong>
+            <small>{order.paymentMethod}</small>
+          </div>
+        </div>
+        <p className="o33-delivered-time">{deliveredAt}</p>
+      </article>
+      <p className="o33-completion-note"><ShieldCheck className="icon" aria-hidden="true" />Delivery completion does not automatically verify payment. Inventory and status events are recorded by the backend.</p>
+      <button type="button" className="o09-text-action o33-invoices-action" onClick={() => navigate('/dashboard/invoices')}>
+        View invoices and transactions
+      </button>
+      <button type="button" className="o11-queue-button o33-queue-button" onClick={() => navigate('/dashboard/orders?status=completed')}>
+        Return to order queue
+      </button>
+    </section>
   )
 }
 
@@ -8090,7 +8789,7 @@ function CheckoutPage({
   const [addresses, setAddresses] = useState<CustomerAddress[]>([])
   const [selectedAddressId, setSelectedAddressId] = useState<number | null>(() => addressContext?.selectedAddressId ?? null)
   const [fulfillmentMethod, setFulfillmentMethod] = useState<'delivery' | 'pickup'>(() => addressContext?.fulfillmentMethod ?? 'delivery')
-  const [marketplace, setMarketplace] = useState<Pick<PublicPharmacyProfile, 'pickupAvailable' | 'deliveryFee' | 'upiQrAvailable'> | null>(null)
+  const [marketplace, setMarketplace] = useState<Pick<PublicPharmacyProfile, 'pickupAvailable' | 'deliveryAvailable' | 'deliveryFee' | 'upiQrAvailable'> | null>(null)
   const [marketplaceLoading, setMarketplaceLoading] = useState(true)
   const [marketplaceError, setMarketplaceError] = useState('')
   const [marketplaceRetry, setMarketplaceRetry] = useState(0)
@@ -8116,7 +8815,7 @@ function CheckoutPage({
   const prescriptionFileInput = useRef<HTMLInputElement>(null)
   const [today] = useState(() => new Date().toISOString().slice(0, 10))
   const upiQrPharmacyId = cart[0]?.pharmacy_id ?? null
-  const deliveryAvailable = marketplace !== null && marketplace.deliveryFee !== null
+  const deliveryAvailable = marketplace !== null && marketplace.deliveryAvailable && marketplace.deliveryFee !== null
   const selectedAddress = addresses.find((address) => address.id === selectedAddressId) ?? null
   const restrictedItems = cart.filter((item) => item.prescriptionRequired)
   const requiredMedicineIds = restrictedItems.map((item) => item.id)
@@ -8168,14 +8867,15 @@ function CheckoutPage({
         if (!cancelled) {
           setMarketplace({
             pickupAvailable: result.pickupAvailable,
+            deliveryAvailable: result.deliveryAvailable,
             deliveryFee: result.deliveryFee,
             upiQrAvailable: result.upiQrAvailable,
           })
           if (!result.upiQrAvailable) setPaymentMethod('Cash on Delivery')
           setFulfillmentMethod((current) => {
             if (current === 'pickup' && result.pickupAvailable) return 'pickup'
-            if (current === 'delivery' && result.deliveryFee !== null) return 'delivery'
-            return result.deliveryFee !== null ? 'delivery' : result.pickupAvailable ? 'pickup' : 'delivery'
+            if (current === 'delivery' && result.deliveryAvailable && result.deliveryFee !== null) return 'delivery'
+            return result.deliveryAvailable && result.deliveryFee !== null ? 'delivery' : result.pickupAvailable ? 'pickup' : 'delivery'
           })
         }
       } catch (requestError) {
@@ -8951,268 +9651,6 @@ function AuthenticationPage({
     setRequestError('')
   }
 
-  if (isSignUp && role === 'customer') {
-    return (
-      <main className="s04-customer-page" aria-labelledby="s04-customer-title">
-        <header className="s04-customer-header">
-          <button type="button" className="s04-customer-back" aria-label="Back to welcome" onClick={() => navigate('/welcome')}>
-            <ArrowLeft className="icon" />
-          </button>
-          <div>
-            <span>ACCESS</span>
-            <strong>Customer sign up</strong>
-          </div>
-        </header>
-        <section className="s04-customer-intro">
-          <h1 id="s04-customer-title">Create your account</h1>
-          <p>A few details to get started.</p>
-        </section>
-        {connectionError && <p className="s04-customer-error" role="alert">{connectionError}</p>}
-        {requestError && <p className="s04-customer-error" role="alert">{requestError}</p>}
-        <form className="s04-customer-form" onSubmit={submit}>
-          <label>
-            Full name
-            <input
-              autoComplete="name"
-              required
-              minLength={2}
-              maxLength={120}
-              placeholder="Your name"
-              value={form.fullName}
-              onChange={(event) => setForm({ ...form, fullName: event.target.value })}
-            />
-          </label>
-          <label>
-            Email address
-            <input
-              type="email"
-              autoComplete="email"
-              required
-              placeholder="you@example.com"
-              value={form.email}
-              onChange={(event) => setForm({ ...form, email: event.target.value })}
-            />
-          </label>
-          <label>
-            Phone number
-            <span className="s04-customer-phone">
-              <span aria-hidden="true">+91</span>
-              <input
-                type="tel"
-                inputMode="numeric"
-                autoComplete="tel-national"
-                required
-                maxLength={10}
-                pattern="[6-9][0-9]{9}"
-                title="Enter a 10-digit Indian mobile number."
-                placeholder="9876543210"
-                value={form.phone}
-                onChange={(event) => setForm({ ...form, phone: normalizeMobileNumber(event.target.value) })}
-              />
-            </span>
-          </label>
-          <label>
-            Password
-            <input
-              type="password"
-              autoComplete="new-password"
-              required
-              minLength={12}
-              maxLength={128}
-              placeholder="Create a secure password"
-              value={form.password}
-              onChange={(event) => setForm({ ...form, password: event.target.value })}
-            />
-          </label>
-          <label>
-            Confirm password
-            <input
-              type="password"
-              autoComplete="new-password"
-              required
-              minLength={12}
-              maxLength={128}
-              placeholder="Repeat password"
-              value={form.confirmation}
-              onChange={(event) => setForm({ ...form, confirmation: event.target.value })}
-            />
-          </label>
-          <button type="submit" className="s04-customer-submit" disabled={busy}>
-            {busy ? 'Creating account…' : 'Create customer account'}
-          </button>
-        </form>
-        <p className="s04-customer-signin">
-          Already have an account?{' '}
-          <button type="button" onClick={() => navigate('/auth?mode=signin')}>Sign in</button>
-        </p>
-      </main>
-    )
-  }
-
-  if (isSignUp && role === 'pharmacy_owner') {
-    return (
-      <main className="s05-owner-page" aria-labelledby="s05-owner-title">
-        <header className="s05-owner-header">
-          <button type="button" className="s04-customer-back" aria-label="Back to welcome" onClick={() => navigate('/welcome')}>
-            <ArrowLeft className="icon" />
-          </button>
-          <div>
-            <span>ACCESS</span>
-            <strong>Pharmacy owner sign up</strong>
-          </div>
-        </header>
-        <section className="s05-owner-intro">
-          <h1 id="s05-owner-title">Create your workspace</h1>
-          <p>Register your business to begin verification.</p>
-        </section>
-        {connectionError && <p className="s04-customer-error" role="alert">{connectionError}</p>}
-        {requestError && <p className="s04-customer-error" role="alert">{requestError}</p>}
-        <form className="s05-owner-form" onSubmit={submit}>
-          <label>
-            Owner name
-            <input
-              autoComplete="name"
-              required
-              minLength={2}
-              maxLength={120}
-              placeholder="Full name"
-              value={form.fullName}
-              onChange={(event) => setForm({ ...form, fullName: event.target.value })}
-            />
-          </label>
-          <label>
-            Pharmacy name
-            <input
-              required
-              minLength={2}
-              maxLength={120}
-              placeholder="Registered business name"
-              value={form.pharmacyName}
-              onChange={(event) => setForm({ ...form, pharmacyName: event.target.value })}
-            />
-          </label>
-          <label>
-            Work email
-            <input
-              type="email"
-              autoComplete="email"
-              required
-              placeholder="owner@example.com"
-              value={form.email}
-              onChange={(event) => setForm({ ...form, email: event.target.value })}
-            />
-          </label>
-          <label>
-            Phone number
-            <span className="s04-customer-phone">
-              <span aria-hidden="true">+91</span>
-              <input
-                type="tel"
-                inputMode="numeric"
-                autoComplete="tel-national"
-                required
-                maxLength={10}
-                pattern="[6-9][0-9]{9}"
-                title="Enter a 10-digit Indian mobile number."
-                placeholder="9876543210"
-                value={form.phone}
-                onChange={(event) => setForm({ ...form, phone: normalizeMobileNumber(event.target.value) })}
-              />
-            </span>
-          </label>
-          <label>
-            Password
-            <input
-              type="password"
-              autoComplete="new-password"
-              required
-              minLength={12}
-              maxLength={128}
-              placeholder="Create a secure password"
-              value={form.password}
-              onChange={(event) => setForm({ ...form, password: event.target.value })}
-            />
-          </label>
-          <p className="s05-owner-pending" role="status">
-            <BadgeAlert className="icon" aria-hidden="true" />
-            Your pharmacy stays private until approved.
-          </p>
-          <button type="submit" className="s04-customer-submit" disabled={busy}>
-            {busy ? 'Creating account…' : 'Create owner account'}
-          </button>
-        </form>
-        <p className="s04-customer-signin">
-          Already registered?{' '}
-          <button type="button" onClick={() => navigate('/auth?mode=signin')}>Sign in</button>
-        </p>
-      </main>
-    )
-  }
-
-  if (!isSignUp) {
-    return (
-      <main className="s02-signin-page" aria-labelledby="s02-signin-title">
-        <header className="s02-signin-brand" aria-label="Pharma Plus">
-          <button type="button" className="page-back-button s02-signin-back" onClick={() => navigate('/welcome')}>
-            <ArrowLeft className="icon" /> <span>Back</span>
-          </button>
-          <span className="s02-signin-mark"><Plus className="icon" /></span>
-          <PharmaPlusWordmark />
-        </header>
-        <section className="s01-welcome-hero s02-signin-hero" aria-label="Welcome back">
-          <span className="s01-welcome-kicker">WELCOME BACK</span>
-          <h1>Good to see<br />you again.</h1>
-          <span className="s01-welcome-orbit" aria-hidden="true" />
-          <span className="s01-welcome-capsule" aria-hidden="true"><Pill className="icon" /></span>
-          <Plus className="s01-welcome-hero-plus" aria-hidden="true" />
-        </section>
-        <section className="s02-signin-copy">
-          <h2 id="s02-signin-title">Sign in</h2>
-          <p>One login for all registered accounts.</p>
-        </section>
-        {connectionError && <p className="s02-signin-error" role="alert">{connectionError}</p>}
-        {requestError && <p className="s02-signin-error" role="alert">{requestError}</p>}
-        <form className="s02-signin-form" onSubmit={submit}>
-          <label>
-            Email address
-            <input
-              type="email"
-              autoComplete="username"
-              required
-              placeholder="you@example.com"
-              value={form.email}
-              onChange={(event) => setForm({ ...form, email: event.target.value })}
-            />
-          </label>
-          <label>
-            Password
-            <input
-              type="password"
-              autoComplete="current-password"
-              required
-              placeholder="Enter password"
-              value={form.password}
-              onChange={(event) => setForm({ ...form, password: event.target.value })}
-            />
-          </label>
-          <button type="submit" className="s02-signin-submit" disabled={busy}>
-            {busy ? 'Signing in…' : 'Sign in'}
-          </button>
-        </form>
-        <div className="s02-signin-permissions">
-          <PackageCheck className="icon" aria-hidden="true" />
-          <p>Your account permissions determine the workspace you open.</p>
-        </div>
-        <div className="s02-signin-register">
-          <p>New to Pharma Plus?</p>
-          <button type="button" className="s02-signin-register-button" onClick={() => navigate('/account-type')}>
-            Create an account
-          </button>
-        </div>
-      </main>
-    )
-  }
-
   return (
     <main className="auth-page">
       <section className="auth-story">
@@ -9382,12 +9820,25 @@ function StaffPasswordChangeGate({
   )
 }
 
-function StaffManagementScreen({ token }: { token: string }) {
+function StaffManagementScreen({
+  token,
+  apiFetch = ownerApiFetch,
+  basePath = '/dashboard/staff',
+  previewMode = false,
+}: {
+  token: string
+  apiFetch?: typeof ownerApiFetch
+  basePath?: string
+  previewMode?: boolean
+}) {
+  const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
+  const addingStaff = searchParams.get('view') === 'new'
   const [staff, setStaff] = useState<PharmacyStaffRecord[]>([])
-  const [fullName, setFullName] = useState('')
-  const [email, setEmail] = useState('')
-  const [phone, setPhone] = useState('')
-  const [role, setRole] = useState<StaffRole>('cashier')
+  const [fullName, setFullName] = useState(previewMode ? 'Kavya Menon' : '')
+  const [email, setEmail] = useState(previewMode ? 'kavya.inventory@example.test' : '')
+  const [phone, setPhone] = useState(previewMode ? '+91 90000 10040' : '')
+  const [role, setRole] = useState<StaffRole>(previewMode ? 'inventory' : 'cashier')
   const [registration, setRegistration] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
@@ -9397,7 +9848,7 @@ function StaffManagementScreen({ token }: { token: string }) {
 
   const loadStaff = useCallback(async () => {
     try {
-      const response = await ownerApiFetch('/api/owner/staff', token)
+      const response = await apiFetch('/api/owner/staff', token)
       const result = await response.json()
       if (!response.ok) throw new Error(result.error || 'Could not load pharmacy staff.')
       setStaff(result as PharmacyStaffRecord[])
@@ -9407,7 +9858,7 @@ function StaffManagementScreen({ token }: { token: string }) {
     } finally {
       setLoading(false)
     }
-  }, [token])
+  }, [apiFetch, token])
 
   useEffect(() => {
     // oxlint-disable-next-line react/set-state-in-effect
@@ -9420,7 +9871,7 @@ function StaffManagementScreen({ token }: { token: string }) {
     setError('')
     setMessage('')
     try {
-      const response = await ownerApiFetch('/api/owner/staff', token, {
+      const response = await apiFetch('/api/owner/staff', token, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -9450,32 +9901,81 @@ function StaffManagementScreen({ token }: { token: string }) {
   }
 
   return (
-    <section className="staff-management-screen">
-      <article className="staff-intro-card">
-        <h3>Pharmacy team access</h3>
-        <p>Each account is linked to this pharmacy. Cashiers can use POS, inventory staff can manage stock and purchasing, and pharmacist-only actions require an owner-recorded credential check.</p>
-      </article>
+    <section className={`staff-management-screen ${addingStaff ? 'o29-staff-form-screen' : 'o20-staff-screen'}`}>
       {error && <p className="owner-form-error" role="alert">{error}</p>}
       {message && <p className="success-message" role="status">{message}</p>}
-      <form className="staff-create-form" onSubmit={(event) => void createStaff(event)}>
-        <h3>Add staff account</h3>
-        <div className="staff-form-grid">
-          <label>Full name<input required minLength={2} maxLength={120} value={fullName} onChange={(event) => setFullName(event.target.value)} /></label>
-          <label>Email<input type="email" required value={email} onChange={(event) => setEmail(event.target.value)} /></label>
-          <label>Phone (optional)<input type="tel" maxLength={40} value={phone} onChange={(event) => setPhone(event.target.value)} /></label>
-          <label>Role<select value={role} onChange={(event) => setRole(event.target.value as StaffRole)}><option value="cashier">Cashier</option><option value="inventory">Inventory</option><option value="pharmacist">Pharmacist</option></select></label>
-          {role === 'pharmacist' && <label>Pharmacist registration number<input required minLength={2} maxLength={120} value={registration} onChange={(event) => setRegistration(event.target.value)} /></label>}
-          <label>Temporary password<input type="password" required minLength={12} maxLength={128} autoComplete="new-password" value={password} onChange={(event) => setPassword(event.target.value)} /></label>
-        </div>
-        {role === 'pharmacist' && <p className="staff-credential-warning">Pharmacist access stays pending until you verify the registration with the relevant professional register and record that decision.</p>}
-        <button type="submit" className="primary-cta dark" disabled={saving}>{saving ? 'Creating…' : 'Create staff account'}</button>
-      </form>
-      <section className="staff-list-section">
-        <h3>Staff accounts</h3>
-        {loading ? <p>Loading staff…</p> : staff.length
-          ? <div className="staff-list">{staff.map((member) => <StaffMemberCard key={member.id} staff={member} token={token} onUpdated={loadStaff} />)}</div>
-          : <p className="compact-empty">No staff accounts have been added to this pharmacy.</p>}
-      </section>
+      {addingStaff ? (
+        <>
+          <header className="staff-screen-heading">
+            <div>
+              <button type="button" className="quiet-action" onClick={() => navigate(basePath)}><ArrowLeft className="icon" /> Back to staff</button>
+              <p className="eyebrow">O29 · STAFF FORM</p>
+              <h3>Add staff member</h3>
+            </div>
+          </header>
+          <article className="staff-intro-card">
+            <h3>Pharmacy-scoped account</h3>
+            <p>New staff can access only the roles and records assigned to this pharmacy. They must replace the temporary password when they first sign in.</p>
+          </article>
+          <form className="staff-create-form" onSubmit={(event) => void createStaff(event)}>
+            <div className="staff-form-grid">
+              <label>Full name<input required minLength={2} maxLength={120} autoComplete="name" value={fullName} onChange={(event) => setFullName(event.target.value)} /></label>
+              <label>Email<input type="email" required maxLength={254} autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} /></label>
+              <label>Phone (optional)<input type="tel" maxLength={40} value={phone} onChange={(event) => setPhone(event.target.value)} /></label>
+              <fieldset className="staff-role-picker">
+                <legend>Choose role</legend>
+                <div className="staff-role-options">
+                  {([
+                    ['cashier', 'Cashier', 'POS access', <ShoppingBag className="icon" key="cashier" />],
+                    ['inventory', 'Inventory', 'Catalog, suppliers and purchasing', <Package className="icon" key="inventory" />],
+                    ['pharmacist', 'Pharmacist', 'POS and enquiries; Rx subject to verification', <ShieldCheck className="icon" key="pharmacist" />],
+                  ] as const).map(([value, label, description, icon]) => (
+                    <label className={`staff-role-option ${role === value ? 'selected' : ''}`} key={value}>
+                      <input type="radio" name="staff-role" value={value} checked={role === value} onChange={() => setRole(value)} />
+                      <span className="staff-role-icon">{icon}</span>
+                      <span><strong>{label}</strong><small>{description}</small></span>
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
+              <p className="o29-boundary-note"><ShieldCheck className="icon" /> Staff cannot access other pharmacies. Owners retain privileged actions and approval decisions.</p>
+              {role === 'pharmacist' && <label>Pharmacist registration number<input required minLength={2} maxLength={120} value={registration} onChange={(event) => setRegistration(event.target.value)} /></label>}
+              <label>Temporary password<input type="password" required minLength={12} maxLength={128} autoComplete="new-password" value={password} onChange={(event) => setPassword(event.target.value)} /><small>At least 12 characters. The staff member must replace it at first sign-in.</small></label>
+            </div>
+            {role === 'pharmacist' && <p className="staff-credential-warning">Pharmacist-only clinical actions stay blocked until you verify the registration with the relevant professional register and record that decision.</p>}
+            <button type="submit" className="primary-cta dark" disabled={saving}>{saving ? 'Creating…' : 'Create staff account'}</button>
+          </form>
+        </>
+      ) : (
+        <>
+          <header className="staff-screen-heading">
+            <div><p className="eyebrow">O20 · TEAM ACCESS</p><h3>Staff &amp; permissions</h3><p>Manage the people who support this pharmacy.</p></div>
+            <button type="button" className="primary-cta dark" onClick={() => navigate(`${basePath}?view=new`)}><Plus className="icon" /> Add staff member</button>
+          </header>
+          <article className="staff-intro-card staff-owner-boundary">
+            <ShieldCheck className="icon" />
+            <div><h3>Owner-controlled access</h3><p>Only the pharmacy owner can add staff, change roles, verify pharmacist credentials, or approve purchase orders. Every staff account remains scoped to this pharmacy.</p></div>
+          </article>
+          <section className="staff-role-boundaries" aria-label="Staff role permissions">
+            <article><span className="staff-role-icon"><User className="icon" /></span><div><h4>Cashier</h4><p>Point-of-sale tasks; no inventory or owner approvals.</p></div></article>
+            <article><span className="staff-role-icon"><Package className="icon" /></span><div><h4>Inventory</h4><p>Medicines, stock, suppliers and purchase preparation; owner keeps approval.</p></div></article>
+            <article><span className="staff-role-icon"><ShieldCheck className="icon" /></span><div><h4>Pharmacist</h4><p>Prescription review requires owner credential verification; enquiries never authorize dispensing.</p></div></article>
+          </section>
+          <section className="staff-list-section">
+            <div className="staff-list-heading">
+              <h3>Team accounts</h3>
+              <span>{loading ? 'Loading…' : error && staff.length === 0 ? 'Unavailable' : `${staff.length} ${staff.length === 1 ? 'member' : 'members'}`}</span>
+              <button type="button" className="quiet-action" disabled={loading} onClick={() => {
+                setLoading(true)
+                void loadStaff()
+              }}>Refresh</button>
+            </div>
+            {loading ? <p className="medicine-enquiry-hint">Loading staff accounts…</p> : error && staff.length === 0 ? <p className="medicine-enquiry-hint">Could not load staff accounts. Use Refresh to try again.</p> : staff.length
+              ? <div className="staff-list">{staff.map((member) => <StaffMemberCard key={member.id} staff={member} token={token} apiFetch={apiFetch} onUpdated={loadStaff} />)}</div>
+              : <p className="compact-empty">No staff accounts have been added to this pharmacy.</p>}
+          </section>
+        </>
+      )}
     </section>
   )
 }
@@ -9483,10 +9983,12 @@ function StaffManagementScreen({ token }: { token: string }) {
 function StaffMemberCard({
   staff,
   token,
+  apiFetch = ownerApiFetch,
   onUpdated,
 }: {
   staff: PharmacyStaffRecord
   token: string
+  apiFetch?: typeof ownerApiFetch
   onUpdated: () => Promise<void>
 }) {
   const [fullName, setFullName] = useState(staff.fullName)
@@ -9504,7 +10006,7 @@ function StaffMemberCard({
     setError('')
     setMessage('')
     try {
-      const response = await ownerApiFetch(`/api/owner/staff/${staff.id}`, token, {
+      const response = await apiFetch(`/api/owner/staff/${staff.id}`, token, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(updates),
@@ -9534,100 +10036,1246 @@ function StaffMemberCard({
   return (
     <article className="staff-card">
       <header className="staff-card-header">
-        <div><h4>{staff.fullName}</h4><p>{staff.email}</p></div>
-        <span className={staff.isActive ? 'staff-status active' : 'staff-status inactive'}>{staff.isActive ? 'Active' : 'Deactivated'}</span>
+        <div className="staff-member-identity">
+          <span className="staff-role-icon">{staff.role === 'pharmacist' ? <ShieldCheck className="icon" /> : staff.role === 'inventory' ? <Package className="icon" /> : <User className="icon" />}</span>
+          <div><h4>{staff.fullName}</h4><p>{staff.email}</p><small>{staff.role === 'cashier' ? 'Cashier' : staff.role === 'inventory' ? 'Inventory' : 'Pharmacist'}</small></div>
+        </div>
+        <div className="staff-card-badges">
+          <span className={staff.isActive ? 'staff-status active' : 'staff-status inactive'}>{staff.isActive ? 'Active' : 'Deactivated'}</span>
+          {staff.role === 'pharmacist' && <span className={`staff-status ${staff.credentialStatus === 'verified' ? 'active' : 'inactive'}`}>{staff.credentialStatus.replace('_', ' ')}</span>}
+        </div>
       </header>
       {error && <p className="owner-form-error" role="alert">{error}</p>}
       {message && <p className="success-message" role="status">{message}</p>}
-      <form className="staff-form-grid" onSubmit={saveDetails}>
-        <label>Full name<input required minLength={2} maxLength={120} value={fullName} onChange={(event) => setFullName(event.target.value)} /></label>
-        <label>Email<input type="email" required value={email} onChange={(event) => setEmail(event.target.value)} /></label>
-        <label>Phone<input type="tel" maxLength={40} value={phone} onChange={(event) => setPhone(event.target.value)} /></label>
-        <label>Role<select value={role} onChange={(event) => setRole(event.target.value as StaffRole)}><option value="cashier">Cashier</option><option value="inventory">Inventory</option><option value="pharmacist">Pharmacist</option></select></label>
-        {role === 'pharmacist' && <label>Registration number<input required minLength={2} maxLength={120} value={registration} onChange={(event) => setRegistration(event.target.value)} /></label>}
-        <button type="submit" className="quiet-action" disabled={saving}>Save details</button>
-      </form>
-      {role === 'pharmacist' && (
-        <div className="staff-credential-panel">
-          <p>Credential status: <strong>{staff.credentialStatus.replace('_', ' ')}</strong>{staff.credentialVerifiedAt ? ` · checked ${new Date(staff.credentialVerifiedAt).toLocaleDateString()}` : ''}</p>
-          <form onSubmit={(event) => {
-            event.preventDefault()
-            void updateStaff({
-              credentialDecision: 'verified',
-              credentialVerificationNote: verificationNote,
-            }, 'Pharmacist credential marked verified. The staff member must sign in again.')
-          }}>
-            <label>Verification evidence note<input required minLength={5} maxLength={500} value={verificationNote} onChange={(event) => setVerificationNote(event.target.value)} placeholder="Where/how the professional registration was checked" /></label>
-            <div className="staff-credential-actions">
-              {staff.credentialStatus !== 'verified' && <button type="submit" className="primary-cta dark" disabled={saving}>Verify pharmacist credential</button>}
-              <button type="button" className="quiet-action danger-action" disabled={saving} onClick={() => void updateStaff({
-                credentialDecision: 'rejected',
+      <details className="staff-card-details">
+        <summary>Edit account &amp; permissions</summary>
+        <form className="staff-form-grid" onSubmit={saveDetails}>
+          <label>Full name<input required minLength={2} maxLength={120} value={fullName} onChange={(event) => setFullName(event.target.value)} /></label>
+          <label>Email<input type="email" required value={email} onChange={(event) => setEmail(event.target.value)} /></label>
+          <label>Phone<input type="tel" maxLength={40} value={phone} onChange={(event) => setPhone(event.target.value)} /></label>
+          <label>Role<select value={role} onChange={(event) => setRole(event.target.value as StaffRole)}><option value="cashier">Cashier</option><option value="inventory">Inventory</option><option value="pharmacist">Pharmacist</option></select></label>
+          {role === 'pharmacist' && <label>Registration number<input required minLength={2} maxLength={120} value={registration} onChange={(event) => setRegistration(event.target.value)} /></label>}
+          <button type="submit" className="quiet-action" disabled={saving}>Save details</button>
+        </form>
+        {role === 'pharmacist' && (
+          <div className="staff-credential-panel">
+            <p>Credential status: <strong>{staff.credentialStatus.replace('_', ' ')}</strong>{staff.credentialVerifiedAt ? ` · checked ${new Date(staff.credentialVerifiedAt).toLocaleDateString()}` : ''}</p>
+            <form onSubmit={(event) => {
+              event.preventDefault()
+              void updateStaff({
+                credentialDecision: 'verified',
                 credentialVerificationNote: verificationNote,
-              }, 'Pharmacist credential rejected. The staff member cannot perform pharmacist-only actions.')}>Reject credential</button>
-            </div>
-          </form>
-          {staff.credentialVerificationNote && <small>Owner note: {staff.credentialVerificationNote}</small>}
-        </div>
-      )}
-      <button
-        type="button"
-        className={staff.isActive ? 'quiet-action danger-action' : 'quiet-action'}
-        disabled={saving}
-        onClick={() => void updateStaff({ isActive: !staff.isActive }, staff.isActive ? 'Staff access revoked.' : 'Staff account reactivated.')}
-      >
-        {staff.isActive ? 'Deactivate and revoke sessions' : 'Reactivate account'}
-      </button>
+              }, 'Pharmacist credential marked verified. The staff member must sign in again.')
+            }}>
+              <label>Verification evidence note<input required minLength={5} maxLength={500} value={verificationNote} onChange={(event) => setVerificationNote(event.target.value)} placeholder="Where/how the professional registration was checked" /></label>
+              <div className="staff-credential-actions">
+                {staff.credentialStatus !== 'verified' && <button type="submit" className="primary-cta dark" disabled={saving}>Verify pharmacist credential</button>}
+                <button type="button" className="quiet-action danger-action" disabled={saving} onClick={() => void updateStaff({
+                  credentialDecision: 'rejected',
+                  credentialVerificationNote: verificationNote,
+                }, 'Pharmacist credential rejected. The staff member cannot perform pharmacist-only actions.')}>Reject credential</button>
+              </div>
+            </form>
+            {staff.credentialVerificationNote && <small>Owner note: {staff.credentialVerificationNote}</small>}
+          </div>
+        )}
+        <button
+          type="button"
+          className={staff.isActive ? 'quiet-action danger-action' : 'quiet-action'}
+          disabled={saving}
+          onClick={() => void updateStaff({ isActive: !staff.isActive }, staff.isActive ? 'Staff access revoked.' : 'Staff account reactivated.')}
+        >
+          {staff.isActive ? 'Deactivate and revoke sessions' : 'Reactivate account'}
+        </button>
+      </details>
     </article>
   )
 }
 
-type AdminOverview = { accounts: Record<string, number>; pharmacies: number; deliveredOrders: number; revenue: number; lowStock: Array<{ id: number; name: string; stock: number; reorderLevel: number; pharmacyName: string }>; recentOrders: Array<{ id: number; orderNumber: string; status: string; total: number; pharmacyName: string; createdAt: string }> }
-type PendingPharmacy = { id: number; name: string; email: string | null; phone: string | null; address: string | null; city: string | null; state: string | null; drugLicenseNumber: string | null; approvalStatus: string; rejectionReason: string | null; registrationNumber: string | null; licenseNumber: string | null; authorizedPharmacistName: string | null; authorizedPharmacistRegistration: string | null; evidenceUrl: string | null; submittedAt: string | null }
+const DEVELOPMENT_PREVIEW_TOKEN = 'local-only-screen-preview'
+
+function developmentPreviewDate(minutesAgo = 0) {
+  return new Date(Date.UTC(2026, 11, 4, 9, 0) - minutesAgo * 60_000).toISOString()
+}
+
+const DEVELOPMENT_PREVIEW_STAFF: PharmacyStaffRecord[] = [
+  {
+    id: 9201,
+    fullName: 'Malar Krishnan',
+    email: 'malar.cashier@example.test',
+    phone: '+91 90000 10010',
+    role: 'cashier',
+    isActive: true,
+    pharmacistRegistrationNumber: null,
+    credentialStatus: 'not_required',
+    credentialVerifiedAt: null,
+    credentialVerificationNote: null,
+    createdAt: developmentPreviewDate(4_320),
+    updatedAt: developmentPreviewDate(4_320),
+  },
+  {
+    id: 9202,
+    fullName: 'Rajesh Kumar',
+    email: 'rajesh.inventory@example.test',
+    phone: '+91 90000 10020',
+    role: 'inventory',
+    isActive: true,
+    pharmacistRegistrationNumber: null,
+    credentialStatus: 'not_required',
+    credentialVerifiedAt: null,
+    credentialVerificationNote: null,
+    createdAt: developmentPreviewDate(2_880),
+    updatedAt: developmentPreviewDate(2_880),
+  },
+  {
+    id: 9203,
+    fullName: 'Dr. Ananya Shah',
+    email: 'ananya.pharmacist@example.test',
+    phone: '+91 90000 10030',
+    role: 'pharmacist',
+    isActive: true,
+    pharmacistRegistrationNumber: 'TN-PH-45821',
+    credentialStatus: 'verified',
+    credentialVerifiedAt: developmentPreviewDate(1_440),
+    credentialVerificationNote: 'Sample credential record checked against the state register.',
+    createdAt: developmentPreviewDate(5_760),
+    updatedAt: developmentPreviewDate(1_440),
+  },
+  {
+    id: 9204,
+    fullName: 'Naveen R',
+    email: 'naveen.pharmacist@example.test',
+    phone: null,
+    role: 'pharmacist',
+    isActive: false,
+    pharmacistRegistrationNumber: 'TN-PH-77204',
+    credentialStatus: 'pending',
+    credentialVerifiedAt: null,
+    credentialVerificationNote: null,
+    createdAt: developmentPreviewDate(10_080),
+    updatedAt: developmentPreviewDate(5_040),
+  },
+]
+
+const DEVELOPMENT_PREVIEW_ENQUIRIES: MedicineEnquiry[] = [
+  {
+    id: 4201,
+    status: 'open',
+    createdAt: developmentPreviewDate(18),
+    updatedAt: developmentPreviewDate(8),
+    pharmacyName: 'Greenleaf Community Pharmacy',
+    pharmacyApprovalStatus: 'approved',
+    messages: [
+      { id: 8101, body: 'Hello, is the 100 ml bottle of Calamine Lotion available today?', senderRole: 'customer', senderName: 'Isha Menon', createdAt: developmentPreviewDate(18), attachments: [] },
+      { id: 8102, body: 'Please confirm whether you can keep one aside for pickup.', senderRole: 'customer', senderName: 'Isha Menon', createdAt: developmentPreviewDate(8), attachments: [] },
+    ],
+  },
+  {
+    id: 4200,
+    status: 'answered',
+    createdAt: developmentPreviewDate(76),
+    updatedAt: developmentPreviewDate(43),
+    pharmacyName: 'Greenleaf Community Pharmacy',
+    pharmacyApprovalStatus: 'approved',
+    messages: [
+      { id: 8097, body: 'Do you stock the 10 mg Cetirizine tablets?', senderRole: 'customer', senderName: 'Vikram S', createdAt: developmentPreviewDate(76), attachments: [] },
+      { id: 8098, body: 'Yes, we have the 10-tablet pack available. Please check the label and consult your clinician if you have questions about use.', senderRole: 'pharmacy_owner', senderName: 'Greenleaf Community Pharmacy', createdAt: developmentPreviewDate(43), attachments: [] },
+    ],
+  },
+  {
+    id: 4196,
+    status: 'open',
+    createdAt: developmentPreviewDate(164),
+    updatedAt: developmentPreviewDate(164),
+    pharmacyName: 'Greenleaf Community Pharmacy',
+    pharmacyApprovalStatus: 'approved',
+    messages: [
+      { id: 8089, body: 'Could you tell me your opening hours this evening?', senderRole: 'customer', senderName: 'Meera P', createdAt: developmentPreviewDate(164), attachments: [] },
+    ],
+  },
+  {
+    id: 4191,
+    status: 'answered',
+    createdAt: developmentPreviewDate(340),
+    updatedAt: developmentPreviewDate(292),
+    pharmacyName: 'Greenleaf Community Pharmacy',
+    pharmacyApprovalStatus: 'approved',
+    messages: [
+      { id: 8074, body: 'Is the sugar-free cough syrup in stock?', senderRole: 'customer', senderName: 'Arun K', createdAt: developmentPreviewDate(340), attachments: [] },
+      { id: 8075, body: 'We have a sugar-free option in stock. Please review its ingredients and follow the package directions.', senderRole: 'pharmacy_owner', senderName: 'Greenleaf Community Pharmacy', createdAt: developmentPreviewDate(292), attachments: [] },
+    ],
+  },
+]
+
+const DEVELOPMENT_PREVIEW_INVENTORY: InventoryRecord[] = [
+  {
+    id: 9301,
+    pharmacyId: 9200,
+    pharmacyName: 'Greenleaf Community Pharmacy',
+    name: 'Vitamin C 500 mg',
+    brandName: 'CeeBright',
+    strength: '500 mg',
+    dosageForm: 'Tablet',
+    packQuantity: 10,
+    packUnit: 'tablets',
+    category: 'Vitamins',
+    pack: '10 tablets',
+    price: 85,
+    stock: 18,
+    availableQuantity: 18,
+    reorderLevel: 30,
+    expiry: '2027-10-31',
+    sku: 'GL-VITC-500',
+    genericName: 'Ascorbic acid',
+    manufacturer: 'Sample Healthcare Ltd.',
+    batchNumber: 'GL-C-2611',
+    gstRate: 5,
+    hsnCode: '300450',
+    prescriptionRequired: false,
+    description: 'Vitamin C tablets, 10-tablet pack.',
+    imageUrl: null,
+    available: true,
+  },
+  {
+    id: 9302,
+    pharmacyId: 9200,
+    pharmacyName: 'Greenleaf Community Pharmacy',
+    name: 'Oral Rehydration Salts',
+    brandName: 'HydraCare',
+    strength: null,
+    dosageForm: 'Powder',
+    packQuantity: 1,
+    packUnit: 'sachet',
+    category: 'ORS',
+    pack: '1 sachet',
+    price: 22,
+    stock: 12,
+    availableQuantity: 12,
+    reorderLevel: 24,
+    expiry: '2027-06-30',
+    sku: 'GL-ORS-001',
+    genericName: 'Oral rehydration salts',
+    manufacturer: 'Sample Healthcare Ltd.',
+    batchNumber: 'GL-ORS-2610',
+    gstRate: 5,
+    hsnCode: '300490',
+    prescriptionRequired: false,
+    description: 'Single-use oral rehydration sachet.',
+    imageUrl: null,
+    available: true,
+  },
+]
+
+const DEVELOPMENT_PREVIEW_PURCHASE_ORDERS: PurchaseOrderRecord[] = [
+  {
+    id: 9601,
+    orderNumber: 'PO-GL-2026-0148',
+    status: 'submitted',
+    approvalStatus: 'pending',
+    supplierId: 9201,
+    supplierName: 'Sample Medical Supply',
+    supplierPhone: '+91 00000 92001',
+    supplierEmail: 'orders@sample-medical.example',
+    createdAt: developmentPreviewDate(1_440),
+    submittedAt: developmentPreviewDate(1_420),
+    approvedAt: null,
+    rejectionReason: null,
+    lines: [{
+      id: 96011,
+      medicineId: 9301,
+      medicineName: 'Vitamin C 500 mg',
+      orderedQuantity: 48,
+      receivedQuantity: 0,
+      remainingQuantity: 48,
+      quotedUnitCost: 12.5,
+    }],
+    receipts: [],
+  },
+]
+
+const DEVELOPMENT_PREVIEW_INVOICES: OwnerInvoice[] = [
+  {
+    id: 9701,
+    orderId: 8701,
+    orderNumber: 'POS-2026-0042',
+    channel: 'POS',
+    paymentStatus: 'paid',
+    invoiceNumber: 'INV-GL-2026-0112',
+    currency: 'INR',
+    subtotal: 1860,
+    discountAmount: 90,
+    discountCode: 'WELLNESS5',
+    taxAmount: 88.5,
+    deliveryFee: 0,
+    total: 1858.5,
+    issuedAt: developmentPreviewDate(28),
+    customerName: 'Ananya Rao',
+  },
+  {
+    id: 9702,
+    orderId: 8702,
+    orderNumber: 'PH-ONLINE-2026-0186',
+    channel: 'ONLINE',
+    paymentStatus: 'pending',
+    invoiceNumber: 'INV-GL-2026-0111',
+    currency: 'INR',
+    subtotal: 540,
+    discountAmount: 0,
+    discountCode: null,
+    taxAmount: 27,
+    deliveryFee: 49,
+    total: 616,
+    issuedAt: developmentPreviewDate(95),
+    customerName: 'Vikram Suresh',
+  },
+  {
+    id: 9703,
+    orderId: 8703,
+    orderNumber: 'POS-2026-0041',
+    channel: 'POS',
+    paymentStatus: 'paid',
+    invoiceNumber: 'INV-GL-2026-0110',
+    currency: 'INR',
+    subtotal: 420,
+    discountAmount: 0,
+    discountCode: null,
+    taxAmount: 21,
+    deliveryFee: 0,
+    total: 441,
+    issuedAt: developmentPreviewDate(1_480),
+    customerName: null,
+  },
+]
+
+const DEVELOPMENT_PREVIEW_INVOICE_DETAILS: Record<number, OwnerInvoiceDetails> = {
+  9701: {
+    ...DEVELOPMENT_PREVIEW_INVOICES[0],
+    taxBreakdown: [{ rate: 5, taxableAmount: 1770, taxAmount: 88.5 }],
+    items: [{
+      medicineId: 9301,
+      name: 'Vitamin C 500 mg',
+      sku: 'GL-VITC-500',
+      hsnCode: '300450',
+      quantity: 24,
+      quantityUnit: 'packs',
+      packQuantity: 10,
+      packUnit: 'tablets',
+      baseUnitQuantity: 240,
+      unitPrice: 77.5,
+      discountAmount: 90,
+      taxableAmount: 1770,
+      gstRate: 5,
+      taxAmount: 88.5,
+      lineTotal: 1858.5,
+    }],
+    pharmacy: {
+      name: 'Greenleaf Community Pharmacy',
+      legalName: 'Greenleaf Community Pharmacy',
+      address: '14 Sample Market Road',
+      city: 'Chennai',
+      state: 'Tamil Nadu',
+      postalCode: '600017',
+      phone: '+91 90000 10001',
+      gstin: null,
+    },
+    customer: { name: 'Ananya Rao', phone: '+91 90000 20001', email: 'ananya@example.test', address: 'Pickup at pharmacy', fulfillmentMethod: 'pickup' },
+  },
+}
+
+function developmentPreviewInvoiceDetail(invoice: OwnerInvoice): OwnerInvoiceDetails {
+  const medicine = DEVELOPMENT_PREVIEW_INVENTORY.find((item) =>
+    item.id === (invoice.id === 9702 ? 9302 : 9301),
+  ) ?? DEVELOPMENT_PREVIEW_INVENTORY[0]
+  const taxableAmount = invoice.subtotal - invoice.discountAmount
+  return {
+    ...invoice,
+    taxBreakdown: [{ rate: 5, taxableAmount, taxAmount: invoice.taxAmount }],
+    items: [{
+      medicineId: medicine.id,
+      name: medicine.name,
+      sku: medicine.sku,
+      hsnCode: medicine.hsnCode,
+      quantity: 1,
+      quantityUnit: medicine.packUnit ?? 'unit',
+      packQuantity: medicine.packQuantity,
+      packUnit: medicine.packUnit,
+      baseUnitQuantity: medicine.packQuantity,
+      unitPrice: invoice.subtotal,
+      discountAmount: invoice.discountAmount,
+      taxableAmount,
+      gstRate: 5,
+      taxAmount: invoice.taxAmount,
+      lineTotal: taxableAmount + invoice.taxAmount,
+    }],
+    pharmacy: {
+      name: 'Greenleaf Community Pharmacy',
+      legalName: 'Greenleaf Community Pharmacy',
+      address: '14 Sample Market Road',
+      city: 'Chennai',
+      state: 'Tamil Nadu',
+      postalCode: '600017',
+      phone: '+91 90000 10001',
+      gstin: null,
+    },
+    customer: {
+      name: invoice.customerName,
+      phone: invoice.customerName ? '+91 90000 20002' : null,
+      email: invoice.customerName ? 'customer@example.test' : null,
+      address: invoice.channel === 'POS' ? 'Point-of-sale transaction' : 'Delivery address withheld in preview',
+      fulfillmentMethod: invoice.channel === 'POS' ? 'pos' : 'delivery',
+    },
+  }
+}
+
+function developmentPreviewResponse(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  })
+}
+
+function developmentEnquirySummary(enquiry: MedicineEnquiry): MedicineEnquirySummary {
+  const firstMessage = enquiry.messages[0]
+  const lastMessage = enquiry.messages.at(-1)
+  return {
+    id: enquiry.id,
+    status: enquiry.status,
+    createdAt: enquiry.createdAt,
+    updatedAt: enquiry.updatedAt,
+    pharmacyName: enquiry.pharmacyName,
+    question: firstMessage?.body ?? null,
+    lastMessage: lastMessage?.body ?? null,
+    lastSenderRole: lastMessage?.senderRole ?? null,
+    messageCount: enquiry.messages.length,
+  }
+}
+
+function DevelopmentScreenPreview() {
+  const { screen } = useParams()
+  const [searchParams] = useSearchParams()
+  const [staff, setStaff] = useState<PharmacyStaffRecord[]>(() => DEVELOPMENT_PREVIEW_STAFF.map((member) => ({ ...member })))
+  const [enquiries, setEnquiries] = useState<MedicineEnquiry[]>(() => DEVELOPMENT_PREVIEW_ENQUIRIES.map((item) => ({
+    ...item,
+    messages: item.messages.map((message) => ({ ...message, attachments: [] })),
+  })))
+  const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrderRecord[]>(() => DEVELOPMENT_PREVIEW_PURCHASE_ORDERS.map((order) => ({
+    ...order,
+    lines: order.lines.map((line) => ({ ...line })),
+    receipts: order.receipts.map((receipt) => ({ ...receipt, lines: receipt.lines.map((line) => ({ ...line })) })),
+  })))
+  const staffRef = useRef(staff)
+  const enquiriesRef = useRef(enquiries)
+  const purchaseOrdersRef = useRef(purchaseOrders)
+  const enquiryId = screen === 'o21' ? searchParams.get('enquiryId') ?? undefined : undefined
+  const deliveredOrderPreview: Pick<CustomerOrder, 'orderNumber' | 'fulfillmentMethod' | 'events' | 'paymentStatus' | 'paymentMethod'> = {
+    orderNumber: 'PP-1042',
+    fulfillmentMethod: 'delivery',
+    events: [{
+      status: 'delivered',
+      createdAt: developmentPreviewDate(),
+      actorRole: 'pharmacy_owner',
+      actorName: 'Authorized pharmacy staff',
+      note: null,
+    }],
+    paymentStatus: 'pending',
+    paymentMethod: 'Cash on Delivery',
+  }
+
+  const previewApiFetch = useCallback(async (path: string, token: string, init: RequestInit = {}) => {
+    if (token !== DEVELOPMENT_PREVIEW_TOKEN) {
+      return developmentPreviewResponse({ error: 'Preview API rejected an unexpected token.' }, 401)
+    }
+
+    const method = (init.method ?? 'GET').toUpperCase()
+    const body = typeof init.body === 'string' ? JSON.parse(init.body) as Record<string, unknown> : {}
+
+    if (path === '/api/owner/suppliers' && method === 'GET') {
+      return developmentPreviewResponse(DEMO_SUPPLIERS.filter((supplier) => supplier.isActive))
+    }
+
+    if (path === '/api/medicines' && method === 'GET') {
+      return developmentPreviewResponse(DEVELOPMENT_PREVIEW_INVENTORY.map((medicine) => ({ ...medicine })))
+    }
+
+    if (path === '/api/owner/purchase-orders' && method === 'GET') {
+      return developmentPreviewResponse(purchaseOrdersRef.current.map((order) => ({ ...order })))
+    }
+
+    if (path === '/api/owner/purchase-orders' && method === 'POST') {
+      const supplierId = Number(body.supplierId)
+      const supplier = DEMO_SUPPLIERS.find((item) => item.id === supplierId && item.isActive)
+      const submittedLines = Array.isArray(body.lines)
+        ? body.lines.filter((line): line is Record<string, unknown> => typeof line === 'object' && line !== null)
+        : []
+      const resolvedLines = submittedLines.map((line, index) => {
+        const medicineId = Number(line.medicineId)
+        const medicine = DEVELOPMENT_PREVIEW_INVENTORY.find((item) => item.id === medicineId && item.available)
+        return medicine ? {
+          id: 96100 + index,
+          medicineId: medicine.id,
+          medicineName: medicine.name,
+          orderedQuantity: Number(line.orderedQuantity),
+          receivedQuantity: 0,
+          remainingQuantity: Number(line.orderedQuantity),
+          quotedUnitCost: Number(line.quotedUnitCost),
+        } satisfies PurchaseOrderLine : null
+      })
+      if (!supplier || resolvedLines.length === 0 || resolvedLines.some((line) => line === null)) {
+        return developmentPreviewResponse({ error: 'Choose a sample supplier and at least one valid medicine.' }, 400)
+      }
+      const now = developmentPreviewDate()
+      const id = Math.max(9600, ...purchaseOrdersRef.current.map(({ id: orderId }) => orderId)) + 1
+      const order: PurchaseOrderRecord = {
+        id,
+        orderNumber: `PO-GL-2026-${String(id).slice(-4)}`,
+        status: 'draft',
+        approvalStatus: 'not_submitted',
+        supplierId: supplier.id,
+        supplierName: supplier.name,
+        supplierPhone: supplier.phone,
+        supplierEmail: supplier.email,
+        createdAt: now,
+        submittedAt: null,
+        approvedAt: null,
+        rejectionReason: null,
+        lines: resolvedLines.filter((line): line is PurchaseOrderLine => line !== null),
+        receipts: [],
+      }
+      const nextOrders = [order, ...purchaseOrdersRef.current]
+      purchaseOrdersRef.current = nextOrders
+      setPurchaseOrders(nextOrders)
+      return developmentPreviewResponse(order, 201)
+    }
+
+    const purchaseOrderActionMatch = path.match(/^\/api\/owner\/purchase-orders\/(\d+)(?:\/(submit|approve|reject|cancel|receive))?$/)
+    if (purchaseOrderActionMatch && method !== 'GET') {
+      const orderId = Number(purchaseOrderActionMatch[1])
+      const action = purchaseOrderActionMatch[2]
+      const existing = purchaseOrdersRef.current.find(({ id }) => id === orderId)
+      if (!existing) return developmentPreviewResponse({ error: 'Preview purchase order was not found.' }, 404)
+      if (action === 'receive') {
+        return developmentPreviewResponse({ error: 'Receiving stock is unavailable in this read-only screen preview.' }, 400)
+      }
+      const now = developmentPreviewDate()
+      const updated: PurchaseOrderRecord = action === 'submit'
+        ? { ...existing, status: 'submitted', approvalStatus: 'pending', submittedAt: now }
+        : action === 'approve'
+          ? { ...existing, status: 'ordered', approvalStatus: 'approved', approvedAt: now }
+          : action === 'reject'
+            ? { ...existing, status: 'rejected', approvalStatus: 'rejected', rejectionReason: String(body.reason ?? 'Sample rejection') }
+            : action === 'cancel'
+              ? { ...existing, status: 'cancelled', approvalStatus: 'cancelled' }
+              : existing
+      const nextOrders = purchaseOrdersRef.current.map((order) => order.id === orderId ? updated : order)
+      purchaseOrdersRef.current = nextOrders
+      setPurchaseOrders(nextOrders)
+      return developmentPreviewResponse(updated)
+    }
+
+    if (path === '/api/owner/invoices' && method === 'GET') {
+      return developmentPreviewResponse(DEVELOPMENT_PREVIEW_INVOICES.map((invoice) => ({ ...invoice })))
+    }
+
+    const invoiceIdMatch = path.match(/^\/api\/owner\/invoices\/(\d+)$/)
+    if (invoiceIdMatch && method === 'GET') {
+      const invoiceId = Number(invoiceIdMatch[1])
+      const invoiceDetails = DEVELOPMENT_PREVIEW_INVOICE_DETAILS[invoiceId]
+        ?? DEVELOPMENT_PREVIEW_INVOICES.find(({ id }) => id === invoiceId)
+      return invoiceDetails
+        ? developmentPreviewResponse('taxBreakdown' in invoiceDetails
+          ? invoiceDetails
+          : developmentPreviewInvoiceDetail(invoiceDetails))
+        : developmentPreviewResponse({ error: 'No expanded sample invoice is available for this record.' }, 404)
+    }
+
+    if (path === '/api/owner/staff' && method === 'GET') {
+      return developmentPreviewResponse(staffRef.current.map((member) => ({ ...member })))
+    }
+
+    if (path === '/api/owner/staff' && method === 'POST') {
+      const role: StaffRole = body.role === 'inventory' || body.role === 'pharmacist' ? body.role : 'cashier'
+      const now = developmentPreviewDate()
+      const member: PharmacyStaffRecord = {
+        id: Math.max(9200, ...staffRef.current.map(({ id }) => id)) + 1,
+        fullName: String(body.fullName ?? 'New team member'),
+        email: String(body.email ?? 'new.staff@example.test'),
+        phone: typeof body.phone === 'string' && body.phone ? body.phone : null,
+        role,
+        isActive: true,
+        pharmacistRegistrationNumber: role === 'pharmacist' && typeof body.pharmacistRegistrationNumber === 'string'
+          ? body.pharmacistRegistrationNumber
+          : null,
+        credentialStatus: role === 'pharmacist' ? 'pending' : 'not_required',
+        credentialVerifiedAt: null,
+        credentialVerificationNote: null,
+        createdAt: now,
+        updatedAt: now,
+      }
+      const nextStaff = [member, ...staffRef.current]
+      staffRef.current = nextStaff
+      setStaff(nextStaff)
+      return developmentPreviewResponse(member, 201)
+    }
+
+    const staffIdMatch = path.match(/^\/api\/owner\/staff\/(\d+)$/)
+    if (staffIdMatch && method === 'PATCH') {
+      const staffId = Number(staffIdMatch[1])
+      const existing = staffRef.current.find(({ id }) => id === staffId)
+      if (!existing) return developmentPreviewResponse({ error: 'Preview staff account was not found.' }, 404)
+      const role: StaffRole = body.role === 'inventory' || body.role === 'pharmacist'
+        ? body.role
+        : body.role === 'cashier' ? 'cashier' : existing.role
+      const decision = body.credentialDecision
+      const credentialStatus = decision === 'verified'
+        ? 'verified'
+        : decision === 'rejected'
+          ? 'rejected'
+          : role !== existing.role && role === 'pharmacist'
+            ? 'pending'
+            : role === 'pharmacist' ? existing.credentialStatus : 'not_required'
+      const now = developmentPreviewDate()
+      const updated: PharmacyStaffRecord = {
+        ...existing,
+        fullName: typeof body.fullName === 'string' ? body.fullName : existing.fullName,
+        email: typeof body.email === 'string' ? body.email : existing.email,
+        phone: body.phone === null ? null : typeof body.phone === 'string' ? body.phone : existing.phone,
+        role,
+        isActive: typeof body.isActive === 'boolean' ? body.isActive : existing.isActive,
+        pharmacistRegistrationNumber: role === 'pharmacist'
+          ? typeof body.pharmacistRegistrationNumber === 'string'
+            ? body.pharmacistRegistrationNumber
+            : existing.pharmacistRegistrationNumber
+          : null,
+        credentialStatus,
+        credentialVerifiedAt: decision === 'verified'
+          ? now
+          : role !== existing.role || decision === 'rejected' ? null : existing.credentialVerifiedAt,
+        credentialVerificationNote: typeof body.credentialVerificationNote === 'string'
+          ? body.credentialVerificationNote
+          : role !== existing.role ? null : existing.credentialVerificationNote,
+        updatedAt: now,
+      }
+      const nextStaff = staffRef.current.map((member) => member.id === staffId ? updated : member)
+      staffRef.current = nextStaff
+      setStaff(nextStaff)
+      return developmentPreviewResponse(updated)
+    }
+
+    if (path === '/api/owner/medicine-enquiries' && method === 'GET') {
+      return developmentPreviewResponse(enquiriesRef.current.map(developmentEnquirySummary))
+    }
+
+    const enquiryIdMatch = path.match(/^\/api\/owner\/medicine-enquiries\/(\d+)$/)
+    if (enquiryIdMatch && method === 'GET') {
+      const item = enquiriesRef.current.find(({ id }) => id === Number(enquiryIdMatch[1]))
+      return item
+        ? developmentPreviewResponse({ ...item, messages: item.messages.map((message) => ({ ...message, attachments: [] })) })
+        : developmentPreviewResponse({ error: 'Preview enquiry was not found.' }, 404)
+    }
+
+    const replyMatch = path.match(/^\/api\/owner\/medicine-enquiries\/(\d+)\/messages$/)
+    if (replyMatch && method === 'POST') {
+      const enquiryRecordId = Number(replyMatch[1])
+      const existing = enquiriesRef.current.find(({ id }) => id === enquiryRecordId)
+      const message = typeof body.message === 'string' ? body.message.trim() : ''
+      if (!existing) return developmentPreviewResponse({ error: 'Preview enquiry was not found.' }, 404)
+      if (!message || message.length > 2000) return developmentPreviewResponse({ error: 'Enter a reply of 1 to 2000 characters.' }, 400)
+      const now = developmentPreviewDate()
+      const replyMessage: MedicineEnquiryMessage = {
+        id: Math.max(0, ...existing.messages.map(({ id }) => id)) + 1,
+        body: message,
+        senderRole: 'pharmacy_owner',
+        senderName: 'Greenleaf Community Pharmacy',
+        createdAt: now,
+        attachments: [],
+      }
+      const updated: MedicineEnquiry = {
+        ...existing,
+        status: 'answered',
+        updatedAt: now,
+        messages: [...existing.messages, replyMessage],
+      }
+      const nextEnquiries = enquiriesRef.current.map((item) => item.id === enquiryRecordId ? updated : item)
+      enquiriesRef.current = nextEnquiries
+      setEnquiries(nextEnquiries)
+      return developmentPreviewResponse(replyMessage, 201)
+    }
+
+    return developmentPreviewResponse({ error: `No development preview handler for ${method} ${path}.` }, 404)
+  }, [])
+
+  if (/^a0[1-5]$/.test(screen ?? '')) return <AdminDevelopmentPreview screen={screen as 'a01' | 'a02' | 'a03' | 'a04' | 'a05'} />
+  if (!['o20', 'o21', 'o27', 'o28', 'o29', 'o33'].includes(screen ?? '')) return <Navigate to="/__preview/o20" replace />
+  if (screen === 'o27' && searchParams.get('view') !== 'form') return <Navigate to="/__preview/o27?view=form" replace />
+  if (screen === 'o29' && searchParams.get('view') !== 'new') return <Navigate to="/__preview/o29?view=new" replace />
+
+  const isStaffScreen = screen === 'o20' || screen === 'o29'
+  const isAddingStaff = screen === 'o29' || (screen === 'o20' && searchParams.get('view') === 'new')
+  const title = screen === 'o33'
+    ? 'Delivery completed'
+    : screen === 'o27'
+      ? 'Create purchase order'
+      : screen === 'o28'
+        ? 'Invoices'
+        : isAddingStaff
+          ? 'Add staff member'
+          : isStaffScreen ? 'Staff & permissions' : enquiryId ? 'Customer enquiry' : 'Medicine enquiries'
+  const pagePath = screen === 'o20' ? '/__preview/o20' : screen === 'o29' ? '/__preview/o29' : screen === 'o27' ? '/__preview/o27' : screen === 'o28' ? '/__preview/o28' : screen === 'o33' ? '/__preview/o33' : '/__preview/o21'
+
+  return (
+    <div className="app-shell owner-app-shell dev-screen-preview">
+      <div className="app-frame owner-app-frame">
+        <main className="screen dashboard-screen">
+          <div className="dashboard-shell">
+            <aside className="sidebar">
+              <div className="brand-block">
+                <div className="brand-mark">P+</div>
+                <div><span className="brand-label">Pharma Plus</span><strong>Greenleaf Community Pharmacy</strong></div>
+              </div>
+              <nav className="sidebar-nav" aria-label="Development preview screens">
+                <NavLink end to="/__preview/o20" className={({ isActive }) => isActive ? 'sidebar-item active' : 'sidebar-item'}>
+                  <Users className="icon" aria-hidden="true" /><span>O20 Staff &amp; permissions</span>
+                </NavLink>
+                <NavLink to="/__preview/o21" className={({ isActive }) => isActive ? 'sidebar-item active' : 'sidebar-item'}>
+                  <MessageCircle className="icon" aria-hidden="true" /><span>O21 Customer enquiries</span>
+                </NavLink>
+                <NavLink to="/__preview/o27" className={({ isActive }) => isActive ? 'sidebar-item active' : 'sidebar-item'}>
+                  <Package className="icon" aria-hidden="true" /><span>O27 Purchase order</span>
+                </NavLink>
+                <NavLink to="/__preview/o28" className={({ isActive }) => isActive ? 'sidebar-item active' : 'sidebar-item'}>
+                  <ClipboardList className="icon" aria-hidden="true" /><span>O28 Invoices</span>
+                </NavLink>
+                <NavLink to="/__preview/o29" className={({ isActive }) => isActive ? 'sidebar-item active' : 'sidebar-item'}>
+                  <Users className="icon" aria-hidden="true" /><span>O29 Add staff</span>
+                </NavLink>
+                <NavLink to="/__preview/o33" className={({ isActive }) => isActive ? 'sidebar-item active' : 'sidebar-item'}>
+                  <Check className="icon" aria-hidden="true" /><span>O33 Delivery completed</span>
+                </NavLink>
+              </nav>
+            </aside>
+            <div className="dashboard-main">
+              <header className="dashboard-header">
+                <div><h2>{title}</h2><small>Development preview · sample data only</small></div>
+                <span className="dev-preview-badge">Local preview · no account or backend</span>
+              </header>
+              <div className="dashboard-route-content">
+                {screen === 'o33'
+                  ? <OwnerOrderDeliveredScreen order={deliveredOrderPreview} previewMode />
+                  : screen === 'o27'
+                  ? <PharmacyPurchaseOrdersScreen token={DEVELOPMENT_PREVIEW_TOKEN} canApprove apiFetch={previewApiFetch} previewMode />
+                  : screen === 'o28'
+                    ? <PharmacyFinanceScreen token={DEVELOPMENT_PREVIEW_TOKEN} view="invoices" apiFetch={previewApiFetch} />
+                    : isStaffScreen
+                      ? <StaffManagementScreen token={DEVELOPMENT_PREVIEW_TOKEN} apiFetch={previewApiFetch} basePath={pagePath} previewMode={screen === 'o29'} />
+                      : <PharmacyMedicineEnquiriesScreen
+                      token={DEVELOPMENT_PREVIEW_TOKEN}
+                      enquiryId={enquiryId}
+                      apiFetch={previewApiFetch}
+                      basePath={pagePath}
+                      previewMode
+                    />}
+              </div>
+            </div>
+          </div>
+          <nav className="owner-mobile-nav dev-preview-mobile-nav" aria-label="Development preview screens">
+            <NavLink end to="/__preview/o20" className={({ isActive }) => isActive ? 'owner-mobile-nav-item active' : 'owner-mobile-nav-item'}>
+              <span className="owner-mobile-nav-icon"><Users className="icon" /></span><span className="nav-label">O20 Staff</span>
+            </NavLink>
+            <NavLink to="/__preview/o21" className={({ isActive }) => isActive ? 'owner-mobile-nav-item active' : 'owner-mobile-nav-item'}>
+              <span className="owner-mobile-nav-icon"><MessageCircle className="icon" /></span><span className="nav-label">O21 Enquiries</span>
+            </NavLink>
+            <NavLink to="/__preview/o27" className={({ isActive }) => isActive ? 'owner-mobile-nav-item active' : 'owner-mobile-nav-item'}>
+              <span className="owner-mobile-nav-icon"><Package className="icon" /></span><span className="nav-label">O27 Purchase</span>
+            </NavLink>
+            <NavLink to="/__preview/o28" className={({ isActive }) => isActive ? 'owner-mobile-nav-item active' : 'owner-mobile-nav-item'}>
+              <span className="owner-mobile-nav-icon"><ClipboardList className="icon" /></span><span className="nav-label">O28 Invoices</span>
+            </NavLink>
+            <NavLink to="/__preview/o29" className={({ isActive }) => isActive ? 'owner-mobile-nav-item active' : 'owner-mobile-nav-item'}>
+              <span className="owner-mobile-nav-icon"><Users className="icon" /></span><span className="nav-label">O29 Staff</span>
+            </NavLink>
+            <NavLink to="/__preview/o33" className={({ isActive }) => isActive ? 'owner-mobile-nav-item active' : 'owner-mobile-nav-item'}>
+              <span className="owner-mobile-nav-icon"><Check className="icon" /></span><span className="nav-label">O33 Delivered</span>
+            </NavLink>
+          </nav>
+        </main>
+      </div>
+    </div>
+  )
+}
+
+type AdminOverview = {
+  accounts: Record<string, number>
+  pharmacies: number
+  pharmacyStatuses: Record<string, number>
+  reviewQueueCount: number
+  deliveredOrders: number
+  deliveredOrderValue: number
+  lowStock: Array<{ id: number; name: string; stock: number; reorderLevel: number; pharmacyName: string }>
+  recentOrders: Array<{ id: number; orderNumber: string; status: string; total: number; pharmacyName: string; createdAt: string }>
+  evidenceApprovalAvailable: boolean
+  evidenceApprovalBlocker: string | null
+}
+type AdminPharmacy = {
+  id: number
+  name: string
+  email: string | null
+  phone: string | null
+  address: string | null
+  city: string | null
+  state: string | null
+  approvalStatus: string
+  rejectionReason: string | null
+  registrationNumber: string | null
+  licenseNumber: string | null
+  licenseExpiryDate: string | null
+  authorizedPharmacistName: string | null
+  authorizedPharmacistRegistration: string | null
+  evidenceMimeType: string | null
+  evidenceFileSize: number | null
+  evidenceScanStatus: string | null
+  evidenceScannedAt: string | null
+  evidenceAvailable: boolean
+  approvalEligible: boolean
+  approvalBlocker: string | null
+  submittedAt: string | null
+}
+type AdminAuditEvent = {
+  id: number
+  action: string
+  entityType: string
+  pharmacyId: number | null
+  pharmacyName: string | null
+  actorName: string
+  createdAt: string
+}
+type AdminScreen = 'overview' | 'queue' | 'review' | 'directory' | 'audit'
 
 function AdminPage({ session, onSignOut }: { session: AccountSession; onSignOut: () => void }) {
-  const [data, setData] = useState<AdminOverview | null>(null)
-  const [pending, setPending] = useState<PendingPharmacy[]>([])
+  const [screen, setScreen] = useState<AdminScreen>('overview')
+  const [overview, setOverview] = useState<AdminOverview | null>(null)
+  const [pharmacies, setPharmacies] = useState<AdminPharmacy[]>([])
+  const [selectedPharmacy, setSelectedPharmacy] = useState<AdminPharmacy | null>(null)
+  const [selectedPharmacyId, setSelectedPharmacyId] = useState<number | null>(null)
+  const [auditEvents, setAuditEvents] = useState<AdminAuditEvent[]>([])
+  const [auditType, setAuditType] = useState<'all' | 'reviews' | 'access'>('all')
+  const [queueStatus, setQueueStatus] = useState('pending')
+  const [directoryStatus, setDirectoryStatus] = useState('all')
+  const [directorySearch, setDirectorySearch] = useState('')
+  const [decisionReason, setDecisionReason] = useState('')
+  const [loading, setLoading] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [message, setMessage] = useState('')
   const [error, setError] = useState('')
-  useEffect(() => { void Promise.all([authenticatedApiFetch('/api/admin/overview', session.token), authenticatedApiFetch('/api/admin/pharmacies/pending', session.token)]).then(async ([overviewResponse, pendingResponse]) => { const result = await overviewResponse.json(); const applications = await pendingResponse.json(); if (!overviewResponse.ok) throw new Error(result.error); if (!pendingResponse.ok) throw new Error(applications.error); setData(result); setPending(applications) }).catch((reason) => setError(reason instanceof Error ? reason.message : 'Could not load administration data.')) }, [session.token])
-  const decide = async (id: number, decision: 'approved' | 'rejected' | 'revoked') => { const reason = decision === 'approved' ? '' : window.prompt(`Reason for ${decision}:`) || ''; if (decision !== 'approved' && !reason) return; const response = await authenticatedApiFetch(`/api/admin/pharmacies/${id}/decision`, session.token, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ decision, reason }) }); if (!response.ok) { const result = await response.json(); setError(result.error || 'Decision failed.'); return }; setPending((items) => items.filter((item) => item.id !== id)) }
-  return <main className="admin-page"><header className="admin-header"><div><div className="brand-mark">P+</div><h1>Administration</h1><p>Platform-wide pharmacy operations</p></div><button className="quiet-action" onClick={onSignOut}><LogOut className="icon" /> Sign out</button></header>{error && <p className="auth-error">{error}</p>}{!data ? <p>Loading dashboard…</p> : <><section className="admin-stats"><article><span>Customers</span><strong>{data.accounts.customer || 0}</strong></article><article><span>Pharmacy owners</span><strong>{data.accounts.pharmacy_owner || 0}</strong></article><article><span>Pharmacies</span><strong>{data.pharmacies}</strong></article><article><span>Delivered revenue</span><strong>₹{data.revenue.toFixed(2)}</strong></article></section><section className="admin-review-panel"><h2>Pharmacy applications</h2>{pending.length ? pending.map((item) => <article className="admin-application" key={item.id}><div><h3>{item.name}</h3><p>{item.city || 'Location pending'} · status: <strong>{item.approvalStatus}</strong></p><p>Registration: {item.registrationNumber || '—'} · License: {item.licenseNumber || item.drugLicenseNumber || '—'}</p><p>Authorized pharmacist: {item.authorizedPharmacistName || '—'} ({item.authorizedPharmacistRegistration || '—'})</p>{item.evidenceUrl && <a href={item.evidenceUrl} target="_blank" rel="noreferrer">Open evidence link</a>}{item.rejectionReason && <p className="owner-form-error">Reason: {item.rejectionReason}</p>}</div><div className="admin-application-actions"><button className="primary-cta dark" onClick={() => void decide(item.id, 'approved')}>Approve</button><button className="quiet-action danger-action" onClick={() => void decide(item.id, 'rejected')}>Reject</button><button className="quiet-action" onClick={() => void decide(item.id, 'revoked')}>Revoke</button></div></article>) : <p>No pending pharmacy applications.</p>}</section><section className="admin-grid"><article><h2>Low-stock inventory</h2>{data.lowStock.length ? data.lowStock.map((item) => <p key={item.id}><strong>{item.name}</strong> — {item.stock}/{item.reorderLevel} · {item.pharmacyName}</p>) : <p>All active inventory is above its reorder level.</p>}</article><article><h2>Recent orders</h2>{data.recentOrders.map((order) => <p key={order.id}><strong>{order.orderNumber}</strong> — {order.status} · ₹{order.total.toFixed(2)}</p>)}</article></section></>}</main>
+  const refreshOverview = useCallback(async () => {
+    const response = await authenticatedApiFetch('/api/admin/overview', session.token)
+    const result = await response.json() as AdminOverview & { error?: string }
+    if (!response.ok) throw new Error(result.error || 'Could not load the admin overview.')
+    setOverview(result)
+  }, [session.token])
+  const loadPharmacies = useCallback(async (status: string, search = '') => {
+    const query = new URLSearchParams({ status, ...(search ? { search } : {}) })
+    const response = await authenticatedApiFetch(`/api/admin/pharmacies?${query}`, session.token)
+    const result = await response.json() as { items?: AdminPharmacy[]; error?: string }
+    if (!response.ok) throw new Error(result.error || 'Could not load pharmacy records.')
+    setPharmacies(result.items ?? [])
+  }, [session.token])
+  const loadSelectedPharmacy = useCallback(async (id: number) => {
+    const response = await authenticatedApiFetch(`/api/admin/pharmacies/${id}`, session.token)
+    const result = await response.json() as AdminPharmacy & { error?: string }
+    if (!response.ok) throw new Error(result.error || 'Could not load the selected pharmacy.')
+    setSelectedPharmacy(result)
+  }, [session.token])
+  const loadAudit = useCallback(async (type: 'all' | 'reviews' | 'access') => {
+    const response = await authenticatedApiFetch(`/api/admin/audit?type=${type}&limit=50`, session.token)
+    const result = await response.json() as { events?: AdminAuditEvent[]; error?: string }
+    if (!response.ok) throw new Error(result.error || 'Could not load the audit history.')
+    setAuditEvents(result.events ?? [])
+  }, [session.token])
+
+  useEffect(() => {
+    let cancelled = false
+    const load = async () => {
+      setLoading(true)
+      setError('')
+      try {
+        if (screen === 'overview') await refreshOverview()
+        if (screen === 'queue') await loadPharmacies(queueStatus)
+        if (screen === 'directory') await loadPharmacies(directoryStatus, directorySearch)
+        if (screen === 'review' && selectedPharmacyId) await loadSelectedPharmacy(selectedPharmacyId)
+        if (screen === 'audit') await loadAudit(auditType)
+      } catch (reason) {
+        if (!cancelled) setError(reason instanceof Error ? reason.message : 'Could not load administration data.')
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    }
+    void load()
+    return () => { cancelled = true }
+  }, [screen, queueStatus, directoryStatus, directorySearch, selectedPharmacyId, auditType, session.token, refreshOverview, loadPharmacies, loadSelectedPharmacy, loadAudit])
+
+  const openReview = (id: number) => {
+    setSelectedPharmacyId(id)
+    setSelectedPharmacy(null)
+    setScreen('review')
+    setMessage('')
+  }
+  const downloadEvidence = async () => {
+    if (!selectedPharmacy) return
+    setError('')
+    try {
+      const response = await authenticatedApiFetch(`/api/admin/pharmacies/${selectedPharmacy.id}/evidence`, session.token)
+      if (!response.ok) {
+        const result = await response.json() as { error?: string }
+        throw new Error(result.error || 'Secure evidence could not be opened.')
+      }
+      const objectUrl = URL.createObjectURL(await response.blob())
+      const link = document.createElement('a')
+      link.href = objectUrl
+      link.download = `pharmacy-${selectedPharmacy.id}-verification`
+      link.click()
+      URL.revokeObjectURL(objectUrl)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Secure evidence could not be opened.')
+    }
+  }
+  const decide = async (decision: 'approved' | 'rejected' | 'revoked') => {
+    if (!selectedPharmacy) return
+    if (decision !== 'approved' && decisionReason.trim().length < 3) {
+      setError('Enter a decision reason of at least 3 characters.')
+      return
+    }
+    setSaving(true)
+    setError('')
+    try {
+      const response = await authenticatedApiFetch(`/api/admin/pharmacies/${selectedPharmacy.id}/decision`, session.token, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ decision, ...(decision === 'approved' ? {} : { reason: decisionReason.trim() }) }),
+      })
+      const result = await response.json() as { error?: string }
+      if (!response.ok) throw new Error(result.error || 'The pharmacy decision was not recorded.')
+      setMessage(`Decision recorded: ${decision}.`)
+      setDecisionReason('')
+      setSelectedPharmacyId(null)
+      setSelectedPharmacy(null)
+      setScreen('queue')
+      await refreshOverview()
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'The pharmacy decision was not recorded.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const screens: Array<{ id: AdminScreen; label: string; icon: LucideIcon }> = [
+    { id: 'overview', label: 'Dashboard', icon: Home },
+    { id: 'queue', label: 'Review queue', icon: ClipboardList },
+    { id: 'directory', label: 'Pharmacies', icon: Store },
+    { id: 'audit', label: 'Audit history', icon: ShieldCheck },
+  ]
+  return (
+    <main className="admin-page">
+      <header className="admin-header">
+        <div className="admin-brand"><div className="brand-mark">P+</div><div><h1>Administration</h1><p>Verified marketplace operations</p></div></div>
+        <button className="quiet-action" onClick={onSignOut}><LogOut className="icon" /> Sign out</button>
+      </header>
+      <nav className="admin-nav" aria-label="Administration workspace">
+        {screens.map(({ id, label, icon: Icon }) => (
+          <button type="button" className={screen === id ? 'active' : ''} key={id} onClick={() => { setScreen(id); setError(''); setMessage('') }}>
+            <Icon className="icon" />{label}
+          </button>
+        ))}
+      </nav>
+      {message && <p className="admin-notice" role="status">{message}</p>}
+      {error && <p className="auth-error" role="alert">{error}</p>}
+      {loading && <p className="admin-loading">Loading verified administration data…</p>}
+
+      {screen === 'overview' && overview && (
+        <section className="admin-content" aria-labelledby="admin-dashboard-title">
+          <div className="admin-title-row"><div><span className="admin-eyebrow">A01 · Overview</span><h2 id="admin-dashboard-title">Marketplace dashboard</h2><p>Live totals from the platform database.</p></div><button className="quiet-action" type="button" onClick={() => void refreshOverview().catch((reason) => setError(String(reason)))}><RefreshCw className="icon" /> Refresh</button></div>
+          <div className="admin-stats">
+            <article><span>Pharmacy review queue</span><strong>{overview.reviewQueueCount}</strong><small>Pending applications</small></article>
+            <article><span>Approved pharmacies</span><strong>{overview.pharmacyStatuses.approved || 0}</strong><small>Marketplace status</small></article>
+            <article><span>Registered accounts</span><strong>{Object.values(overview.accounts).reduce((sum, count) => sum + count, 0)}</strong><small>{overview.accounts.admin || 0} admin accounts</small></article>
+            <article><span>Delivered order value</span><strong>₹{overview.deliveredOrderValue.toFixed(2)}</strong><small>Not payment settlement</small></article>
+          </div>
+          {!overview.evidenceApprovalAvailable && <p className="admin-blocker"><ShieldCheck className="icon" />{overview.evidenceApprovalBlocker || 'Evidence approval is unavailable.'}</p>}
+          <div className="admin-grid">
+            <article><div className="admin-card-heading"><h3>Pharmacy applications</h3><button type="button" className="admin-inline-action" onClick={() => setScreen('queue')}>Open queue <ArrowUpRight className="icon" /></button></div>
+              <div className="admin-status-list">{['pending', 'approved', 'rejected', 'revoked'].map((status) => <div key={status}><span>{status}</span><strong>{overview.pharmacyStatuses[status] || 0}</strong></div>)}</div>
+            </article>
+            <article><h3>Low-stock inventory</h3>{overview.lowStock.length ? overview.lowStock.map((item) => <p className="admin-data-row" key={item.id}><strong>{item.name}</strong><span>{item.stock}/{item.reorderLevel} · {item.pharmacyName}</span></p>) : <p className="admin-empty">No low-stock records.</p>}</article>
+            <article className="admin-orders-card"><h3>Recent orders</h3>{overview.recentOrders.length ? overview.recentOrders.map((order) => <p className="admin-data-row" key={order.id}><strong>{order.orderNumber}</strong><span>{order.status} · ₹{order.total.toFixed(2)} · {order.pharmacyName}</span></p>) : <p className="admin-empty">No order records.</p>}</article>
+          </div>
+        </section>
+      )}
+
+      {screen === 'queue' && (
+        <section className="admin-content" aria-labelledby="admin-queue-title">
+          <div className="admin-title-row"><div><span className="admin-eyebrow">A02 · Applications</span><h2 id="admin-queue-title">Pharmacy review queue</h2><p>Open an application to inspect evidence and record an authorized decision.</p></div><label className="admin-filter">Application status<select value={queueStatus} onChange={(event) => setQueueStatus(event.target.value)}><option value="pending">Pending</option><option value="approved">Approved</option><option value="rejected">Rejected</option><option value="revoked">Revoked</option><option value="all">All statuses</option></select></label></div>
+          <div className="admin-record-list">{pharmacies.map((item) => <article className="admin-record" key={item.id}><div><div className="admin-record-heading"><h3>{item.name}</h3><span className={`admin-status-pill ${item.approvalStatus}`}>{item.approvalStatus}</span></div><p>{[item.city, item.state].filter(Boolean).join(', ') || 'Location not provided'} · submitted {item.submittedAt ? new Date(item.submittedAt).toLocaleDateString() : 'date unavailable'}</p><p>{item.licenseNumber ? `License ${item.licenseNumber}` : 'License details incomplete'} · {item.evidenceAvailable ? 'Evidence scanned' : 'Evidence unavailable'}</p></div><button type="button" className="primary-cta dark" onClick={() => openReview(item.id)}>Open review <ArrowUpRight className="icon" /></button></article>)}{!pharmacies.length && !loading && <p className="admin-empty">No applications match this status.</p>}</div>
+        </section>
+      )}
+
+      {screen === 'review' && (
+        <section className="admin-content" aria-labelledby="admin-review-title">
+          <div className="admin-title-row"><div><span className="admin-eyebrow">A03 · Secure decision</span><h2 id="admin-review-title">Review pharmacy application</h2><p>Approval is unavailable until current license details and scanned private evidence are verified.</p></div><button type="button" className="quiet-action" onClick={() => setScreen('queue')}><ArrowLeft className="icon" /> Back to queue</button></div>
+          {selectedPharmacy && <div className="admin-review-layout">
+            <article className="admin-detail-card"><div className="admin-record-heading"><h3>{selectedPharmacy.name}</h3><span className={`admin-status-pill ${selectedPharmacy.approvalStatus}`}>{selectedPharmacy.approvalStatus}</span></div>
+              <dl className="admin-detail-list">
+                <div><dt>Registration</dt><dd>{selectedPharmacy.registrationNumber || 'Not provided'}</dd></div>
+                <div><dt>Drug license</dt><dd>{selectedPharmacy.licenseNumber || 'Not provided'}</dd></div>
+                <div><dt>License expiry</dt><dd>{selectedPharmacy.licenseExpiryDate || 'Not provided'}</dd></div>
+                <div><dt>Authorized pharmacist</dt><dd>{selectedPharmacy.authorizedPharmacistName || 'Not provided'}</dd></div>
+                <div><dt>Pharmacist registration</dt><dd>{selectedPharmacy.authorizedPharmacistRegistration || 'Not provided'}</dd></div>
+                <div><dt>Evidence</dt><dd>{selectedPharmacy.evidenceAvailable ? `${selectedPharmacy.evidenceMimeType || 'Document'} · scanned ${selectedPharmacy.evidenceScannedAt ? new Date(selectedPharmacy.evidenceScannedAt).toLocaleString() : ''}` : 'No verified document'}</dd></div>
+                <div><dt>Contact</dt><dd>{selectedPharmacy.email || 'Email unavailable'}{selectedPharmacy.phone ? ` · ${selectedPharmacy.phone}` : ''}</dd></div>
+              </dl>
+              {selectedPharmacy.evidenceAvailable && <button type="button" className="quiet-action" onClick={() => void downloadEvidence()}>Download secure evidence <ArrowUpRight className="icon" /></button>}
+              {!selectedPharmacy.approvalEligible && <p className="admin-blocker"><ShieldCheck className="icon" />{selectedPharmacy.approvalBlocker || 'Approval requirements are not met.'}</p>}
+              {selectedPharmacy.rejectionReason && <p className="admin-decision-note">Previous decision: {selectedPharmacy.rejectionReason}</p>}
+            </article>
+            <article className="admin-decision-card"><h3>Record decision</h3><p>Rejection and revocation require an audit note. The server independently validates approval eligibility.</p>
+              <label>Decision note<textarea value={decisionReason} onChange={(event) => setDecisionReason(event.target.value)} maxLength={500} placeholder="Required for rejection or revocation" /></label>
+              <div className="admin-decision-actions"><button type="button" className="primary-cta dark" disabled={saving || !selectedPharmacy.approvalEligible} onClick={() => void decide('approved')}>Approve pharmacy</button><button type="button" className="quiet-action danger-action" disabled={saving} onClick={() => void decide('rejected')}>Reject application</button>{selectedPharmacy.approvalStatus === 'approved' && <button type="button" className="quiet-action danger-action" disabled={saving} onClick={() => void decide('revoked')}>Revoke approval</button>}</div>
+            </article>
+          </div>}
+          {!selectedPharmacy && !loading && <p className="admin-empty">Select an application from the review queue to inspect it.</p>}
+        </section>
+      )}
+
+      {screen === 'directory' && (
+        <section className="admin-content" aria-labelledby="admin-directory-title">
+          <div className="admin-title-row"><div><span className="admin-eyebrow">A04 · Marketplace</span><h2 id="admin-directory-title">Pharmacy directory</h2><p>Search real pharmacy records and inspect their approval state.</p></div><div className="admin-directory-filters"><label className="admin-filter">Status<select value={directoryStatus} onChange={(event) => setDirectoryStatus(event.target.value)}><option value="all">All pharmacies</option><option value="pending">Pending</option><option value="approved">Approved</option><option value="rejected">Rejected</option><option value="revoked">Revoked</option></select></label><label className="admin-search"><Search className="icon" /><input value={directorySearch} onChange={(event) => setDirectorySearch(event.target.value)} placeholder="Search name, city, email" /></label></div></div>
+          <div className="admin-record-list">{pharmacies.map((item) => <article className="admin-record" key={item.id}><div><div className="admin-record-heading"><h3>{item.name}</h3><span className={`admin-status-pill ${item.approvalStatus}`}>{item.approvalStatus}</span></div><p>{[item.address, item.city, item.state].filter(Boolean).join(', ') || 'Address not provided'}</p><p>{item.email || 'Email unavailable'}{item.phone ? ` · ${item.phone}` : ''}</p></div><button type="button" className="quiet-action" onClick={() => openReview(item.id)}>View details <ArrowUpRight className="icon" /></button></article>)}{!pharmacies.length && !loading && <p className="admin-empty">No pharmacies match this search.</p>}</div>
+        </section>
+      )}
+
+      {screen === 'audit' && (
+        <section className="admin-content" aria-labelledby="admin-audit-title">
+          <div className="admin-title-row"><div><span className="admin-eyebrow">A05 · Accountability</span><h2 id="admin-audit-title">Audit history</h2><p>Recorded review and evidence-access events only. Sensitive document contents are never included.</p></div><label className="admin-filter">Event category<select value={auditType} onChange={(event) => {
+            const value = event.target.value
+            if (value === 'all' || value === 'reviews' || value === 'access') setAuditType(value)
+          }}><option value="all">All supported events</option><option value="reviews">Review decisions</option><option value="access">Admin and evidence access</option></select></label></div>
+          <div className="admin-audit-list">{auditEvents.map((event) => <article className="admin-audit-event" key={event.id}><span className="admin-audit-icon"><ShieldCheck className="icon" /></span><div><h3>{event.action.replaceAll('_', ' ')}</h3><p>{event.pharmacyName || (event.entityType === 'admin' ? 'Administrator access' : 'Platform event')} · {event.actorName}</p></div><time dateTime={event.createdAt}>{new Date(event.createdAt).toLocaleString()}</time></article>)}{!auditEvents.length && !loading && <p className="admin-empty">No recorded events for this filter.</p>}</div>
+        </section>
+      )}
+    </main>
+  )
+}
+
+function AdminDevelopmentPreview({ screen: initialScreen }: { screen: 'a01' | 'a02' | 'a03' | 'a04' | 'a05' }) {
+  const [activeScreen, setActiveScreen] = useState(initialScreen)
+  const [records, setRecords] = useState<AdminPharmacy[]>(() => [
+    {
+      id: 8801,
+      name: 'Greenleaf Community Pharmacy',
+      email: 'greenleaf.owner@example.test',
+      phone: '+91 90000 21001',
+      address: '14 Lake Road',
+      city: 'Chennai',
+      state: 'Tamil Nadu',
+      approvalStatus: 'pending',
+      rejectionReason: null,
+      registrationNumber: 'REG-DEMO-2401',
+      licenseNumber: 'DL-DEMO-1142',
+      licenseExpiryDate: '2027-12-31',
+      authorizedPharmacistName: 'Malar Krishnan',
+      authorizedPharmacistRegistration: 'PH-DEMO-0712',
+      evidenceMimeType: 'application/pdf',
+      evidenceFileSize: 248_120,
+      evidenceScanStatus: 'clean',
+      evidenceScannedAt: developmentPreviewDate(52),
+      evidenceAvailable: true,
+      approvalEligible: true,
+      approvalBlocker: null,
+      submittedAt: developmentPreviewDate(85),
+    },
+    {
+      id: 8802,
+      name: 'Sunrise Rural Pharmacy',
+      email: 'sunrise.owner@example.test',
+      phone: '+91 90000 21002',
+      address: '2 Market Street',
+      city: 'Vellore',
+      state: 'Tamil Nadu',
+      approvalStatus: 'pending',
+      rejectionReason: null,
+      registrationNumber: null,
+      licenseNumber: 'DL-DEMO-2210',
+      licenseExpiryDate: '2027-06-30',
+      authorizedPharmacistName: 'Ravi Demo',
+      authorizedPharmacistRegistration: null,
+      evidenceMimeType: null,
+      evidenceFileSize: null,
+      evidenceScanStatus: null,
+      evidenceScannedAt: null,
+      evidenceAvailable: false,
+      approvalEligible: false,
+      approvalBlocker: 'Required registration details and scanned evidence are missing.',
+      submittedAt: developmentPreviewDate(1440),
+    },
+  ])
+  const [selectedId, setSelectedId] = useState(8801)
+  const [reason, setReason] = useState('')
+  const [message, setMessage] = useState('')
+  const [audit, setAudit] = useState<AdminAuditEvent[]>([
+    { id: 1, action: 'admin_login', entityType: 'admin', pharmacyId: null, pharmacyName: null, actorName: 'Preview Administrator', createdAt: developmentPreviewDate(15) },
+    { id: 2, action: 'pharmacy_verification_submitted', entityType: 'pharmacy', pharmacyId: 8801, pharmacyName: 'Greenleaf Community Pharmacy', actorName: 'Preview Owner', createdAt: developmentPreviewDate(85) },
+    { id: 3, action: 'pharmacy_evidence_viewed', entityType: 'pharmacy', pharmacyId: 8801, pharmacyName: 'Greenleaf Community Pharmacy', actorName: 'Preview Administrator', createdAt: developmentPreviewDate(50) },
+  ])
+  const selected = records.find(({ id }) => id === selectedId) ?? null
+  const nav: Array<{ id: 'a01' | 'a02' | 'a03' | 'a04' | 'a05'; label: string }> = [
+    { id: 'a01', label: 'Dashboard' },
+    { id: 'a02', label: 'Review queue' },
+    { id: 'a03', label: 'Application review' },
+    { id: 'a04', label: 'Pharmacies' },
+    { id: 'a05', label: 'Audit history' },
+  ]
+  const decidePreview = (decision: 'approved' | 'rejected') => {
+    if (!selected) return
+    if (decision === 'approved' && !selected.approvalEligible) return
+    if (decision === 'rejected' && reason.trim().length < 3) {
+      setMessage('Add a short reason before recording a rejection.')
+      return
+    }
+    const now = new Date().toISOString()
+    const updated = records.map((item) => item.id === selected.id
+      ? { ...item, approvalStatus: decision, rejectionReason: decision === 'rejected' ? reason.trim() : null }
+      : item)
+    setRecords(updated)
+    setAudit((events) => [{
+      id: Math.max(0, ...events.map(({ id }) => id)) + 1,
+      action: `pharmacy_${decision}`,
+      entityType: 'pharmacy',
+      pharmacyId: selected.id,
+      pharmacyName: selected.name,
+      actorName: 'Preview Administrator',
+      createdAt: now,
+    }, ...events])
+    setMessage(`Sample interaction only: ${decision} recorded in local preview state.`)
+    setReason('')
+  }
+  const activeTitle = nav.find(({ id }) => id === activeScreen)?.label ?? 'Dashboard'
+
+  return (
+    <main className="admin-page admin-preview-page">
+      <header className="admin-header"><div className="admin-brand"><div className="brand-mark">P+</div><div><h1>Administration</h1><p>Verified marketplace operations</p></div></div><span className="dev-preview-badge">Local preview · illustrative data only</span></header>
+      <nav className="admin-nav" aria-label="Admin screen previews">
+        {nav.map(({ id, label }) => <button type="button" className={activeScreen === id ? 'active' : ''} key={id} onClick={() => { setActiveScreen(id); setMessage('') }}>{label}</button>)}
+      </nav>
+      {message && <p className="admin-notice" role="status">{message}</p>}
+
+      {activeScreen === 'a01' && <section className="admin-content"><div className="admin-title-row"><div><span className="admin-eyebrow">A01 · Overview</span><h2>Marketplace dashboard</h2><p>These figures are intentionally illustrative and are not live account data.</p></div></div>
+        <div className="admin-stats"><article><span>Review queue</span><strong>{records.filter(({ approvalStatus }) => approvalStatus === 'pending').length}</strong><small>Local preview records</small></article><article><span>Approved pharmacies</span><strong>{records.filter(({ approvalStatus }) => approvalStatus === 'approved').length}</strong><small>Sample status</small></article><article><span>Pharmacy records</span><strong>{records.length}</strong><small>Isolated mock data</small></article><article><span>Audit events</span><strong>{audit.length}</strong><small>Preview interactions</small></article></div>
+        <div className="admin-grid"><article><h3>Review activity</h3><p className="admin-data-row"><strong>Pending evidence review</strong><span>2 sample applications</span></p><p className="admin-data-row"><strong>Scanner status</strong><span>Preview only · not connected</span></p></article><article><h3>Recent activity</h3>{audit.slice(0, 3).map((event) => <p className="admin-data-row" key={event.id}><strong>{event.action.replaceAll('_', ' ')}</strong><span>{event.pharmacyName || 'Admin access'}</span></p>)}</article></div>
+      </section>}
+
+      {activeScreen === 'a02' && <section className="admin-content"><div className="admin-title-row"><div><span className="admin-eyebrow">A02 · Queue</span><h2>Pharmacy applications</h2><p>Open a sample application to inspect its supported verification state.</p></div></div><div className="admin-record-list">{records.map((item) => <article className="admin-record" key={item.id}><div><div className="admin-record-heading"><h3>{item.name}</h3><span className={`admin-status-pill ${item.approvalStatus}`}>{item.approvalStatus}</span></div><p>{item.city}, {item.state} · submitted {new Date(item.submittedAt || '').toLocaleDateString()}</p><p>{item.approvalEligible ? 'Current license and scanned evidence available' : 'Incomplete evidence · approval blocked'}</p></div><button type="button" className="primary-cta dark" onClick={() => { setSelectedId(item.id); setActiveScreen('a03') }}>Open review</button></article>)}</div></section>}
+
+      {activeScreen === 'a03' && <section className="admin-content"><div className="admin-title-row"><div><span className="admin-eyebrow">A03 · Secure review</span><h2>Application review</h2><p>Sample decision interactions update only this browser preview.</p></div><label className="admin-filter">Select sample<select value={selectedId} onChange={(event) => setSelectedId(Number(event.target.value))}>{records.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}</select></label></div>
+        {selected && <div className="admin-review-layout"><article className="admin-detail-card"><div className="admin-record-heading"><h3>{selected.name}</h3><span className={`admin-status-pill ${selected.approvalStatus}`}>{selected.approvalStatus}</span></div><dl className="admin-detail-list"><div><dt>Registration</dt><dd>{selected.registrationNumber || 'Not provided'}</dd></div><div><dt>Drug license</dt><dd>{selected.licenseNumber || 'Not provided'}</dd></div><div><dt>License expiry</dt><dd>{selected.licenseExpiryDate || 'Not provided'}</dd></div><div><dt>Authorized pharmacist</dt><dd>{selected.authorizedPharmacistName || 'Not provided'} · {selected.authorizedPharmacistRegistration || 'registration missing'}</dd></div><div><dt>Evidence</dt><dd>{selected.evidenceAvailable ? 'Encrypted storage · clean scan (illustrative)' : 'No verified document'}</dd></div></dl><p className="admin-blocker"><ShieldCheck className="icon" />Evidence file access is disabled in this mock preview. No document is provided.</p>{!selected.approvalEligible && <p className="admin-blocker">{selected.approvalBlocker}</p>}</article><article className="admin-decision-card"><h3>Record decision</h3><p>Approval is guarded by eligibility. Rejection needs a reason.</p><label>Decision note<textarea value={reason} onChange={(event) => setReason(event.target.value)} maxLength={500} placeholder="Required for rejection" /></label><div className="admin-decision-actions"><button type="button" className="primary-cta dark" disabled={!selected.approvalEligible || selected.approvalStatus === 'approved'} onClick={() => decidePreview('approved')}>Approve sample</button><button type="button" className="quiet-action danger-action" disabled={selected.approvalStatus === 'rejected'} onClick={() => decidePreview('rejected')}>Reject sample</button></div></article></div>}
+      </section>}
+
+      {activeScreen === 'a04' && <section className="admin-content"><div className="admin-title-row"><div><span className="admin-eyebrow">A04 · Directory</span><h2>Pharmacy directory</h2><p>Names and statuses are local sample records, not production data.</p></div></div><div className="admin-record-list">{records.map((item) => <article className="admin-record" key={item.id}><div><div className="admin-record-heading"><h3>{item.name}</h3><span className={`admin-status-pill ${item.approvalStatus}`}>{item.approvalStatus}</span></div><p>{item.address} · {item.city}, {item.state}</p><p>{item.email} · {item.phone}</p></div><button type="button" className="quiet-action" onClick={() => { setSelectedId(item.id); setActiveScreen('a03') }}>View review</button></article>)}</div></section>}
+
+      {activeScreen === 'a05' && <section className="admin-content"><div className="admin-title-row"><div><span className="admin-eyebrow">A05 · Audit</span><h2>Audit history</h2><p>Only sample events generated in this preview are shown.</p></div></div><div className="admin-audit-list">{audit.map((event) => <article className="admin-audit-event" key={event.id}><span className="admin-audit-icon"><ShieldCheck className="icon" /></span><div><h3>{event.action.replaceAll('_', ' ')}</h3><p>{event.pharmacyName || 'Administrator access'} · {event.actorName}</p></div><time>{new Date(event.createdAt).toLocaleString()}</time></article>)}</div></section>}
+      <footer className="admin-preview-footer"><strong>{activeTitle}</strong> · No API calls, account changes, or database records are created by this preview.</footer>
+    </main>
+  )
 }
 
 function DashboardPage({
   ownerSession,
   onCatalogChange,
+  onPharmacyNameChange,
   onSignOut,
 }: {
   ownerSession: OwnerSession
   onCatalogChange: () => void
+  onPharmacyNameChange: (name: string) => void
   onSignOut: () => void
 }) {
-  const { section, orderId } = useParams()
+  const { section, orderId, orderView, enquiryId } = useParams()
   const navigate = useNavigate()
   const location = useLocation()
   const shouldReduceMotion = useReducedMotion()
   const moreButtonRef = useRef<HTMLButtonElement>(null)
-  const moreDialogRef = useRef<HTMLElement>(null)
   const isOwner = ownerSession.user.role === 'pharmacy_owner'
   const staffHomeSection = ownerSession.user.staffRole === 'inventory'
     ? 'medicines'
     : ownerSession.user.staffRole === 'pharmacist' ? 'prescriptions' : 'pos'
   const defaultSection = isOwner ? 'home' : staffHomeSection
-  const activeSection = orderId ? 'orders' : section ?? defaultSection
+  const activeSection = orderId ? 'orders' : enquiryId ? 'medicine-enquiries' : section ?? defaultSection
   const visibleSidebarItems = isOwner
     ? sidebarItems
     : sidebarItems.filter(({ label }) => {
       if (ownerSession.user.staffRole === 'cashier') return label === 'POS'
-      if (ownerSession.user.staffRole === 'inventory') return ['Inventory', 'Suppliers', 'Purchases'].includes(label)
+      if (ownerSession.user.staffRole === 'inventory') return ['Inventory', 'Suppliers', 'Purchases', 'Stock alerts'].includes(label)
       return ['POS', 'Prescriptions', 'Medicine enquiries'].includes(label)
     })
   const mobilePrimaryItems = visibleSidebarItems.filter(({ section: itemSection }) => mobilePrimarySections.has(itemSection))
-  const moreItems = visibleSidebarItems.filter(({ group }) => group)
-  const moreBusinessItems = moreItems.filter(({ group }) => group === 'business')
-  const moreClinicalItems = moreItems.filter(({ group }) => group === 'clinical')
-  const [openedMoreAt, setOpenedMoreAt] = useState<string | null>(null)
-  const isMoreMenuOpen = openedMoreAt === location.pathname
-  const moreSectionActive = moreItems.some(({ section: itemSection }) => itemSection === activeSection)
+  const accessibleSections = new Set([
+    ...visibleSidebarItems.map(({ section: itemSection }) => itemSection),
+    ...(isOwner ? ['invoices'] : []),
+  ])
+  const moreWorkspaceItems: OwnerMoreEntry[] = [
+    {
+      label: 'Business settings',
+      description: 'Delivery, pickup and payment settings',
+      icon: Settings,
+      links: [{ label: 'Open settings', section: 'settings' }],
+    },
+    {
+      label: 'Verification',
+      description: 'Licensing and approval status',
+      icon: ShieldCheck,
+      links: [{ label: 'Open verification', section: 'verification' }],
+    },
+    {
+      label: 'Suppliers & purchasing',
+      description: 'Purchase orders and receipts',
+      icon: Package,
+      links: [
+        { label: 'Suppliers', section: 'suppliers' },
+        { label: 'Purchasing', section: 'purchases' },
+      ],
+    },
+    {
+      label: 'Finance & sales',
+      description: 'Reports and invoices',
+      icon: ClipboardList,
+      links: [
+        { label: 'Finance', section: 'finance' },
+        { label: 'Invoices', section: 'invoices' },
+      ],
+    },
+    {
+      label: 'Discount campaigns',
+      description: 'Manage store offers',
+      icon: Tag,
+      links: [{ label: 'Open discounts', section: 'discounts' }],
+    },
+    {
+      label: 'Staff permissions',
+      description: 'Pharmacy-scoped roles',
+      icon: Users,
+      links: [{ label: 'Open staff', section: 'staff' }],
+    },
+    {
+      label: 'Customer enquiries',
+      description: 'Reply to questions',
+      icon: MessageCircle,
+      links: [{ label: 'Open enquiries', section: 'medicine-enquiries' }],
+    },
+    {
+      label: 'Prescription review',
+      description: 'Verified pharmacist access',
+      icon: ClipboardList,
+      links: [{ label: 'Open prescriptions', section: 'prescriptions' }],
+    },
+  ].filter((entry) => entry.links.every(({ section: itemSection }) => accessibleSections.has(itemSection)))
+  const moreSectionActive = activeSection === 'more' || moreWorkspaceItems.some(({ links }) => links.some(({ section: itemSection }) => itemSection === activeSection))
   const [keyboardOpen, setKeyboardOpen] = useState(false)
   const { unreadCount: notificationCount, error: notificationError } = useUnreadNotificationCount(
     '/api/owner/notifications',
@@ -9643,7 +11291,11 @@ function DashboardPage({
     home: `Welcome, ${ownerSession.user.fullName}`,
     orders: 'Orders',
     pos: 'Walk-in point of sale',
-    finance: 'Sales, invoices & discounts',
+    settings: 'Business settings',
+    more: 'Pharmacy workspace',
+    finance: 'Finance & sales',
+    invoices: 'Invoices',
+    discounts: 'Discount campaigns',
     prescriptions: 'Prescription review',
     'medicine-enquiries': 'Medicine enquiries',
     notifications: 'Notifications',
@@ -9652,8 +11304,51 @@ function DashboardPage({
     purchases: 'Purchase orders',
     delivery: 'Delivery',
     verification: 'Pharmacy verification',
+    'application-status': 'Application status',
+    alerts: 'Inventory alerts',
     staff: 'Staff and permissions',
   }
+  const purchasePageView = activeSection === 'purchases' ? new URLSearchParams(location.search).get('view') : null
+  const medicinePageView = activeSection === 'medicines' ? new URLSearchParams(location.search).get('view') : null
+  const staffPageView = activeSection === 'staff' ? new URLSearchParams(location.search).get('view') : null
+  const alertsPreview = import.meta.env.DEV && new URLSearchParams(location.search).get('preview') === 'demo'
+  const requestedAlertsPreviewState = new URLSearchParams(location.search).get('state')
+  const alertsPreviewState: 'populated' | 'empty' | 'loading' | 'error' =
+    requestedAlertsPreviewState === 'empty' || requestedAlertsPreviewState === 'loading' || requestedAlertsPreviewState === 'error'
+      ? requestedAlertsPreviewState
+      : 'populated'
+  const dashboardHeaderTitle = orderView === 'progress'
+    ? 'Order fulfillment'
+    : activeSection === 'staff' && staffPageView === 'new'
+    ? 'Add staff member'
+    : activeSection === 'medicines' && medicinePageView === 'edit'
+      ? 'Edit medicine'
+    : activeSection === 'medicines' && medicinePageView === 'adjustment'
+      ? 'Inventory adjustment'
+    : activeSection === 'medicine-enquiries' && enquiryId
+      ? 'Customer enquiry'
+      : activeSection === 'purchases' && purchasePageView === 'receipt'
+        ? 'Receive purchase stock'
+        : activeSection === 'purchases' && purchasePageView === 'form'
+          ? 'New purchase order'
+          : activeSection === 'purchases' && purchasePageView === 'detail'
+            ? 'Purchase order review'
+            : sectionTitles[activeSection] ?? 'Pharmacy'
+  const dashboardHeaderSubtitle = orderView === 'progress'
+    ? 'Recorded order history and the next permitted fulfillment step.'
+    : activeSection === 'home'
+    ? 'Your pharmacy workspace and live inventory overview.'
+    : activeSection === 'medicines' && medicinePageView === 'edit'
+      ? 'Edit catalog details; use batch tools for stock changes.'
+    : activeSection === 'medicines' && medicinePageView === 'adjustment'
+      ? 'Record a reasoned batch adjustment or physical stock count.'
+    : activeSection === 'staff' && staffPageView === 'new'
+      ? 'Create a pharmacy-scoped staff account.'
+      : activeSection === 'medicine-enquiries' && enquiryId
+        ? 'Private conversation with a customer.'
+        : activeSection === 'purchases' && purchasePageView === 'receipt'
+          ? 'Receive approved quantities into traceable pharmacy stock.'
+          : `Manage your pharmacy ${activeSection} at a glance.`
 
   useEffect(() => {
     const viewport = window.visualViewport
@@ -9671,61 +11366,13 @@ function DashboardPage({
   }, [])
 
   useEffect(() => {
-    if (!isMoreMenuOpen) return
-    const previousOverflow = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
-    moreDialogRef.current?.querySelector<HTMLButtonElement>('.owner-more-close')?.focus()
+    if (!isOwner && !section && !enquiryId) navigate(`/dashboard/${defaultSection}`, { replace: true })
+  }, [defaultSection, enquiryId, isOwner, navigate, section])
 
-    const closeOnBack = () => setOpenedMoreAt(null)
-    const handleKeyboard = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        setOpenedMoreAt(null)
-        moreButtonRef.current?.focus()
-        return
-      }
-      if (event.key !== 'Tab' || !moreDialogRef.current) return
-      const focusable = moreDialogRef.current.querySelectorAll<HTMLElement>(
-        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-      )
-      if (!focusable.length) return
-      const first = focusable[0]
-      const last = focusable[focusable.length - 1]
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault()
-        last.focus()
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault()
-        first.focus()
-      }
-    }
-    window.addEventListener('popstate', closeOnBack)
-    document.addEventListener('keydown', handleKeyboard)
-    return () => {
-      window.removeEventListener('popstate', closeOnBack)
-      document.removeEventListener('keydown', handleKeyboard)
-      document.body.style.overflow = previousOverflow
-      if ((window.history.state as { ownerMoreMenu?: boolean } | null)?.ownerMoreMenu) {
-        window.history.back()
-      }
-    }
-  }, [isMoreMenuOpen, setOpenedMoreAt])
-
-  useEffect(() => {
-    if (!isOwner && !section) navigate(`/dashboard/${defaultSection}`, { replace: true })
-  }, [defaultSection, isOwner, navigate, section])
-
-  const openMoreMenu = () => {
-    const state = window.history.state
-    const currentState = state && typeof state === 'object' ? state as Record<string, unknown> : {}
-    window.history.pushState({ ...currentState, ownerMoreMenu: true }, '')
-    setOpenedMoreAt(location.pathname)
-  }
-
-  const dismissMoreMenu = () => {
-    setOpenedMoreAt(null)
-    moreButtonRef.current?.focus()
-  }
+  const canAccessCurrentSection = activeSection === 'more'
+    ? moreWorkspaceItems.length > 0
+    : accessibleSections.has(activeSection)
+  if (!canAccessCurrentSection) return <Navigate to={`/dashboard/${defaultSection}`} replace />
 
   const mobileNavigation = (
     <nav
@@ -9742,7 +11389,6 @@ function DashboardPage({
             to={itemSection === 'home' ? '/dashboard' : `/dashboard/${itemSection}`}
             aria-current={isActive ? 'page' : undefined}
             className={isActive ? 'owner-mobile-nav-item active' : 'owner-mobile-nav-item'}
-            onClick={() => setOpenedMoreAt(null)}
           >
             {({ isActive: routeIsActive }) => (
               <>
@@ -9750,25 +11396,23 @@ function DashboardPage({
                 <motion.span className="owner-mobile-nav-icon" animate={{ scale: routeIsActive ? 1.05 : 1 }} whileTap={shouldReduceMotion ? undefined : { scale: 0.9 }} transition={shouldReduceMotion ? { duration: 0 } : { duration: 0.2 }}>
                   <Icon className="icon" aria-hidden="true" />
                 </motion.span>
-                <span className="nav-label">{label}</span>
+                <span className="nav-label">{itemSection === 'home' && isOwner ? 'Overview' : label}</span>
               </>
             )}
           </NavLink>
         )
       })}
-      {moreItems.length > 0 && (
+      {moreWorkspaceItems.length > 0 && (
         <motion.button
           ref={moreButtonRef}
           type="button"
-          className={`owner-mobile-nav-item owner-mobile-more${moreSectionActive || isMoreMenuOpen ? ' active' : ''}`}
-          aria-expanded={isMoreMenuOpen}
-          aria-haspopup="dialog"
-          aria-controls="owner-more-dialog"
-          onClick={isMoreMenuOpen ? dismissMoreMenu : openMoreMenu}
+          className={`owner-mobile-nav-item owner-mobile-more${moreSectionActive ? ' active' : ''}`}
+          aria-current={activeSection === 'more' ? 'page' : undefined}
+          onClick={() => navigate('/dashboard/more')}
           whileTap={shouldReduceMotion ? undefined : { scale: 0.94 }}
         >
-          {(moreSectionActive || isMoreMenuOpen) && <motion.span layoutId="owner-mobile-active" className="owner-mobile-active-indicator" transition={shouldReduceMotion ? { duration: 0 } : { type: 'spring', stiffness: 430, damping: 36 }} />}
-          <motion.span className="owner-mobile-nav-icon" animate={{ scale: moreSectionActive || isMoreMenuOpen ? 1.05 : 1 }} transition={shouldReduceMotion ? { duration: 0 } : { duration: 0.2 }}>
+          {moreSectionActive && <motion.span layoutId="owner-mobile-active" className="owner-mobile-active-indicator" transition={shouldReduceMotion ? { duration: 0 } : { type: 'spring', stiffness: 430, damping: 36 }} />}
+          <motion.span className="owner-mobile-nav-icon" animate={{ scale: moreSectionActive ? 1.05 : 1 }} transition={shouldReduceMotion ? { duration: 0 } : { duration: 0.2 }}>
             <MoreHorizontal className="icon" aria-hidden="true" />
           </motion.span>
           <span className="nav-label">More</span>
@@ -9780,7 +11424,7 @@ function DashboardPage({
 
   return (
     <>
-    <motion.div initial={shouldReduceMotion ? false : { opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={shouldReduceMotion ? undefined : { opacity: 0, y: -12 }} transition={{ duration: shouldReduceMotion ? 0 : 0.22, ease: 'easeOut' }} className="screen dashboard-screen" style={{ zoom: fontScale }}>
+    <motion.div initial={shouldReduceMotion ? false : { opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={shouldReduceMotion ? undefined : { opacity: 0, y: -12 }} transition={{ duration: shouldReduceMotion ? 0 : 0.22, ease: 'easeOut' }} className={`screen dashboard-screen${activeSection === 'medicine-enquiries' && enquiryId ? ' o22-screen' : activeSection === 'more' ? ' o23-screen' : ''}`} style={{ zoom: fontScale }}>
       <div className="dashboard-shell">
         <aside className="sidebar">
           <div className="brand-block">
@@ -9816,11 +11460,11 @@ function DashboardPage({
         </aside>
 
         <motion.main layout className="dashboard-main" transition={shouldReduceMotion ? { duration: 0 } : { layout: { duration: 0.22, ease: 'easeOut' } }}>
-          <header className="dashboard-header">
+          <header className={`dashboard-header${orderId ? ' order-detail-dashboard-header' : ''}`}>
             <div>
-              {activeSection !== 'home' && <BackButton fallback="/dashboard" />}
-              <h2>{sectionTitles[activeSection] ?? 'Pharmacy'}</h2>
-              <small>{activeSection === 'home' ? 'Your pharmacy workspace and live inventory overview.' : `Manage your pharmacy ${activeSection} at a glance.`}</small>
+              {activeSection !== 'home' && !orderId && <BackButton fallback={enquiryId ? '/dashboard/medicine-enquiries' : '/dashboard'} />}
+              <h2>{dashboardHeaderTitle}</h2>
+              <small>{dashboardHeaderSubtitle}</small>
             </div>
             <div className="header-actions">
               <label className="owner-font-control"><span>Text size</span><input aria-label="Owner dashboard text size" type="range" min="0.9" max="1.2" step="0.05" value={fontScale} onChange={(event) => {
@@ -9850,112 +11494,197 @@ function DashboardPage({
               session={ownerSession}
               onOpenInventory={(filter) => navigate(`/dashboard/medicines${filter ? `?${filter}` : ''}`)}
               onOpenOrders={(filter) => navigate(`/dashboard/orders${filter ? `?${filter}` : ''}`)}
-              onOpenOrder={(id) => navigate(`/dashboard/orders/${id}`)}
+              onOpenFinance={() => navigate('/dashboard/finance')}
+              onOpenAlerts={() => navigate('/dashboard/alerts')}
+              onOpenVerification={() => navigate('/dashboard/verification')}
+              onOpenApplicationStatus={() => navigate('/dashboard/application-status')}
+              onOpenMore={() => navigate('/dashboard/more')}
             />
           )}
 
-          {isOwner && activeSection === 'orders' && <PharmacyOrdersScreen token={ownerSession.token} orderId={orderId} />}
+          {isOwner && activeSection === 'orders' && <PharmacyOrdersScreen token={ownerSession.token} orderId={orderId} orderView={orderView} />}
           {activeSection === 'pos' && <PharmacyPosScreen token={ownerSession.token} />}
-          {isOwner && activeSection === 'finance' && <PharmacyFinanceScreen token={ownerSession.token} />}
+          {isOwner && activeSection === 'settings' && <MarketplaceSettingsScreen token={ownerSession.token} onPharmacyNameChange={onPharmacyNameChange} />}
+          {isOwner && activeSection === 'finance' && <PharmacyFinanceScreen token={ownerSession.token} view="finance" />}
+          {isOwner && activeSection === 'invoices' && <PharmacyFinanceScreen token={ownerSession.token} view="invoices" />}
+          {isOwner && activeSection === 'discounts' && <PharmacyFinanceScreen token={ownerSession.token} view="discounts" />}
           {activeSection === 'prescriptions' && <PharmacyPrescriptionScreen token={ownerSession.token} />}
-          {(isOwner || ownerSession.user.staffRole === 'pharmacist') && activeSection === 'medicine-enquiries' && <PharmacyMedicineEnquiriesScreen token={ownerSession.token} />}
+          {(isOwner || ownerSession.user.staffRole === 'pharmacist') && activeSection === 'medicine-enquiries' && <PharmacyMedicineEnquiriesScreen token={ownerSession.token} enquiryId={enquiryId} />}
+          {activeSection === 'medicine-enquiries' && !isOwner && ownerSession.user.staffRole !== 'pharmacist' && <Navigate to={`/dashboard/${defaultSection}`} replace />}
           {isOwner && activeSection === 'delivery' && (
             <>
-              <MarketplaceSettingsScreen token={ownerSession.token} />
-              <PharmacyOrdersScreen token={ownerSession.token} orderId={orderId} />
+              <MarketplaceSettingsScreen token={ownerSession.token} onPharmacyNameChange={onPharmacyNameChange} />
+              <PharmacyOrdersScreen token={ownerSession.token} orderId={orderId} orderView={orderView} />
             </>
           )}
           {isOwner && activeSection === 'notifications' && <OrderNotificationsPage session={ownerSession} isOwner />}
           {activeSection === 'medicines' && <PharmacyMedicinesScreen onCatalogChange={onCatalogChange} token={ownerSession.token} />}
           {(isOwner || ownerSession.user.staffRole === 'inventory') && activeSection === 'suppliers' && <PharmacySuppliersScreen token={ownerSession.token} />}
-          {(isOwner || ownerSession.user.staffRole === 'inventory') && activeSection === 'purchases' && <PharmacyPurchaseOrdersScreen token={ownerSession.token} canApprove={isOwner} />}
+          {(isOwner || ownerSession.user.staffRole === 'inventory') && activeSection === 'purchases' && (
+            new URLSearchParams(location.search).get('preview') === 'demo'
+              ? <DemoPurchasingPreview />
+              : <PharmacyPurchaseOrdersScreen token={ownerSession.token} canApprove={isOwner} />
+          )}
           {isOwner && activeSection === 'verification' && <PharmacyVerificationScreen token={ownerSession.token} />}
+          {isOwner && activeSection === 'application-status' && <PharmacyApplicationStatusScreen token={ownerSession.token} />}
+          {(isOwner || ownerSession.user.staffRole === 'inventory') && activeSection === 'alerts' && (
+            <PharmacyAlertsScreen
+              token={ownerSession.token}
+              previewMode={alertsPreview}
+              previewState={alertsPreviewState}
+              onOpenInventory={(filter) => navigate(`/dashboard/medicines${filter ? `?${filter}` : ''}`)}
+            />
+          )}
           {isOwner && activeSection === 'staff' && <StaffManagementScreen token={ownerSession.token} />}
+          {activeSection === 'more' && (
+            <OwnerMoreWorkspace
+              pharmacyName={ownerSession.user.pharmacyName ?? 'Pharmacy'}
+              accountLabel={isOwner ? 'Owner account' : `${ownerSession.user.staffRole ?? 'Pharmacy'} staff`}
+              entries={moreWorkspaceItems}
+              onSignOut={onSignOut}
+            />
+          )}
           </motion.div>
         </motion.main>
       </div>
     </motion.div>
-    {typeof document !== 'undefined' && createPortal(mobileNavigation, document.body)}
-    {typeof document !== 'undefined' && createPortal(
-      <AnimatePresence>
-        {isMoreMenuOpen && (
-          <motion.div
-            className="owner-more-backdrop"
-            initial={shouldReduceMotion ? false : { opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={shouldReduceMotion ? undefined : { opacity: 0 }}
-            transition={{ duration: shouldReduceMotion ? 0 : 0.2 }}
-            onClick={(event) => {
-              if (event.target === event.currentTarget) dismissMoreMenu()
-            }}
-          >
-            <motion.section
-              ref={moreDialogRef}
-              id="owner-more-dialog"
-              className="owner-more-sheet"
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="owner-more-title"
-              initial={shouldReduceMotion ? false : { y: 32, opacity: 0 }}
-              animate={{ y: 0, opacity: 1 }}
-              exit={shouldReduceMotion ? undefined : { y: 32, opacity: 0 }}
-              transition={shouldReduceMotion ? { duration: 0 } : { type: 'spring', stiffness: 390, damping: 34, mass: 0.8 }}
-              onMouseDown={(event) => event.stopPropagation()}
-            >
-              <div className="owner-more-drag-handle" aria-hidden="true"><span /></div>
-              <header className="owner-more-header">
-                <div><p className="owner-more-eyebrow">PHARMACY WORKSPACE</p><h2 id="owner-more-title">More tools</h2></div>
-                <button type="button" className="owner-more-close" aria-label="Close more tools" onClick={dismissMoreMenu}><X className="icon" /></button>
-              </header>
-              {moreBusinessItems.length > 0 && (
-                <section className="owner-more-group" aria-labelledby="owner-more-business">
-                  <h3 id="owner-more-business">Business operations</h3>
-                  <div className="owner-more-grid">
-                    {moreBusinessItems.map(({ label, section: itemSection, icon: Icon }) => (
-                      <NavLink key={itemSection} to={`/dashboard/${itemSection}`} className={activeSection === itemSection ? 'owner-more-item active' : 'owner-more-item'} onClick={dismissMoreMenu}>
-                        <span className="owner-more-icon"><Icon className="icon" aria-hidden="true" /></span>
-                        <span>{label}</span>
-                      </NavLink>
-                    ))}
-                  </div>
-                </section>
-              )}
-              {moreClinicalItems.length > 0 && (
-                <section className="owner-more-group" aria-labelledby="owner-more-clinical">
-                  <h3 id="owner-more-clinical">Clinical &amp; management</h3>
-                  <div className="owner-more-grid">
-                    {moreClinicalItems.map(({ label, section: itemSection, icon: Icon }) => (
-                      <NavLink key={itemSection} to={`/dashboard/${itemSection}`} className={activeSection === itemSection ? 'owner-more-item active' : 'owner-more-item'} onClick={dismissMoreMenu}>
-                        <span className="owner-more-icon"><Icon className="icon" aria-hidden="true" /></span>
-                        <span>{label}</span>
-                        {itemSection === 'notifications' && notificationCount > 0 && <span className="owner-more-count" aria-label={`${notificationCount} unread notifications`}>{notificationCount > 99 ? '99+' : notificationCount}</span>}
-                      </NavLink>
-                    ))}
-                  </div>
-                </section>
-              )}
-            </motion.section>
-          </motion.div>
-        )}
-      </AnimatePresence>,
-      document.body,
-    )}
+    {typeof document !== 'undefined' && activeSection !== 'medicine-enquiries' && !enquiryId && createPortal(mobileNavigation, document.body)}
     </>
   )
 }
 
-function PharmacyFinanceScreen({ token }: { token: string }) {
-  const [initialDates] = useState(() => {
-    const now = new Date()
-    return {
-      today: now.toISOString().slice(0, 10),
-      monthAgo: new Date(now.getTime() - 29 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10),
-    }
-  })
-  const [period, setPeriod] = useState<'day' | 'week' | 'month'>('day')
+function OwnerMoreWorkspace({
+  pharmacyName,
+  accountLabel,
+  entries,
+  onSignOut,
+}: {
+  pharmacyName: string
+  accountLabel: string
+  entries: OwnerMoreEntry[]
+  onSignOut: () => void
+}) {
+  return (
+    <section className="o23-more-screen">
+      <header className="o23-more-heading">
+        <p className="o23-more-eyebrow">PHARMACY WORKSPACE</p>
+        <h1>Pharmacy workspace</h1>
+        <p>Business tools and access control</p>
+      </header>
+      <section className="o23-pharmacy-card" aria-label="Current pharmacy account">
+        <span className="o23-pharmacy-icon"><Store aria-hidden="true" /></span>
+        <span className="o23-pharmacy-copy"><strong>{pharmacyName}</strong><small>{accountLabel}</small></span>
+      </section>
+      <nav className="o23-tools-list" aria-label="Pharmacy business tools">
+        {entries.map(({ label, description, icon: Icon, links }) => (
+          <article className="o23-tool-item" key={label}>
+            <span className="o23-tool-icon"><Icon aria-hidden="true" /></span>
+            <div className="o23-tool-copy">
+              <strong>{label}</strong>
+              <small>{description}</small>
+            </div>
+            {links.length === 1 ? (
+              <NavLink to={`/dashboard/${links[0].section}`} aria-label={links[0].label} className="o23-tool-open">
+                <ChevronRight aria-hidden="true" />
+              </NavLink>
+            ) : (
+              <div className="o23-tool-links">
+                {links.map((link) => (
+                  <NavLink key={link.section} to={`/dashboard/${link.section}`}>{link.label}</NavLink>
+                ))}
+              </div>
+            )}
+          </article>
+        ))}
+      </nav>
+      <button type="button" className="o23-sign-out" onClick={onSignOut}>
+        <LogOut aria-hidden="true" />
+        Sign out
+      </button>
+    </section>
+  )
+}
+
+function financeDateKey(date: Date) {
+  const year = date.getFullYear()
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+  return `${year}-${month}-${day}`
+}
+
+function financeRangeDates(range: 'today' | 'week' | 'month') {
+  const today = new Date()
+  today.setHours(0, 0, 0, 0)
+  const from = new Date(today)
+  if (range === 'week') from.setDate(from.getDate() - ((from.getDay() + 6) % 7))
+  if (range === 'month') from.setDate(1)
+  return { from: financeDateKey(from), to: financeDateKey(today) }
+}
+
+function campaignDateToIso(value: string, endOfDay = false) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return null
+  const date = new Date(`${value}T${endOfDay ? '23:59:59.999' : '00:00:00.000'}`)
+  if (Number.isNaN(date.getTime()) || financeDateKey(date) !== value) return null
+  return date.toISOString()
+}
+
+function campaignDateInput(value: string | null) {
+  if (!value) return ''
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? '' : financeDateKey(date)
+}
+
+function safeFinanceDate(value: string | null) {
+  if (!value) return 'Not available'
+  const datePart = /^\d{4}-\d{2}-\d{2}$/.test(value)
+    ? value
+    : value.match(/^(\d{4}-\d{2}-\d{2})/)?.[1] ?? ''
+  if (!datePart) return 'Not available'
+  const date = new Date(`${datePart}T00:00:00`)
+  if (Number.isNaN(date.getTime()) || financeDateKey(date) !== datePart) return 'Not available'
+  return date.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })
+}
+
+function safeFinanceTimestamp(value: string | null) {
+  if (!value) return 'Date unavailable'
+  const date = new Date(value)
+  return Number.isNaN(date.getTime())
+    ? 'Date unavailable'
+    : date.toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })
+}
+
+function emptyDiscountForm() {
+  return {
+    code: '',
+    campaignName: '',
+    description: '',
+    discountType: 'percentage' as 'percentage' | 'fixed',
+    discountValue: '',
+    minimumOrder: '0',
+    startsAt: '',
+    expiresAt: '',
+    medicineIds: [] as number[],
+    appliesToAllMedicines: false,
+    isActive: true,
+  }
+}
+
+function PharmacyFinanceScreen({
+  token,
+  view,
+  apiFetch = ownerApiFetch,
+}: {
+  token: string
+  view: 'finance' | 'invoices' | 'discounts'
+  apiFetch?: typeof ownerApiFetch
+}) {
+  const navigate = useNavigate()
+  const [range, setRange] = useState<'today' | 'week' | 'month'>('week')
+  const dateRange = useMemo(() => financeRangeDates(range), [range])
+  const period = range === 'month' ? 'week' : 'day'
   const [channel, setChannel] = useState<'all' | 'ONLINE' | 'POS'>('all')
-  const [from, setFrom] = useState(initialDates.monthAgo)
-  const [to, setTo] = useState(initialDates.today)
+  const [invoiceChannel, setInvoiceChannel] = useState<'all' | 'ONLINE' | 'POS'>('all')
+  const [invoiceSearch, setInvoiceSearch] = useState('')
   const [report, setReport] = useState<{
     pharmacy: { id: number; name: string }
     financialDefinition: string
@@ -9964,40 +11693,58 @@ function PharmacyFinanceScreen({ token }: { token: string }) {
   } | null>(null)
   const [invoices, setInvoices] = useState<OwnerInvoice[]>([])
   const [discounts, setDiscounts] = useState<OwnerDiscount[]>([])
+  const [medicines, setMedicines] = useState<InventoryRecord[]>([])
   const [selectedInvoice, setSelectedInvoice] = useState<OwnerInvoiceDetails | null>(null)
+  const [editingDiscountId, setEditingDiscountId] = useState<number | null>(null)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
-  const [discountForm, setDiscountForm] = useState({
-    code: '', campaignName: '', description: '', discountType: 'percentage' as 'percentage' | 'fixed',
-    discountValue: '', minimumOrder: '0', startsAt: '', expiresAt: '',
-  })
+  const [discountForm, setDiscountForm] = useState(emptyDiscountForm)
+  const loadRequestId = useRef(0)
 
   const loadFinance = useCallback(async () => {
+    const requestId = ++loadRequestId.current
+    setLoading(true)
+    setError('')
     try {
-      const query = new URLSearchParams({ period, channel, from, to })
-      const [analyticsResponse, invoicesResponse, discountsResponse] = await Promise.all([
-        ownerApiFetch(`/api/owner/analytics?${query}`, token),
-        ownerApiFetch('/api/owner/invoices', token),
-        ownerApiFetch('/api/owner/discounts', token),
-      ])
-      const [analyticsResult, invoiceResult, discountResult] = await Promise.all([
-        analyticsResponse.json(), invoicesResponse.json(), discountsResponse.json(),
-      ])
-      if (!analyticsResponse.ok) throw new Error(analyticsResult.error || 'Could not load sales analytics.')
-      if (!invoicesResponse.ok) throw new Error(invoiceResult.error || 'Could not load invoices.')
-      if (!discountsResponse.ok) throw new Error(discountResult.error || 'Could not load discounts.')
-      setReport(analyticsResult)
-      setInvoices(invoiceResult)
-      setDiscounts(discountResult)
-      setError('')
+      if (view === 'finance') {
+        setReport(null)
+        const query = new URLSearchParams({ period, channel, from: dateRange.from, to: dateRange.to })
+        const response = await apiFetch(`/api/owner/analytics?${query}`, token)
+        const result = await response.json()
+        if (!response.ok) throw new Error(result.error || 'Could not load sales analytics.')
+        if (requestId !== loadRequestId.current) return
+        setReport(result)
+      } else if (view === 'invoices') {
+        setSelectedInvoice(null)
+        const response = await apiFetch('/api/owner/invoices', token)
+        const result = await response.json()
+        if (!response.ok) throw new Error(result.error || 'Could not load invoices.')
+        if (requestId !== loadRequestId.current) return
+        setInvoices(result)
+      } else {
+        const [discountsResponse, medicinesResponse] = await Promise.all([
+          apiFetch('/api/owner/discounts', token),
+          apiFetch('/api/owner/medicines', token),
+        ])
+        const [discountResult, medicinesResult] = await Promise.all([
+          discountsResponse.json(), medicinesResponse.json(),
+        ])
+        if (!discountsResponse.ok) throw new Error(discountResult.error || 'Could not load discount campaigns.')
+        if (!medicinesResponse.ok) throw new Error(medicinesResult.error || 'Could not load pharmacy medicines.')
+        if (requestId !== loadRequestId.current) return
+        setDiscounts(discountResult)
+        setMedicines(medicinesResult)
+      }
     } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : 'Could not load pharmacy finances.')
+      if (requestId === loadRequestId.current) {
+        setError(requestError instanceof Error ? requestError.message : 'Could not load this pharmacy screen.')
+      }
     } finally {
-      setLoading(false)
+      if (requestId === loadRequestId.current) setLoading(false)
     }
-  }, [channel, from, period, to, token])
+  }, [apiFetch, channel, dateRange.from, dateRange.to, period, token, view])
 
   useEffect(() => {
     let cancelled = false
@@ -10007,47 +11754,97 @@ function PharmacyFinanceScreen({ token }: { token: string }) {
     return () => {
       cancelled = true
       window.clearTimeout(timer)
+      loadRequestId.current += 1
     }
   }, [loadFinance])
 
   const submitDiscount = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
+    if (!discountForm.appliesToAllMedicines && discountForm.medicineIds.length === 0) {
+      setError('Choose at least one active medicine, or apply the campaign to all active medicines.')
+      return
+    }
+    if (discountForm.startsAt && discountForm.startsAt > discountForm.expiresAt) {
+      setError('The start date must be on or before the expiry date.')
+      return
+    }
+    const startsAt = discountForm.startsAt ? campaignDateToIso(discountForm.startsAt) : null
+    const expiresAt = campaignDateToIso(discountForm.expiresAt, true)
+    if ((discountForm.startsAt && !startsAt) || !expiresAt) {
+      setError('Enter valid campaign dates.')
+      return
+    }
     setSaving(true)
     setError('')
     setMessage('')
     try {
-      const response = await ownerApiFetch('/api/owner/discounts', token, {
-        method: 'POST',
+      const response = await apiFetch(
+        editingDiscountId ? `/api/owner/discounts/${editingDiscountId}` : '/api/owner/discounts',
+        token,
+        {
+        method: editingDiscountId ? 'PATCH' : 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          ...discountForm,
           code: discountForm.code.trim().toUpperCase(),
+          campaignName: discountForm.campaignName.trim(),
+          description: discountForm.description.trim(),
+          discountType: discountForm.discountType,
           discountValue: Number(discountForm.discountValue),
           minimumOrder: Number(discountForm.minimumOrder),
-          startsAt: discountForm.startsAt ? new Date(discountForm.startsAt).toISOString() : null,
-          expiresAt: discountForm.expiresAt ? new Date(discountForm.expiresAt).toISOString() : null,
+          startsAt,
+          expiresAt,
+          isActive: discountForm.isActive,
+          medicineIds: discountForm.appliesToAllMedicines ? [] : discountForm.medicineIds,
         }),
-      })
+        },
+      )
       const result = await response.json()
-      if (!response.ok) throw new Error(result.error || 'Could not create discount.')
-      setDiscountForm({
-        code: '', campaignName: '', description: '', discountType: 'percentage',
-        discountValue: '', minimumOrder: '0', startsAt: '', expiresAt: '',
-      })
-      setMessage(`Discount ${result.code} created.`)
+      if (!response.ok) throw new Error(result.error || 'Could not save discount campaign.')
+      setDiscountForm(emptyDiscountForm())
+      setEditingDiscountId(null)
+      setMessage(editingDiscountId ? `Campaign ${result.code} updated.` : `Campaign ${result.code} created.`)
       await loadFinance()
     } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : 'Could not create discount.')
+      setError(requestError instanceof Error ? requestError.message : 'Could not save discount campaign.')
     } finally {
       setSaving(false)
     }
+  }
+
+  const editDiscount = (discount: OwnerDiscount) => {
+    const selectedMedicineIds = discount.medicineIds.filter((id) =>
+      medicines.some((medicine) => medicine.id === id && medicine.available),
+    )
+    setEditingDiscountId(discount.id)
+    setDiscountForm({
+      code: discount.code,
+      campaignName: discount.campaignName ?? '',
+      description: discount.description ?? '',
+      discountType: discount.discountType,
+      discountValue: String(discount.discountValue),
+      minimumOrder: String(discount.minimumOrder),
+      startsAt: campaignDateInput(discount.startsAt),
+      expiresAt: campaignDateInput(discount.expiresAt),
+      medicineIds: selectedMedicineIds,
+      appliesToAllMedicines: discount.medicineIds.length === 0,
+      isActive: discount.isActive,
+    })
+    setError('')
+    setMessage('')
+  }
+
+  const cancelDiscountEdit = () => {
+    setEditingDiscountId(null)
+    setDiscountForm(emptyDiscountForm())
+    setError('')
+    setMessage('')
   }
 
   const toggleDiscount = async (discount: OwnerDiscount) => {
     setError('')
     setMessage('')
     try {
-      const response = await ownerApiFetch(`/api/owner/discounts/${discount.id}`, token, {
+      const response = await apiFetch(`/api/owner/discounts/${discount.id}`, token, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ isActive: !discount.isActive }),
@@ -10064,7 +11861,7 @@ function PharmacyFinanceScreen({ token }: { token: string }) {
   const showInvoice = async (invoiceId: number) => {
     setError('')
     try {
-      const response = await ownerApiFetch(`/api/owner/invoices/${invoiceId}`, token)
+      const response = await apiFetch(`/api/owner/invoices/${invoiceId}`, token)
       const result = await response.json()
       if (!response.ok) throw new Error(result.error || 'Could not open invoice.')
       setSelectedInvoice(result)
@@ -10073,143 +11870,287 @@ function PharmacyFinanceScreen({ token }: { token: string }) {
     }
   }
 
-  const currency = (amount: number | null) => amount === null
+  const currency = (amount: number | null) => amount === null || !Number.isFinite(amount)
     ? 'Not available'
     : new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' }).format(amount)
-  const formatFinancePeriod = (value: string | null) => {
-    if (!value) return 'Not available'
-    const datePart = /^\d{4}-\d{2}-\d{2}$/.test(value)
-      ? value
-      : value.match(/^(\d{4}-\d{2}-\d{2})/)?.[1] ?? ''
-    if (!datePart) return 'Not available'
-    const date = new Date(`${datePart}T00:00:00`)
-    if (Number.isNaN(date.getTime())) return 'Not available'
-    return date.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })
+  const normalizedInvoiceSearch = invoiceSearch.trim().toLocaleLowerCase()
+  const visibleInvoices = invoices.filter((invoice) => (
+    (invoiceChannel === 'all' || invoice.channel === invoiceChannel) &&
+    (!normalizedInvoiceSearch || [
+      invoice.invoiceNumber,
+      invoice.orderNumber,
+      invoice.customerName || '',
+    ].some((value) => value.toLocaleLowerCase().includes(normalizedInvoiceSearch)))
+  ))
+  const visibleInvoiceValue = visibleInvoices.reduce((sum, invoice) => sum + Math.round(invoice.total * 100), 0) / 100
+  const visiblePaidValue = visibleInvoices
+    .filter((invoice) => invoice.paymentStatus === 'paid')
+    .reduce((sum, invoice) => sum + Math.round(invoice.total * 100), 0) / 100
+  const visiblePendingValue = visibleInvoices
+    .filter((invoice) => invoice.paymentStatus === 'pending')
+    .reduce((sum, invoice) => sum + Math.round(invoice.total * 100), 0) / 100
+  const trend = useMemo(() => {
+    if (!report) return []
+    const totalsByPeriod = new Map<string, number>()
+    for (const row of report.series) {
+      if (!row.periodStart) continue
+      totalsByPeriod.set(
+        row.periodStart,
+        (totalsByPeriod.get(row.periodStart) ?? 0) + row.paidMerchandiseRevenue,
+      )
+    }
+    const from = new Date(`${dateRange.from}T00:00:00`)
+    const to = new Date(`${dateRange.to}T00:00:00`)
+    if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime())) return []
+    if (period === 'week') from.setDate(from.getDate() - ((from.getDay() + 6) % 7))
+    const values: Array<{ key: string; label: string; amount: number }> = []
+    for (const cursor = new Date(from); cursor <= to; cursor.setDate(cursor.getDate() + (period === 'week' ? 7 : 1))) {
+      const key = financeDateKey(cursor)
+      values.push({
+        key,
+        label: period === 'week'
+          ? cursor.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })
+          : cursor.toLocaleDateString('en-IN', { weekday: 'short' }),
+        amount: totalsByPeriod.get(key) ?? 0,
+      })
+    }
+    return values
+  }, [dateRange.from, dateRange.to, period, report])
+  const trendMaximum = Math.max(0, ...trend.map((item) => item.amount))
+  const activeMedicines = medicines.filter((medicine) => medicine.available)
+  const medicineById = new Map<number, InventoryRecord>(
+    medicines.map((medicine): [number, InventoryRecord] => [medicine.id, medicine]),
+  )
+  const discountStatus = (discount: OwnerDiscount) => {
+    if (!discount.isActive) return 'Inactive'
+    const startsAt = campaignDateInput(discount.startsAt)
+    const expiresAt = campaignDateInput(discount.expiresAt)
+    if (startsAt && startsAt > dateRange.to) return 'Scheduled'
+    if (expiresAt && expiresAt < dateRange.to) return 'Expired'
+    return 'Active'
   }
 
   return (
-    <section className="finance-workspace">
+    <section className={`finance-workspace o18-workspace o18-view-${view}`}>
       {error && <p className="owner-form-error" role="alert">{error}</p>}
       {message && <p className="owner-form-success" role="status">{message}</p>}
 
-      <section className="finance-panel">
-        <div className="purchase-form-title">
-          <div><h3>Sales & gross margin</h3><p>Revenue includes paid merchandise only, net of discounts and excluding tax and delivery.</p></div>
-          <button type="button" className="quiet-action" onClick={() => void loadFinance()} disabled={loading}>Refresh report</button>
-        </div>
-        <div className="finance-filters">
-          <label>From<input type="date" value={from} max={to} onChange={(event) => setFrom(event.target.value)} /></label>
-          <label>To<input type="date" value={to} min={from} onChange={(event) => setTo(event.target.value)} /></label>
-          <label>Group by<select value={period} onChange={(event) => setPeriod(event.target.value as typeof period)}>
-            <option value="day">Day</option><option value="week">Week</option><option value="month">Month</option>
-          </select></label>
-          <label>Channel<select value={channel} onChange={(event) => setChannel(event.target.value as typeof channel)}>
-            <option value="all">All sales</option><option value="ONLINE">Online</option><option value="POS">POS</option>
-          </select></label>
-        </div>
-        {loading && !report ? <p>Loading financial report…</p> : report && (
-          <>
-            <p className="finance-definition">Pharmacy: <strong>{report.pharmacy.name}</strong></p>
-            <p className="finance-definition">{report.financialDefinition}</p>
-            <div className="finance-summary-grid">
-              <article><span>Paid merchandise revenue</span><strong>{currency(report.totals.paidMerchandiseRevenue)}</strong></article>
-              <article><span>Cost of goods sold</span><strong>{currency(report.totals.cogs)}</strong></article>
-              <article><span>Gross profit</span><strong>{currency(report.totals.grossProfit)}</strong></article>
-              <article><span>Gross margin</span><strong>{report.totals.grossMarginPercent === null ? 'Not available' : `${report.totals.grossMarginPercent.toFixed(2)}%`}</strong></article>
-              <article><span>Pending payments</span><strong>{currency(report.totals.pendingAmount)}</strong></article>
-              <article><span>Failed payments</span><strong>{currency(report.totals.failedAmount)}</strong></article>
-              <article><span>Refunded payments</span><strong>{currency(report.totals.refundedAmount)}</strong></article>
+      {view === 'finance' && (
+        <section className="o18-finance-screen">
+          <header className="o18-screen-heading">
+            <div><span className="o18-eyebrow">PHARMACY WORKSPACE</span><h3>Finance &amp; sales</h3>
+              <p>Recorded sales and estimated gross profit for your pharmacy.</p></div>
+            <button type="button" className="o18-refresh" onClick={() => void loadFinance()} disabled={loading}>Refresh</button>
+          </header>
+          <div className="o18-range-tabs" role="group" aria-label="Sales date range">
+            {([
+              ['week', 'This week'],
+              ['today', 'Today'],
+              ['month', 'This month'],
+            ] as const).map(([value, label]) => (
+              <button key={value} type="button" aria-pressed={range === value} onClick={() => setRange(value)}>{label}</button>
+            ))}
+          </div>
+          <div className="o18-channel-tabs" role="group" aria-label="Sales channel">
+            {([
+              ['all', 'All channels'],
+              ['ONLINE', 'Online'],
+              ['POS', 'POS'],
+            ] as const).map(([value, label]) => (
+              <button key={value} type="button" aria-pressed={channel === value} onClick={() => setChannel(value)}>{label}</button>
+            ))}
+          </div>
+          {loading && !report ? <p className="o18-loading" role="status">Loading sales report…</p> : report && (
+            <>
+              <p className="o18-period-label">{safeFinanceDate(dateRange.from)} – {safeFinanceDate(dateRange.to)} · {report.pharmacy.name}</p>
+              <p className="o18-definition">{report.financialDefinition}</p>
+              <div className="o18-summary-grid">
+                <article><span>Paid sales</span><strong>{currency(report.totals.paidMerchandiseRevenue)}</strong><small>Net of discounts; excludes tax and delivery</small></article>
+                <article><span>Estimated profit</span><strong>{currency(report.totals.grossProfit)}</strong>
+                  <small>{report.totals.grossProfit === null
+                    ? report.totals.paidOrderCount === 0 ? 'No paid sales in this period' : 'Cost data incomplete'
+                    : 'Gross profit, not net profit'}</small></article>
+                <article><span>Transactions</span><strong>{report.totals.orderCount.toLocaleString('en-IN')}</strong><small>Online + POS; all payment states</small></article>
+                <article><span>Recorded discounts</span><strong>{currency(report.totals.paidDiscounts)}</strong><small>Discounts on paid sales</small></article>
+              </div>
+              <section className="o18-trend-panel" aria-label="Sales trend">
+                <div className="o18-trend-heading"><strong>Sales trend</strong><span>{range === 'today' ? 'Today' : range === 'week' ? 'This week' : 'This month'}</span></div>
+                {trend.length ? (
+                  <div className="o18-chart" role="img" aria-label={`Paid sales trend from ${safeFinanceDate(dateRange.from)} to ${safeFinanceDate(dateRange.to)}`}>
+                    {trend.map((item) => (
+                      <div className="o18-chart-column" key={item.key} title={`${safeFinanceDate(item.key)} · ${currency(item.amount)}`}>
+                        <div className="o18-bar-track"><span className={trendMaximum > 0 && item.amount === trendMaximum ? 'highlight' : ''} style={{ height: `${trendMaximum > 0 ? Math.max(3, item.amount / trendMaximum * 100) : 3}%` }} /></div>
+                        <small>{item.label}</small>
+                      </div>
+                    ))}
+                  </div>
+                ) : <p className="o18-empty">No sales data is available for this period.</p>}
+                <div className="o18-chart-legend"><span />Paid merchandise sales</div>
+              </section>
+              <p className="o18-payment-state">Pending {currency(report.totals.pendingAmount)} · Failed {currency(report.totals.failedAmount)} · Refunded {currency(report.totals.refundedAmount)}</p>
+              <p className="o18-profit-note">Profit estimates are withheld if any paid item is missing a known allocated batch cost. Estimates exclude operating costs and are not net profit.</p>
+              {!report.series.length && <p className="o18-empty">No recorded orders match these dates and channel.</p>}
+            </>
+          )}
+          {loading && report && <p className="o18-updating" role="status">Updating report…</p>}
+          <button type="button" className="o18-invoices-button" onClick={() => navigate('/dashboard/invoices')}>View invoices</button>
+        </section>
+      )}
+
+      {view === 'invoices' && (
+        <section className="finance-panel o28-invoices-screen">
+          <div className="purchase-form-title">
+            <div><h3>Pharmacy invoices</h3><p>Invoices are snapshots of recorded sales, payment state, tax, and discounts.</p></div>
+            <button type="button" className="quiet-action" onClick={() => navigate('/dashboard/finance')}>Back to finance</button>
+          </div>
+          <div className="o28-channel-tabs" role="group" aria-label="Filter invoices by channel">
+            {([
+              ['all', 'All'],
+              ['ONLINE', 'Online'],
+              ['POS', 'POS'],
+            ] as const).map(([value, label]) => (
+              <button key={value} type="button" aria-pressed={invoiceChannel === value} onClick={() => setInvoiceChannel(value)}>{label}</button>
+            ))}
+          </div>
+          <label className="o28-invoice-search">
+            <span>Search invoice or order ID</span>
+            <input type="search" value={invoiceSearch} onChange={(event) => setInvoiceSearch(event.target.value)} placeholder="Invoice, order, or customer" />
+          </label>
+          {!loading && (
+            <div className="o28-invoice-summary" aria-live="polite">
+              <article><span>Invoices shown</span><strong>{visibleInvoices.length.toLocaleString('en-IN')}</strong></article>
+              <article><span>Shown invoice value</span><strong>{currency(visibleInvoiceValue)}</strong></article>
+              <article><span>Shown as paid</span><strong>{currency(visiblePaidValue)}</strong></article>
+              <article><span>Shown as pending</span><strong>{currency(visiblePendingValue)}</strong></article>
             </div>
-            <p className="finance-footnote">Gross profit is withheld if any paid sale lacks a known cost for its allocated batch. Estimates exclude operating costs and are not net profit.</p>
-            <div className="finance-table-wrap">
-              <table className="finance-table">
-                <thead><tr><th>Period</th><th>Channel</th><th>Orders</th><th>Paid sales</th><th>Revenue</th><th>Discount</th><th>Tax</th><th>COGS</th><th>Gross profit</th><th>Margin</th><th>Pending</th><th>Failed</th><th>Refunded</th></tr></thead>
-                <tbody>{report.series.map((row) => (
-                  <tr key={`${row.periodStart}-${row.channel}`}>
-                    <td>{formatFinancePeriod(row.periodStart)}</td>
-                    <td>{row.channel}</td><td>{row.orderCount}</td><td>{row.paidOrderCount}</td>
-                    <td>{currency(row.paidMerchandiseRevenue)}</td><td>{currency(row.paidDiscounts)}</td>
-                    <td>{currency(row.paidTax)}</td><td>{currency(row.cogs)}</td>
-                    <td>{currency(row.grossProfit)}</td>
-                    <td>{row.grossMarginPercent === null ? '—' : `${row.grossMarginPercent.toFixed(2)}%`}</td>
-                    <td>{currency(row.pendingAmount)}</td><td>{currency(row.failedAmount)}</td><td>{currency(row.refundedAmount)}</td>
-                  </tr>
-                ))}</tbody>
-              </table>
-              {!report.series.length && <p>No orders found for this date range.</p>}
-            </div>
-          </>
-        )}
-      </section>
+          )}
+          <p className="o28-payment-note">Totals apply to matching invoices shown here. Payment statuses reflect pharmacy records, not external gateway reconciliation.</p>
+          {loading ? <p role="status">Loading invoices…</p> : visibleInvoices.length ? (
+            <div className="finance-invoice-list">{visibleInvoices.map((invoice) => (
+              <article key={invoice.id}>
+                <div><strong>{invoice.invoiceNumber}</strong><span>{invoice.orderNumber} · {invoice.channel} · {invoice.paymentStatus}</span>
+                  <small>{invoice.customerName || 'Walk-in customer'} · {safeFinanceTimestamp(invoice.issuedAt)}</small></div>
+                <strong>{currency(invoice.total)}</strong>
+                <button type="button" className="quiet-action" onClick={() => void showInvoice(invoice.id)}>View / print</button>
+              </article>
+            ))}</div>
+          ) : invoices.length ? <p>No invoices match this filter.</p> : <p>No invoices have been issued.</p>}
+          {selectedInvoice && (
+            <section className="finance-panel finance-invoice-print">
+              <div className="purchase-form-title no-print">
+                <div><h3>Invoice {selectedInvoice.invoiceNumber}</h3><p>Order {selectedInvoice.orderNumber} · {selectedInvoice.paymentStatus}</p></div>
+                <div><button type="button" className="quiet-action" onClick={() => navigate(`/dashboard/orders/${selectedInvoice.orderId}`)}>View order details</button>
+                  <button type="button" className="primary-cta dark" onClick={() => window.print()}>Print / Save PDF</button>
+                  <button type="button" className="quiet-action" onClick={() => setSelectedInvoice(null)}>Close</button></div>
+              </div>
+              <div className="finance-invoice-heading">
+                <div><h2>{selectedInvoice.pharmacy.legalName || selectedInvoice.pharmacy.name || 'Pharmacy'}</h2>
+                  <p>{[selectedInvoice.pharmacy.address, selectedInvoice.pharmacy.city, selectedInvoice.pharmacy.state, selectedInvoice.pharmacy.postalCode].filter(Boolean).join(', ')}</p>
+                  <p>{selectedInvoice.pharmacy.phone}{selectedInvoice.pharmacy.gstin ? ` · GSTIN ${selectedInvoice.pharmacy.gstin}` : ''}</p></div>
+                <div><strong>{selectedInvoice.invoiceNumber}</strong><p>{safeFinanceTimestamp(selectedInvoice.issuedAt)}</p></div>
+              </div>
+              <div className="finance-invoice-customer"><strong>Bill to</strong><p>{selectedInvoice.customer.name || selectedInvoice.customerName || 'Walk-in customer'}</p>
+                <p>{selectedInvoice.customer.phone || ''} {selectedInvoice.customer.email || ''}</p><p>{selectedInvoice.customer.address || selectedInvoice.customer.fulfillmentMethod || ''}</p></div>
+              <div className="finance-table-wrap"><table className="finance-table">
+                <thead><tr><th>Item</th><th>Qty</th><th>Unit price</th><th>Discount</th><th>Taxable</th><th>GST</th><th>Tax</th><th>Total</th></tr></thead>
+                <tbody>{selectedInvoice.items.map((item, index) => <tr key={`${item.medicineId}-${index}`}>
+                  <td>{item.name}{item.hsnCode ? <small>HSN {item.hsnCode}</small> : null}</td>
+                  <td>{item.quantity} {item.quantityUnit}</td><td>{currency(item.unitPrice)}</td>
+                  <td>{currency(item.discountAmount)}</td><td>{currency(item.taxableAmount)}</td>
+                  <td>{item.gstRate}%</td><td>{currency(item.taxAmount)}</td><td>{currency(item.lineTotal)}</td>
+                </tr>)}</tbody>
+              </table></div>
+              <div className="finance-invoice-total">
+                <span>Subtotal <strong>{currency(selectedInvoice.subtotal)}</strong></span>
+                <span>Discount{selectedInvoice.discountCode ? ` (${selectedInvoice.discountCode})` : ''} <strong>−{currency(selectedInvoice.discountAmount)}</strong></span>
+                <span>Tax <strong>{currency(selectedInvoice.taxAmount)}</strong></span>
+                <span>Delivery <strong>{currency(selectedInvoice.deliveryFee)}</strong></span>
+                <span className="invoice-grand-total">Total <strong>{currency(selectedInvoice.total)}</strong></span>
+              </div>
+            </section>
+          )}
+        </section>
+      )}
 
-      <section className="finance-panel">
-        <div className="purchase-form-title"><div><h3>Pharmacy invoices</h3><p>Invoices snapshot customer, pharmacy, item, discount, tax and delivery details.</p></div></div>
-        {invoices.length ? <div className="finance-invoice-list">{invoices.map((invoice) => (
-          <article key={invoice.id}>
-            <div><strong>{invoice.invoiceNumber}</strong><span>{invoice.orderNumber} · {invoice.channel} · {invoice.paymentStatus}</span>
-              <small>{invoice.customerName || 'Walk-in customer'} · {new Date(invoice.issuedAt).toLocaleString()}</small></div>
-            <strong>{currency(invoice.total)}</strong>
-            <button type="button" className="quiet-action" onClick={() => void showInvoice(invoice.id)}>View / print</button>
-          </article>
-        ))}</div> : <p>{loading ? 'Loading invoices…' : 'No invoices have been issued.'}</p>}
-      </section>
-
-      <section className="finance-panel">
-        <div className="purchase-form-title"><div><h3>Discount campaigns</h3><p>Codes created here apply only to this pharmacy. Existing platform campaigns remain global.</p></div></div>
-        <form className="purchase-form finance-discount-form" onSubmit={(event) => void submitDiscount(event)}>
-          <div className="purchase-form-grid">
-            <label>Code<input required minLength={3} maxLength={32} pattern="[A-Za-z0-9][A-Za-z0-9_-]{2,31}" value={discountForm.code} onChange={(event) => setDiscountForm({ ...discountForm, code: event.target.value.toUpperCase() })} /></label>
-            <label>Campaign name<input maxLength={120} value={discountForm.campaignName} onChange={(event) => setDiscountForm({ ...discountForm, campaignName: event.target.value })} /></label>
-            <label>Discount type<select value={discountForm.discountType} onChange={(event) => setDiscountForm({ ...discountForm, discountType: event.target.value as typeof discountForm.discountType })}><option value="percentage">Percentage</option><option value="fixed">Fixed amount</option></select></label>
-            <label>Value{discountForm.discountType === 'percentage' ? ' (%)' : ' (₹)'}<input required type="number" min="0.01" max={discountForm.discountType === 'percentage' ? 100 : undefined} step="0.01" value={discountForm.discountValue} onChange={(event) => setDiscountForm({ ...discountForm, discountValue: event.target.value })} /></label>
-            <label>Minimum cart (₹)<input type="number" min="0" step="0.01" value={discountForm.minimumOrder} onChange={(event) => setDiscountForm({ ...discountForm, minimumOrder: event.target.value })} /></label>
-            <label>Starts<input type="datetime-local" value={discountForm.startsAt} onChange={(event) => setDiscountForm({ ...discountForm, startsAt: event.target.value })} /></label>
-            <label>Expires<input type="datetime-local" value={discountForm.expiresAt} onChange={(event) => setDiscountForm({ ...discountForm, expiresAt: event.target.value })} /></label>
-            <label className="purchase-form-wide">Description<textarea maxLength={500} value={discountForm.description} onChange={(event) => setDiscountForm({ ...discountForm, description: event.target.value })} /></label>
-          </div>
-          <button className="primary-cta dark" type="submit" disabled={saving}>{saving ? 'Creating…' : 'Create discount'}</button>
-        </form>
-        <div className="finance-invoice-list">{discounts.map((discount) => (
-          <article key={discount.id}>
-            <div><strong>{discount.code} {!discount.isActive && <span className="purchase-muted-badge">Inactive</span>}</strong>
-              <span>{discount.campaignName || 'Pharmacy campaign'} · {discount.discountType === 'percentage' ? `${discount.discountValue}%` : currency(discount.discountValue)} off</span>
-              <small>Minimum cart {currency(discount.minimumOrder)}{discount.expiresAt ? ` · Expires ${new Date(discount.expiresAt).toLocaleString()}` : ''}</small></div>
-            <button type="button" className="quiet-action" onClick={() => void toggleDiscount(discount)}>{discount.isActive ? 'Deactivate' : 'Activate'}</button>
-          </article>
-        ))}</div>
-      </section>
-
-      {selectedInvoice && (
-        <section className="finance-panel finance-invoice-print">
-          <div className="purchase-form-title no-print">
-            <div><h3>Invoice {selectedInvoice.invoiceNumber}</h3><p>Order {selectedInvoice.orderNumber} · {selectedInvoice.paymentStatus}</p></div>
-            <div><button type="button" className="primary-cta dark" onClick={() => window.print()}>Print / Save PDF</button>
-              <button type="button" className="quiet-action" onClick={() => setSelectedInvoice(null)}>Close</button></div>
-          </div>
-          <div className="finance-invoice-heading">
-            <div><h2>{selectedInvoice.pharmacy.legalName || selectedInvoice.pharmacy.name || 'Pharmacy'}</h2>
-              <p>{[selectedInvoice.pharmacy.address, selectedInvoice.pharmacy.city, selectedInvoice.pharmacy.state, selectedInvoice.pharmacy.postalCode].filter(Boolean).join(', ')}</p>
-              <p>{selectedInvoice.pharmacy.phone}{selectedInvoice.pharmacy.gstin ? ` · GSTIN ${selectedInvoice.pharmacy.gstin}` : ''}</p></div>
-            <div><strong>{selectedInvoice.invoiceNumber}</strong><p>{new Date(selectedInvoice.issuedAt).toLocaleString()}</p></div>
-          </div>
-          <div className="finance-invoice-customer"><strong>Bill to</strong><p>{selectedInvoice.customer.name || selectedInvoice.customerName || 'Walk-in customer'}</p>
-            <p>{selectedInvoice.customer.phone || ''} {selectedInvoice.customer.email || ''}</p><p>{selectedInvoice.customer.address || selectedInvoice.customer.fulfillmentMethod || ''}</p></div>
-          <div className="finance-table-wrap"><table className="finance-table">
-            <thead><tr><th>Item</th><th>Qty</th><th>Unit price</th><th>Discount</th><th>Taxable</th><th>GST</th><th>Tax</th><th>Total</th></tr></thead>
-            <tbody>{selectedInvoice.items.map((item, index) => <tr key={`${item.medicineId}-${index}`}>
-              <td>{item.name}{item.hsnCode ? <small>HSN {item.hsnCode}</small> : null}</td>
-              <td>{item.quantity} {item.quantityUnit}</td><td>{currency(item.unitPrice)}</td>
-              <td>{currency(item.discountAmount)}</td><td>{currency(item.taxableAmount)}</td>
-              <td>{item.gstRate}%</td><td>{currency(item.taxAmount)}</td><td>{currency(item.lineTotal)}</td>
-            </tr>)}</tbody>
-          </table></div>
-          <div className="finance-invoice-total">
-            <span>Subtotal <strong>{currency(selectedInvoice.subtotal)}</strong></span>
-            <span>Discount{selectedInvoice.discountCode ? ` (${selectedInvoice.discountCode})` : ''} <strong>−{currency(selectedInvoice.discountAmount)}</strong></span>
-            <span>Tax <strong>{currency(selectedInvoice.taxAmount)}</strong></span>
-            <span>Delivery <strong>{currency(selectedInvoice.deliveryFee)}</strong></span>
-            <span className="invoice-grand-total">Total <strong>{currency(selectedInvoice.total)}</strong></span>
-          </div>
+      {view === 'discounts' && (
+        <section className="o19-discounts-screen">
+          <header className="o19-screen-heading">
+            <div><span className="o18-eyebrow">PHARMACY WORKSPACE</span><h3>Discount campaigns</h3>
+              <p>Manage this pharmacy’s offers. Checkout rechecks code, dates, products, and price.</p></div>
+            <button type="button" className="quiet-action" onClick={() => navigate('/dashboard/finance')}>View finance</button>
+          </header>
+          {loading ? <p role="status">Loading campaigns and active products…</p> : (
+            <>
+              <section className="o19-campaign-list" aria-label="Existing campaigns">
+                {discounts.map((discount) => {
+                  const status = discountStatus(discount)
+                  const productNames = discount.medicineIds.map((id) => medicineById.get(id)?.name).filter(Boolean)
+                  return (
+                    <article className="o19-campaign-card" key={discount.id}>
+                      <div className="o19-campaign-heading">
+                        <div><h4>{discount.campaignName || discount.code}</h4><p>{discount.code} · Pharmacy-specific offer</p></div>
+                        <span className={`o19-status-pill ${status.toLowerCase()}`}>{status}</span>
+                      </div>
+                      <dl>
+                        <div><dt>Discount</dt><dd>{discount.discountType === 'percentage' ? `${discount.discountValue}%` : currency(discount.discountValue)}</dd></div>
+                        <div><dt>Applies to</dt><dd>{productNames.length ? productNames.join(', ') : 'All active medicines'}</dd></div>
+                        <div><dt>Minimum order</dt><dd>{currency(discount.minimumOrder)}</dd></div>
+                        <div><dt>Ends</dt><dd>{safeFinanceDate(discount.expiresAt)}</dd></div>
+                      </dl>
+                      {discount.description && <p className="o19-campaign-description">{discount.description}</p>}
+                      <div className="o19-campaign-actions">
+                        <button type="button" className="quiet-action" onClick={() => editDiscount(discount)}>Edit campaign</button>
+                        <button type="button" className="quiet-action" onClick={() => void toggleDiscount(discount)}>
+                          {discount.isActive ? 'Pause campaign' : 'Activate campaign'}
+                        </button>
+                      </div>
+                    </article>
+                  )
+                })}
+                {!discounts.length && <p className="o19-empty">No campaigns yet. Create an offer below.</p>}
+              </section>
+              <section className="o19-form-panel">
+                <h4>{editingDiscountId ? 'Edit campaign' : 'Create campaign'}</h4>
+                <form className="o19-campaign-form" onSubmit={(event) => void submitDiscount(event)}>
+                  <label>Campaign name<input required minLength={2} maxLength={120} placeholder="Offer name" value={discountForm.campaignName} onChange={(event) => setDiscountForm({ ...discountForm, campaignName: event.target.value })} /></label>
+                  <label>Checkout code<input required minLength={3} maxLength={32} pattern="[A-Za-z0-9][A-Za-z0-9_-]{2,31}" autoCapitalize="characters" placeholder="e.g. WELLNESS10" value={discountForm.code} onChange={(event) => setDiscountForm({ ...discountForm, code: event.target.value.toUpperCase() })} /></label>
+                  <label>Discount type<select value={discountForm.discountType} onChange={(event) => setDiscountForm({ ...discountForm, discountType: event.target.value as typeof discountForm.discountType })}><option value="percentage">Percentage</option><option value="fixed">Fixed amount (₹)</option></select></label>
+                  <label>Discount value{discountForm.discountType === 'percentage' ? ' (%)' : ' (₹)'}<input required type="number" min="0.01" max={discountForm.discountType === 'percentage' ? 100 : undefined} step="0.01" value={discountForm.discountValue} onChange={(event) => setDiscountForm({ ...discountForm, discountValue: event.target.value })} /></label>
+                  <label>Minimum cart (₹)<input type="number" min="0" step="0.01" value={discountForm.minimumOrder} onChange={(event) => setDiscountForm({ ...discountForm, minimumOrder: event.target.value })} /></label>
+                  <label>Start date<input type="date" value={discountForm.startsAt} max={discountForm.expiresAt || undefined} onChange={(event) => setDiscountForm({ ...discountForm, startsAt: event.target.value })} /></label>
+                  <label>End date<input required type="date" min={discountForm.startsAt || undefined} value={discountForm.expiresAt} onChange={(event) => setDiscountForm({ ...discountForm, expiresAt: event.target.value })} /></label>
+                  <label className="o19-all-products"><input type="checkbox" checked={discountForm.appliesToAllMedicines} onChange={(event) => setDiscountForm({
+                    ...discountForm,
+                    appliesToAllMedicines: event.target.checked,
+                    medicineIds: event.target.checked ? [] : discountForm.medicineIds,
+                  })} /> Apply to all active medicines</label>
+                  {!discountForm.appliesToAllMedicines && (
+                    <fieldset className="o19-product-picker">
+                      <legend>Applicable products</legend>
+                      {activeMedicines.length ? activeMedicines.map((medicine) => (
+                        <label key={medicine.id}>
+                          <input type="checkbox" checked={discountForm.medicineIds.includes(medicine.id)} onChange={(event) => setDiscountForm({
+                            ...discountForm,
+                            medicineIds: event.target.checked
+                              ? [...new Set([...discountForm.medicineIds, medicine.id])]
+                              : discountForm.medicineIds.filter((id) => id !== medicine.id),
+                          })} />
+                          <span>{medicine.name}<small>{medicine.category} · {medicine.sku || 'No SKU'}</small></span>
+                        </label>
+                      )) : <p>No active medicines are available for this pharmacy.</p>}
+                    </fieldset>
+                  )}
+                  <label className="o19-description">Description<textarea maxLength={500} value={discountForm.description} onChange={(event) => setDiscountForm({ ...discountForm, description: event.target.value })} /></label>
+                  <div className="o19-form-actions">
+                    <button className="primary-cta dark" type="submit" disabled={saving || loading || (!discountForm.appliesToAllMedicines && !activeMedicines.length)}>
+                      {saving ? 'Saving…' : editingDiscountId ? 'Save campaign' : 'Create campaign'}
+                    </button>
+                    {editingDiscountId && <button type="button" className="quiet-action" onClick={cancelDiscountEdit}>Cancel edit</button>}
+                  </div>
+                </form>
+              </section>
+            </>
+          )}
         </section>
       )}
     </section>
@@ -10217,8 +12158,18 @@ function PharmacyFinanceScreen({ token }: { token: string }) {
 }
 
 function PharmacySuppliersScreen({ token }: { token: string }) {
-  const [suppliers, setSuppliers] = useState<SupplierRecord[]>([])
+  const [searchParams, setSearchParams] = useSearchParams()
+  const navigate = useNavigate()
+  const previewMode = searchParams.get('preview') === 'demo'
+  const previewState = searchParams.get('state') || 'populated'
+  const view = searchParams.get('view') || 'list'
+  const selectedSupplierId = Number(searchParams.get('supplierId'))
+  const [realSuppliers, setRealSuppliers] = useState<SupplierRecord[]>([])
+  const [previewSuppliers, setPreviewSuppliers] = useState<SupplierRecord[]>(() => DEMO_SUPPLIERS.map((supplier) => ({ ...supplier })))
+  const suppliers = previewMode ? previewSuppliers : realSuppliers
   const [editingId, setEditingId] = useState<number | null>(null)
+  const [search, setSearch] = useState('')
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>('all')
   const [form, setForm] = useState({
     name: '', contactName: '', phone: '', email: '', address: '', gstin: '', isActive: true,
   })
@@ -10227,12 +12178,28 @@ function PharmacySuppliersScreen({ token }: { token: string }) {
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
 
+  const setScreen = (nextView: 'list' | 'detail' | 'form', supplierId?: number) => {
+    const next = new URLSearchParams(searchParams)
+    if (nextView === 'list') next.delete('view')
+    else next.set('view', nextView)
+    if (supplierId) next.set('supplierId', String(supplierId))
+    else next.delete('supplierId')
+    setSearchParams(next)
+  }
+
+  const setPreviewState = (nextState: string) => {
+    const next = new URLSearchParams(searchParams)
+    next.set('preview', 'demo')
+    next.set('state', nextState)
+    setSearchParams(next)
+  }
+
   const loadSuppliers = useCallback(async () => {
     try {
       const response = await ownerApiFetch('/api/owner/suppliers', token)
       const result = await response.json()
       if (!response.ok) throw new Error(result.error || 'Could not load suppliers.')
-      setSuppliers(result)
+      setRealSuppliers(result)
       setError('')
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : 'Could not load suppliers.')
@@ -10241,19 +12208,40 @@ function PharmacySuppliersScreen({ token }: { token: string }) {
     }
   }, [token])
 
-  useEffect(() => { void loadSuppliers() }, [loadSuppliers])
+  useEffect(() => {
+    if (!previewMode) void loadSuppliers()
+  }, [loadSuppliers, previewMode])
 
   const reset = () => {
     setEditingId(null)
     setForm({ name: '', contactName: '', phone: '', email: '', address: '', gstin: '', isActive: true })
+    setError('')
   }
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
+    if (!form.phone.trim() && !form.email.trim()) {
+      setError('Enter at least one contact method: phone or email.')
+      return
+    }
     setSaving(true)
     setError('')
     setMessage('')
     try {
+      if (previewMode) {
+        if (editingId) {
+          setPreviewSuppliers((current) => current.map((supplier) => supplier.id === editingId
+            ? { ...supplier, ...form }
+            : supplier))
+        } else {
+          const nextId = Math.max(9200, ...previewSuppliers.map((supplier) => supplier.id)) + 1
+          setPreviewSuppliers((current) => [...current, { ...form, id: nextId }])
+        }
+        setMessage(editingId ? 'Supplier updated in this temporary preview.' : 'Supplier added to this temporary preview.')
+        reset()
+        setScreen('list')
+        return
+      }
       const response = await ownerApiFetch(
         editingId ? `/api/owner/suppliers/${editingId}` : '/api/owner/suppliers',
         token,
@@ -10267,6 +12255,7 @@ function PharmacySuppliersScreen({ token }: { token: string }) {
       if (!response.ok) throw new Error(result.error || 'Could not save supplier.')
       reset()
       setMessage(editingId ? 'Supplier details updated.' : 'Supplier added to this pharmacy.')
+      setScreen('list')
       await loadSuppliers()
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : 'Could not save supplier.')
@@ -10287,63 +12276,392 @@ function PharmacySuppliersScreen({ token }: { token: string }) {
       isActive: supplier.isActive,
     })
     setMessage('')
+    setScreen('form', supplier.id)
+  }
+
+  const visibleSuppliers = suppliers.filter((supplier) => {
+    const query = search.trim().toLowerCase()
+    const matchesQuery = !query || [
+      supplier.name, supplier.contactName, supplier.phone, supplier.email, supplier.address,
+    ].some((value) => value?.toLowerCase().includes(query))
+    const matchesStatus = statusFilter === 'all'
+      || (statusFilter === 'active' ? supplier.isActive : !supplier.isActive)
+    return matchesQuery && matchesStatus
+  })
+  const selectedSupplier = suppliers.find((supplier) => supplier.id === selectedSupplierId)
+  const supplierOrders = DEMO_SUPPLIER_PURCHASE_ORDERS.filter((order) => order.supplierId === selectedSupplierId)
+  const currency = (amount: number) => `₹${amount.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`
+  const isPreviewLoading = previewMode && previewState === 'loading'
+  const isPreviewError = previewMode && previewState === 'error'
+  const isPreviewEmpty = previewMode && previewState === 'empty'
+
+  const openNewSupplierForm = () => {
+    reset()
+    setMessage('')
+    setScreen('form')
+  }
+
+  const openPurchases = (purchaseView: 'orders' | 'receipts', supplierId?: number) => {
+    if (!previewMode) {
+      navigate('/dashboard/purchases')
+      return
+    }
+    const query = new URLSearchParams({ preview: 'demo', state: previewState, view: purchaseView })
+    if (supplierId) query.set('supplierId', String(supplierId))
+    navigate(`/dashboard/purchases?${query.toString()}`)
   }
 
   return (
-    <section className="purchase-workspace">
-      <div className="pharmacy-page-heading">
-        <div><h3>Pharmacy suppliers</h3><p>Supplier records belong to this pharmacy and cannot be viewed by other owners.</p></div>
-      </div>
+    <section className="o14-workspace">
+      {previewMode && (
+        <div className="o14-preview-toolbar">
+          <div><strong>Isolated UI preview</strong><span>Temporary sample data only. No supplier or receipt changes are sent to the server.</span></div>
+          <label>Preview state
+            <select aria-label="Preview state" value={previewState} onChange={(event) => setPreviewState(event.target.value)}>
+              <option value="populated">Populated</option><option value="empty">Empty</option>
+              <option value="loading">Loading</option><option value="error">Error</option>
+            </select>
+          </label>
+        </div>
+      )}
+      <header className="o14-page-heading">
+        <button type="button" className="o14-back-button" onClick={() => view === 'list' ? navigate('/dashboard') : setScreen('list')}>
+          <ArrowLeft className="icon" /> Back
+        </button>
+        <div><span className="o14-eyebrow">PHARMACY OPERATIONS</span>
+          <h2>{view === 'form' ? (editingId ? 'Edit supplier' : 'Supplier form') : view === 'detail' ? 'Supplier details' : 'Suppliers'}</h2>
+          <p>{view === 'form' ? 'Keep supplier contacts accurate for purchasing.' : 'Manage trusted medicine and healthcare suppliers.'}</p>
+        </div>
+        {view === 'list' && <button type="button" className="primary-cta dark o14-add-button" onClick={openNewSupplierForm}><Plus className="icon" /> Add supplier</button>}
+      </header>
       {error && <p className="owner-form-error" role="alert">{error}</p>}
       {message && <p className="verification-success" role="status">{message}</p>}
-      <form className="purchase-form" onSubmit={(event) => void submit(event)}>
-        <h4>{editingId ? 'Edit supplier' : 'Add supplier'}</h4>
-        <div className="purchase-form-grid">
-          <label>Supplier name<input required maxLength={160} value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} /></label>
-          <label>Contact person<input maxLength={120} value={form.contactName} onChange={(event) => setForm({ ...form, contactName: event.target.value })} /></label>
-          <label>Phone<input type="tel" value={form.phone} onChange={(event) => setForm({ ...form, phone: event.target.value })} /></label>
-          <label>Email<input type="email" value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} /></label>
-          <label>GSTIN<input maxLength={15} value={form.gstin} onChange={(event) => setForm({ ...form, gstin: event.target.value.toUpperCase() })} /></label>
-          <label className="purchase-form-wide">Address<textarea maxLength={500} value={form.address} onChange={(event) => setForm({ ...form, address: event.target.value })} /></label>
-          {editingId !== null && <label className="purchase-active-toggle"><input type="checkbox" checked={form.isActive} onChange={(event) => setForm({ ...form, isActive: event.target.checked })} /> Active for new purchase orders</label>}
-        </div>
-        <div className="purchase-form-actions">
-          {editingId !== null && <button className="quiet-action" type="button" onClick={reset}>Cancel edit</button>}
-          <button className="primary-cta dark" type="submit" disabled={saving}>{saving ? 'Saving…' : editingId ? 'Save supplier' : 'Add supplier'}</button>
-        </div>
-        <small>Enter at least one contact method: phone or email.</small>
-      </form>
 
-      <section className="purchase-list-panel">
-        <h4>Supplier directory <span>{suppliers.length}</span></h4>
-        {loading ? <p>Loading suppliers…</p> : suppliers.length ? suppliers.map((supplier) => (
-          <article className="supplier-row" key={supplier.id}>
-            <div>
-              <h5>{supplier.name} {!supplier.isActive && <span className="purchase-muted-badge">Inactive</span>}</h5>
-              <p>{supplier.contactName || 'Contact'} · {supplier.phone || supplier.email || 'No contact'}{supplier.phone && supplier.email ? ` · ${supplier.email}` : ''}</p>
-              {supplier.gstin && <small>GSTIN {supplier.gstin}</small>}
+      {view === 'form' ? (
+        <form className="o14-form-card" onSubmit={(event) => void submit(event)}>
+          <h3>{editingId ? 'Supplier contact' : 'New supplier contact'}</h3>
+          <div className="purchase-form-grid">
+            <label>Supplier / company name<input required maxLength={160} value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} /></label>
+            <label>Contact person<input maxLength={120} value={form.contactName} onChange={(event) => setForm({ ...form, contactName: event.target.value })} /></label>
+            <label>Phone<input type="tel" value={form.phone} onChange={(event) => setForm({ ...form, phone: event.target.value })} /></label>
+            <label>Email<input type="email" value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} /></label>
+            <label>GSTIN<input maxLength={15} value={form.gstin} onChange={(event) => setForm({ ...form, gstin: event.target.value.toUpperCase() })} /></label>
+            <label className="purchase-form-wide">Address<textarea maxLength={500} value={form.address} onChange={(event) => setForm({ ...form, address: event.target.value })} /></label>
+            {editingId !== null && <label className="purchase-active-toggle"><input type="checkbox" checked={form.isActive} onChange={(event) => setForm({ ...form, isActive: event.target.checked })} /> Active for new purchase orders</label>}
+          </div>
+          <div className="purchase-form-actions">
+            <button className="quiet-action" type="button" onClick={() => { reset(); setScreen(editingId ? 'detail' : 'list', editingId || undefined) }}>Cancel</button>
+            <button className="primary-cta dark" type="submit" disabled={saving}>{saving ? 'Saving…' : editingId ? 'Save supplier' : 'Add supplier'}</button>
+          </div>
+          <small>At least one contact method (phone or email) is required.</small>
+        </form>
+      ) : view === 'detail' ? (
+        selectedSupplier ? (
+          <section className="o14-detail-card">
+            <div className="o14-detail-heading">
+              <span className="o14-supplier-mark"><Store aria-hidden="true" /></span>
+              <div><span className={`o14-status-pill ${selectedSupplier.isActive ? 'active' : 'inactive'}`}>{selectedSupplier.isActive ? 'Active' : 'Inactive'}</span>
+                <h3>{selectedSupplier.name}</h3><p>{selectedSupplier.contactName || 'Supplier contact'}</p></div>
+              <button type="button" className="quiet-action" onClick={() => edit(selectedSupplier)}><Pencil className="icon" /> Edit</button>
             </div>
-            <button type="button" className="quiet-action" onClick={() => edit(supplier)}><Pencil className="icon" /> Edit</button>
-          </article>
-        )) : <p>No suppliers added yet.</p>}
-      </section>
+            <div className="o14-contact-grid">
+              {selectedSupplier.phone && <a href={`tel:${selectedSupplier.phone}`}><Phone aria-hidden="true" /><span><small>Phone</small>{selectedSupplier.phone}</span></a>}
+              {selectedSupplier.email && <a href={`mailto:${selectedSupplier.email}`}><Mail aria-hidden="true" /><span><small>Email</small>{selectedSupplier.email}</span></a>}
+              {selectedSupplier.address && <div><MapPin aria-hidden="true" /><span><small>Address</small>{selectedSupplier.address}</span></div>}
+              {selectedSupplier.gstin && <div><Store aria-hidden="true" /><span><small>GSTIN</small>{selectedSupplier.gstin}</span></div>}
+            </div>
+            {previewMode && (
+              <>
+                <div className="o14-section-heading"><h3>Purchase history</h3><button type="button" className="text-action" onClick={() => openPurchases('orders', selectedSupplier.id)}>View all orders <ChevronRight className="icon" /></button></div>
+                {supplierOrders.length ? supplierOrders.map((order) => (
+                  <article className="o14-history-row" key={order.id}>
+                    <div><strong>{order.orderNumber}</strong><span>{order.lines.length} items · {new Date(`${order.createdAt}T00:00:00`).toLocaleDateString()}</span></div>
+                    <span className={`o14-status-pill ${order.status === 'received' ? 'active' : 'pending'}`}>{order.status.replace('_', ' ')}</span>
+                  </article>
+                )) : <p className="o14-muted">No purchase orders for this supplier in the preview.</p>}
+                <div className="o14-section-heading"><h3>Recent receipts</h3><button type="button" className="text-action" onClick={() => openPurchases('receipts', selectedSupplier.id)}>View receipts <ChevronRight className="icon" /></button></div>
+                {supplierOrders.flatMap((order) => order.receipts).length ? supplierOrders.flatMap((order) => order.receipts).map((receipt) => (
+                  <article className="o14-history-row" key={receipt.id}>
+                    <div><strong>{receipt.receiptNumber}</strong><span>{receipt.supplierInvoiceNumber} · {receipt.itemCount} items · {new Date(`${receipt.receivedAt}T00:00:00`).toLocaleDateString()}</span></div>
+                    <strong>{currency(receipt.total)}</strong>
+                  </article>
+                )) : <p className="o14-muted">No receipts recorded in this preview.</p>}
+              </>
+            )}
+            <div className="o14-detail-actions">
+              <button type="button" className="primary-cta dark" onClick={() => openPurchases('orders', selectedSupplier.id)}><ClipboardList className="icon" /> Purchase orders</button>
+              <button type="button" className="quiet-action" onClick={() => openPurchases('receipts', selectedSupplier.id)}><Package className="icon" /> Purchase receipts</button>
+            </div>
+          </section>
+        ) : <p className="owner-form-error" role="alert">This supplier could not be found. Return to the directory and select another supplier.</p>
+      ) : (
+        <>
+          <section className="o14-search-panel" aria-label="Search and filter suppliers">
+            <label className="o14-search-box"><Search aria-hidden="true" /><input aria-label="Search suppliers" placeholder="Search supplier, contact, phone..." value={search} onChange={(event) => setSearch(event.target.value)} /></label>
+            <label className="o14-filter-box"><SlidersHorizontal aria-hidden="true" /><span className="sr-only">Filter suppliers</span>
+              <select aria-label="Filter suppliers" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as typeof statusFilter)}>
+                <option value="all">All suppliers</option><option value="active">Active</option><option value="inactive">Inactive</option>
+              </select>
+            </label>
+          </section>
+
+          <section className="o14-list-panel">
+            <div className="o14-section-heading"><div><span className="o14-eyebrow">YOUR NETWORK</span><h3>Supplier directory</h3></div><span className="o14-count">{isPreviewEmpty ? 0 : visibleSuppliers.length}</span></div>
+            {isPreviewLoading || (!previewMode && loading) ? (
+              <p className="o14-state-message" aria-live="polite">Loading suppliers…</p>
+            ) : isPreviewError ? (
+              <div className="o14-state-message" role="alert"><strong>Supplier preview unavailable</strong><p>This is a sample preview error; no supplier API request was made.</p><button className="quiet-action" type="button" onClick={() => setPreviewState('populated')}>Reload preview</button></div>
+            ) : isPreviewEmpty || (!visibleSuppliers.length && !error) ? (
+              <div className="o14-empty-state"><Store aria-hidden="true" /><strong>{search || statusFilter !== 'all' ? 'No matching suppliers' : 'No suppliers yet'}</strong>
+                <p>{search || statusFilter !== 'all' ? 'Try another search or status filter.' : 'Add your first supplier contact to get started.'}</p>
+                {!search && statusFilter === 'all' && <button type="button" className="primary-cta dark" onClick={openNewSupplierForm}><Plus className="icon" /> Add supplier</button>}
+              </div>
+            ) : error ? (
+              <p className="o14-state-message" role="alert">Could not load suppliers. {error}</p>
+            ) : (
+              <div className="o14-supplier-list">
+                {visibleSuppliers.map((supplier) => {
+                  const supplierOrders = DEMO_SUPPLIER_PURCHASE_ORDERS.filter((order) => order.supplierId === supplier.id)
+                  const receiptCount = supplierOrders.reduce((count, order) => count + order.receipts.length, 0)
+                  return (
+                    <article className="o14-supplier-card" key={supplier.id}>
+                      <button type="button" className="o14-supplier-open" onClick={() => setScreen('detail', supplier.id)} aria-label={`Open ${supplier.name} details`}>
+                        <span className="o14-supplier-mark"><Store aria-hidden="true" /></span>
+                        <span className="o14-supplier-copy"><span className="o14-supplier-title">{supplier.name}<span className={`o14-status-pill ${supplier.isActive ? 'active' : 'inactive'}`}>{supplier.isActive ? 'Active' : 'Inactive'}</span></span>
+                          <span className="o14-supplier-contact">{supplier.contactName || 'Supplier contact'} · {supplier.phone || supplier.email || 'No contact details'}</span>
+                          {supplier.email && supplier.phone && <span className="o14-supplier-contact">{supplier.email}</span>}
+                          {previewMode && <span className="o14-supplier-meta">{supplierOrders.length} purchase orders · {receiptCount} receipts</span>}
+                        </span>
+                        <ChevronRight className="o14-chevron" aria-hidden="true" />
+                      </button>
+                      <button type="button" className="o14-edit-action" onClick={() => edit(supplier)} aria-label={`Edit ${supplier.name}`}><Pencil aria-hidden="true" /></button>
+                    </article>
+                  )
+                })}
+              </div>
+            )}
+          </section>
+
+          <section className="o14-purchasing-panel">
+            <div className="o14-section-heading"><div><span className="o14-eyebrow">STOCK MANAGEMENT</span><h3>Purchasing</h3></div></div>
+            <div className="o14-purchase-links">
+              <button type="button" className="o14-purchase-link" onClick={() => openPurchases('orders')}>
+                <span className="o14-link-icon"><ClipboardList aria-hidden="true" /></span><span><strong>Purchase orders</strong><small>Review orders and supplier status</small></span><ChevronRight aria-hidden="true" />
+              </button>
+              <button type="button" className="o14-purchase-link" onClick={() => openPurchases('receipts')}>
+                <span className="o14-link-icon orange"><Package aria-hidden="true" /></span><span><strong>Purchase receipts</strong><small>Recent deliveries and stock receipts</small></span><ChevronRight aria-hidden="true" />
+              </button>
+            </div>
+          </section>
+          <aside className="o14-privacy-note"><LockKeyhole aria-hidden="true" /><p><strong>Your supplier data stays private.</strong><span>Supplier contacts and purchase records are scoped to your pharmacy.</span></p></aside>
+        </>
+      )}
     </section>
   )
 }
 
-function PharmacyPurchaseOrdersScreen({ token, canApprove = true }: { token: string; canApprove?: boolean }) {
+function DemoPurchasingPreview() {
+  const navigate = useNavigate()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const [orders, setOrders] = useState(DEMO_SUPPLIER_PURCHASE_ORDERS.map((order) => ({ ...order, lines: order.lines.map((line) => ({ ...line })), receipts: [...order.receipts] })))
+  const [receiptQuantity, setReceiptQuantity] = useState('1')
+  const [invoiceNumber, setInvoiceNumber] = useState('')
+  const [message, setMessage] = useState('')
+  const view = searchParams.get('view') || 'orders'
+  const previewState = searchParams.get('state') || 'populated'
+  const selectedSupplierId = Number(searchParams.get('supplierId'))
+  const selectedOrderId = Number(searchParams.get('orderId'))
+  const selectedOrder = orders.find((order) => order.id === selectedOrderId)
+  const eligibleOrder = selectedOrder && ['ordered', 'partially_received'].includes(selectedOrder.status)
+  const setView = (nextView: string, orderId?: number) => {
+    const next = new URLSearchParams(searchParams)
+    next.set('preview', 'demo')
+    next.set('view', nextView)
+    if (orderId) next.set('orderId', String(orderId))
+    else next.delete('orderId')
+    setMessage('')
+    setSearchParams(next)
+  }
+  const setState = (nextState: string) => {
+    const next = new URLSearchParams(searchParams)
+    next.set('preview', 'demo')
+    next.set('state', nextState)
+    setSearchParams(next)
+  }
+  const returnToSuppliers = () => navigate('/dashboard/suppliers?preview=demo&state=populated')
+  const filteredOrders = orders.filter((order) => !selectedSupplierId || order.supplierId === selectedSupplierId)
+  const receiptRows = filteredOrders.flatMap((order) => order.receipts.map((receipt) => ({ ...receipt, orderNumber: order.orderNumber })))
+  const remainingQuantity = selectedOrder?.lines.reduce((sum, line) => sum + line.orderedQuantity - line.receivedQuantity, 0) || 0
+  const currency = (amount: number) => `₹${amount.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`
+
+  const recordPreviewReceipt = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!selectedOrder || !eligibleOrder) return
+    const quantity = Number(receiptQuantity)
+    if (!Number.isInteger(quantity) || quantity <= 0 || quantity > remainingQuantity) {
+      setMessage(`Enter a whole quantity from 1 to ${remainingQuantity}.`)
+      return
+    }
+    if (!invoiceNumber.trim()) {
+      setMessage('Enter the supplier invoice number.')
+      return
+    }
+    const newReceiptId = Math.max(9500, ...orders.flatMap((order) => order.receipts.map((receipt) => receipt.id))) + 1
+    setOrders((current) => current.map((order) => {
+      if (order.id !== selectedOrder.id) return order
+      let outstanding = quantity
+      const lines = order.lines.map((line) => {
+        const remaining = line.orderedQuantity - line.receivedQuantity
+        const receivedNow = Math.min(remaining, outstanding)
+        outstanding -= receivedNow
+        return { ...line, receivedQuantity: line.receivedQuantity + receivedNow }
+      })
+      const stillOutstanding = lines.some((line) => line.receivedQuantity < line.orderedQuantity)
+      const receipt: DemoSupplierReceipt = {
+        id: newReceiptId,
+        receiptNumber: `GRN-DEMO-${newReceiptId - 9300}`,
+        supplierInvoiceNumber: invoiceNumber.trim(),
+        receivedAt: new Date().toISOString().slice(0, 10),
+        itemCount: 1,
+        total: quantity * 60,
+      }
+      return { ...order, lines, status: stillOutstanding ? 'partially_received' as const : 'received' as const, receipts: [receipt, ...order.receipts] }
+    }))
+    setView('orders')
+    setMessage('Receipt simulated in this browser preview only. Nothing was saved to the database.')
+  }
+
+  return (
+    <section className="o14-workspace o14-purchase-preview">
+      <div className="o14-preview-toolbar">
+        <div><strong>Isolated UI preview</strong><span>Sample purchase data stays in browser memory. No purchase API or database writes.</span></div>
+        <label>Preview state<select aria-label="Preview state" value={previewState} onChange={(event) => setState(event.target.value)}>
+          <option value="populated">Populated</option><option value="empty">Empty</option>
+          <option value="loading">Loading</option><option value="error">Error</option>
+        </select></label>
+      </div>
+      <header className="o14-page-heading">
+        <button type="button" className="o14-back-button" onClick={view === 'receipt' ? () => setView('orders') : returnToSuppliers}><ArrowLeft className="icon" /> Back</button>
+        <div><span className="o14-eyebrow">STOCK MANAGEMENT</span>
+          <h2>{view === 'receipt' ? 'Record purchase receipt' : view === 'receipts' ? 'Purchase receipts' : 'Purchase orders'}</h2>
+          <p>{view === 'receipt' ? 'O16 · Review and simulate an incoming delivery.' : view === 'receipts' ? 'O16 · Recent supplier deliveries and receipts.' : 'O15 · Track orders placed with your suppliers.'}</p>
+        </div>
+      </header>
+      {message && <p className={message.startsWith('Enter') ? 'owner-form-error' : 'verification-success'} role={message.startsWith('Enter') ? 'alert' : 'status'}>{message}</p>}
+      {view !== 'receipt' && <nav className="o14-purchase-tabs" aria-label="Purchasing screens">
+        <button type="button" className={view === 'orders' ? 'selected' : ''} onClick={() => setView('orders')}>Purchase orders</button>
+        <button type="button" className={view === 'receipts' ? 'selected' : ''} onClick={() => setView('receipts')}>Receipts</button>
+      </nav>}
+
+      {previewState === 'loading' ? (
+        <p className="o14-state-message" aria-live="polite">Loading preview records…</p>
+      ) : previewState === 'error' ? (
+        <div className="o14-state-message" role="alert"><strong>Preview records unavailable</strong><p>Sample error state. No API request was made.</p><button type="button" className="quiet-action" onClick={() => setState('populated')}>Reload preview</button></div>
+      ) : previewState === 'empty' ? (
+        <div className="o14-empty-state"><Package aria-hidden="true" /><strong>No preview records</strong><p>Choose Populated in the preview state selector to restore the sample orders and receipts.</p></div>
+      ) : view === 'receipt' ? (
+        selectedOrder && eligibleOrder ? (
+          <form className="o14-form-card o14-receipt-form" onSubmit={recordPreviewReceipt}>
+            <div className="o14-section-heading"><div><span className="o14-eyebrow">{selectedOrder.orderNumber}</span><h3>{DEMO_SUPPLIERS.find((supplier) => supplier.id === selectedOrder.supplierId)?.name}</h3></div>
+              <span className="o14-status-pill pending">{selectedOrder.status.replace('_', ' ')}</span></div>
+            <div className="o14-preview-line-list">{selectedOrder.lines.map((line) => <div key={line.medicineName}><span>{line.medicineName}</span><strong>{line.receivedQuantity} / {line.orderedQuantity} received</strong></div>)}</div>
+            <div className="purchase-form-grid">
+              <label>Supplier invoice number<input required value={invoiceNumber} onChange={(event) => setInvoiceNumber(event.target.value)} placeholder="e.g. INV-DEMO-204" /></label>
+              <label>Units received (up to {remainingQuantity})<input required type="number" min="1" max={remainingQuantity} step="1" value={receiptQuantity} onChange={(event) => setReceiptQuantity(event.target.value)} /></label>
+            </div>
+            <p className="o14-preview-disclaimer">Preview simulation only. It will update this screen's temporary sample data, not inventory or database records.</p>
+            <div className="purchase-form-actions"><button type="button" className="quiet-action" onClick={() => setView('orders')}>Cancel</button><button type="submit" className="primary-cta dark"><PackageCheck className="icon" /> Simulate receipt</button></div>
+          </form>
+        ) : <div className="o14-empty-state"><Package aria-hidden="true" /><strong>Receipt not available</strong><p>This order is not eligible for receiving or could not be found.</p><button type="button" className="quiet-action" onClick={() => setView('orders')}>Back to purchase orders</button></div>
+      ) : view === 'receipts' ? (
+        <section className="o14-list-panel">
+          <div className="o14-section-heading"><div><span className="o14-eyebrow">LATEST DELIVERIES</span><h3>Recent receipts</h3></div><span className="o14-count">{receiptRows.length}</span></div>
+          {receiptRows.length ? receiptRows.map((receipt) => <article className="o14-history-row" key={receipt.id}>
+            <div><strong>{receipt.receiptNumber}</strong><span>{receipt.orderNumber} · Invoice {receipt.supplierInvoiceNumber} · {new Date(`${receipt.receivedAt}T00:00:00`).toLocaleDateString()}</span></div>
+            <strong>{currency(receipt.total)}</strong>
+          </article>) : <p className="o14-muted">No receipts in the preview yet.</p>}
+          {filteredOrders.some((order) => ['ordered', 'partially_received'].includes(order.status)) && <button type="button" className="primary-cta dark o14-receipt-cta" onClick={() => {
+            const order = filteredOrders.find((item) => ['ordered', 'partially_received'].includes(item.status))
+            if (order) setView('receipt', order.id)
+          }}><PackageCheck className="icon" /> Receive an open order</button>}
+        </section>
+      ) : (
+        <section className="o14-list-panel">
+          <div className="o14-section-heading"><div><span className="o14-eyebrow">SUPPLIER PURCHASES</span><h3>{selectedSupplierId ? `Orders · ${DEMO_SUPPLIERS.find((supplier) => supplier.id === selectedSupplierId)?.name || 'Supplier'}` : 'Purchase order history'}</h3></div><span className="o14-count">{filteredOrders.length}</span></div>
+          {filteredOrders.length ? filteredOrders.map((order) => (
+            <article className="o14-order-card" key={order.id}>
+              <div className="o14-order-heading"><div><strong>{order.orderNumber}</strong><span>{DEMO_SUPPLIERS.find((supplier) => supplier.id === order.supplierId)?.name} · {new Date(`${order.createdAt}T00:00:00`).toLocaleDateString()}</span></div>
+                <span className={`o14-status-pill ${order.status === 'received' ? 'active' : 'pending'}`}>{order.status === 'submitted' ? 'Pending approval' : order.status.replace('_', ' ')}</span></div>
+              <div className="o14-preview-line-list">{order.lines.map((line) => <div key={line.medicineName}><span>{line.medicineName}</span><strong>{line.receivedQuantity} / {line.orderedQuantity} received</strong></div>)}</div>
+              <div className="o14-order-footer"><strong>{currency(order.total)}</strong><div>
+                {['ordered', 'partially_received'].includes(order.status) && <button type="button" className="primary-cta dark" onClick={() => { setInvoiceNumber(''); setReceiptQuantity('1'); setView('receipt', order.id) }}><PackageCheck className="icon" /> Receive stock</button>}
+                <button type="button" className="quiet-action" onClick={() => setView('receipts')}>Receipts ({order.receipts.length})</button>
+              </div></div>
+            </article>
+          )) : <p className="o14-muted">No purchase orders for this supplier in the preview.</p>}
+        </section>
+      )}
+      <aside className="o14-privacy-note"><LockKeyhole aria-hidden="true" /><p><strong>Preview is isolated.</strong><span>Sample order and receipt activity is not sent to your pharmacy or database.</span></p></aside>
+    </section>
+  )
+}
+
+function PharmacyPurchaseOrdersScreen({
+  token,
+  canApprove = true,
+  apiFetch = ownerApiFetch,
+  previewMode = false,
+}: {
+  token: string
+  canApprove?: boolean
+  apiFetch?: typeof ownerApiFetch
+  previewMode?: boolean
+}) {
   type DraftLine = { medicineId: string; orderedQuantity: string; quotedUnitCost: string }
   type ReceiptDraftLine = { quantity: string; batchNumber: string; expiryDate: string; unitCost: string }
+  type PurchaseView = 'orders' | 'form' | 'detail' | 'receipt'
   const emptyDraftLine = (): DraftLine => ({ medicineId: '', orderedQuantity: '1', quotedUnitCost: '0' })
+  const [searchParams, setSearchParams] = useSearchParams()
+  const navigate = useNavigate()
+  const requestedView = searchParams.get('view')
+  const pageView: PurchaseView = requestedView === 'form' || requestedView === 'detail' || requestedView === 'receipt'
+    ? requestedView
+    : 'orders'
+  const orderIdValue = searchParams.get('orderId')
+  const routeOrderId = orderIdValue && /^[1-9]\d*$/.test(orderIdValue) && Number.isSafeInteger(Number(orderIdValue))
+    ? Number(orderIdValue)
+    : null
+  const filterValue = searchParams.get('filter')
+  const orderFilter = filterValue === 'draft' || filterValue === 'received' ? filterValue : 'open'
+  const setPage = (view: PurchaseView, orderId?: number) => {
+    const nextParams = new URLSearchParams(searchParams)
+    if (view === 'orders') {
+      nextParams.delete('view')
+      nextParams.delete('orderId')
+      nextParams.delete('panel')
+    } else {
+      nextParams.set('view', view)
+      if (orderId) nextParams.set('orderId', String(orderId))
+      else nextParams.delete('orderId')
+    }
+    setSearchParams(nextParams)
+  }
+  const setOrderFilter = (filter: 'open' | 'draft' | 'received') => {
+    const nextParams = new URLSearchParams(searchParams)
+    nextParams.set('filter', filter)
+    setSearchParams(nextParams)
+  }
   const [today] = useState(() => new Date().toISOString().slice(0, 10))
   const [suppliers, setSuppliers] = useState<SupplierRecord[]>([])
   const [medicines, setMedicines] = useState<InventoryRecord[]>([])
   const [orders, setOrders] = useState<PurchaseOrderRecord[]>([])
-  const [supplierId, setSupplierId] = useState('')
-  const [draftLines, setDraftLines] = useState<DraftLine[]>([emptyDraftLine()])
+  const [supplierId, setSupplierId] = useState(previewMode ? String(DEMO_SUPPLIERS[0].id) : '')
+  const [draftLines, setDraftLines] = useState<DraftLine[]>(() => previewMode
+    ? [{ medicineId: String(DEVELOPMENT_PREVIEW_INVENTORY[0].id), orderedQuantity: '48', quotedUnitCost: '12.50' }]
+    : [emptyDraftLine()])
   const [editingOrderId, setEditingOrderId] = useState<number | null>(null)
-  const [receiptOrderId, setReceiptOrderId] = useState<number | null>(null)
   const [receiptLines, setReceiptLines] = useState<Record<number, ReceiptDraftLine>>({})
+  const [orderSearch, setOrderSearch] = useState('')
   const [correctionReceipt, setCorrectionReceipt] = useState<{ orderId: number; receiptId: number } | null>(null)
   const [correctionLines, setCorrectionLines] = useState<Record<number, string>>({})
   const [correctionNote, setCorrectionNote] = useState('')
@@ -10359,9 +12677,9 @@ function PharmacyPurchaseOrdersScreen({ token, canApprove = true }: { token: str
   const loadData = useCallback(async () => {
     try {
       const [supplierResponse, medicineResponse, orderResponse] = await Promise.all([
-        ownerApiFetch('/api/owner/suppliers', token),
-        ownerApiFetch('/api/medicines', token),
-        ownerApiFetch('/api/owner/purchase-orders', token),
+        apiFetch('/api/owner/suppliers', token),
+        apiFetch('/api/medicines', token),
+        apiFetch('/api/owner/purchase-orders', token),
       ])
       const [supplierResult, medicineResult, orderResult] = await Promise.all([
         supplierResponse.json(), medicineResponse.json(), orderResponse.json(),
@@ -10378,7 +12696,7 @@ function PharmacyPurchaseOrdersScreen({ token, canApprove = true }: { token: str
     } finally {
       setLoading(false)
     }
-  }, [token])
+  }, [apiFetch, token])
 
   useEffect(() => { void loadData() }, [loadData])
 
@@ -10388,13 +12706,21 @@ function PharmacyPurchaseOrdersScreen({ token, canApprove = true }: { token: str
     setDraftLines([emptyDraftLine()])
   }
 
-  const saveDraft = async (event: FormEvent<HTMLFormElement>) => {
+  const saveDraft = async (event: FormEvent<HTMLFormElement>, submitForReview = false) => {
     event.preventDefault()
+    const quotedTotalCents = draftLines.reduce(
+      (sum, line) => sum + Number(line.orderedQuantity) * Math.round(Number(line.quotedUnitCost) * 100),
+      0,
+    )
+    if (!Number.isSafeInteger(quotedTotalCents) || quotedTotalCents > 999999999999) {
+      setError('The purchase-order total exceeds the supported amount. Reduce quantities or quoted unit costs.')
+      return
+    }
     setSaving(true)
     setError('')
     setMessage('')
     try {
-      const response = await ownerApiFetch(
+      const response = await apiFetch(
         editingOrderId ? `/api/owner/purchase-orders/${editingOrderId}` : '/api/owner/purchase-orders',
         token,
         {
@@ -10412,9 +12738,26 @@ function PharmacyPurchaseOrdersScreen({ token, canApprove = true }: { token: str
       )
       const result = await response.json()
       if (!response.ok) throw new Error(result.error || 'Could not save purchase order.')
+      if (submitForReview) {
+        setEditingOrderId(result.id)
+        const submitResponse = await apiFetch(`/api/owner/purchase-orders/${result.id}/submit`, token, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({}),
+        })
+        const submittedOrder = await submitResponse.json()
+        if (!submitResponse.ok) {
+          await loadData()
+          setError(submittedOrder.error || 'Draft saved, but it could not be submitted for owner review.')
+          return
+        }
+      }
       resetDraft()
-      setMessage(editingOrderId ? 'Draft purchase order updated.' : `Draft ${result.orderNumber} created.`)
+      setMessage(submitForReview
+        ? `${result.orderNumber} submitted for owner review. Submission does not approve the order or receive stock.`
+        : editingOrderId ? 'Draft purchase order updated.' : `Draft ${result.orderNumber} created.`)
       await loadData()
+      setPage('orders')
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : 'Could not save purchase order.')
     } finally {
@@ -10430,11 +12773,15 @@ function PharmacyPurchaseOrdersScreen({ token, canApprove = true }: { token: str
       orderedQuantity: String(line.orderedQuantity),
       quotedUnitCost: String(line.quotedUnitCost),
     })))
-    setReceiptOrderId(null)
     setMessage('')
+    setPage('form', order.id)
   }
 
   const runAction = async (order: PurchaseOrderRecord, action: 'submit' | 'approve' | 'reject' | 'cancel') => {
+    if ((action === 'approve' || action === 'reject') && !canApprove) {
+      setError('Only an authorized pharmacy owner can decide a purchase order.')
+      return
+    }
     const reason = action === 'reject'
       ? window.prompt('Reason for rejecting this purchase order:')?.trim() || ''
       : action === 'cancel'
@@ -10445,7 +12792,7 @@ function PharmacyPurchaseOrdersScreen({ token, canApprove = true }: { token: str
     setError('')
     setMessage('')
     try {
-      const response = await ownerApiFetch(`/api/owner/purchase-orders/${order.id}/${action}`, token, {
+      const response = await apiFetch(`/api/owner/purchase-orders/${order.id}/${action}`, token, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(action === 'reject' || (action === 'cancel' && reason) ? { reason } : {}),
@@ -10468,7 +12815,6 @@ function PharmacyPurchaseOrdersScreen({ token, canApprove = true }: { token: str
   }
 
   const startReceipt = (order: PurchaseOrderRecord) => {
-    setReceiptOrderId(order.id)
     setEditingOrderId(null)
     setReceiptLines(Object.fromEntries(order.lines
       .filter((line) => line.remainingQuantity > 0)
@@ -10487,32 +12833,69 @@ function PharmacyPurchaseOrdersScreen({ token, canApprove = true }: { token: str
     })
     setError('')
     setMessage('')
+    setPage('receipt', order.id)
   }
 
-  const receiptOrder = orders.find((order) => order.id === receiptOrderId)
+  const routeOrder = routeOrderId === null ? undefined : orders.find((order) => order.id === routeOrderId)
+  const detailOrder = pageView === 'detail' ? routeOrder : undefined
+  const receiptOrder = pageView === 'receipt' ? routeOrder : undefined
+  const receiptEligible = Boolean(
+    receiptOrder
+    && ['ordered', 'partially_received'].includes(receiptOrder.status)
+    && receiptOrder.approvalStatus === 'approved',
+  )
+  const receiptDraftFor = (line: PurchaseOrderLine): ReceiptDraftLine => receiptLines[line.id] ?? {
+    quantity: '0',
+    batchNumber: '',
+    expiryDate: '',
+    unitCost: String(line.quotedUnitCost),
+  }
   const lowStockMedicines = medicines.filter((medicine) => medicine.stock <= medicine.reorderLevel)
   const receiptSubtotal = receiptOrder?.lines.reduce((sum, line) => {
-    const draft = receiptLines[line.id]
+    const draft = receiptDraftFor(line)
     return sum + (Number(draft?.quantity) || 0) * (Number(draft?.unitCost) || 0)
   }, 0) ?? 0
+  const draftSubtotal = draftLines.reduce((sum, line) => {
+    const lineTotal = Number(line.orderedQuantity) * Number(line.quotedUnitCost)
+    return sum + (Number.isFinite(lineTotal) && lineTotal > 0 ? lineTotal : 0)
+  }, 0)
 
   const submitReceipt = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    if (!receiptOrder) return
+    if (!receiptOrder || !receiptEligible) {
+      setError('This purchase order is not eligible for receiving. Refresh the order list and check its current status.')
+      return
+    }
+    const invalidQuantityLine = receiptOrder.lines.find((line) => {
+      const quantity = Number(receiptDraftFor(line).quantity)
+      return !Number.isInteger(quantity) || quantity < 0 || quantity > line.remainingQuantity
+    })
+    if (invalidQuantityLine) {
+      setError(`${invalidQuantityLine.medicineName} cannot exceed its remaining order quantity of ${invalidQuantityLine.remainingQuantity}.`)
+      return
+    }
     const lines = receiptOrder.lines
-      .filter((line) => Number(receiptLines[line.id]?.quantity) > 0)
+      .filter((line) => Number(receiptDraftFor(line).quantity) > 0)
       .map((line) => ({
         purchaseOrderItemId: line.id,
-        quantity: Number(receiptLines[line.id].quantity),
-        batchNumber: receiptLines[line.id].batchNumber,
-        expiryDate: receiptLines[line.id].expiryDate,
-        unitCost: Number(receiptLines[line.id].unitCost),
+        quantity: Number(receiptDraftFor(line).quantity),
+        batchNumber: receiptDraftFor(line).batchNumber.trim(),
+        expiryDate: receiptDraftFor(line).expiryDate,
+        unitCost: Number(receiptDraftFor(line).unitCost),
       }))
+    if (lines.length === 0) {
+      setError('Enter a received quantity for at least one purchase order item.')
+      return
+    }
+    if (lines.some((line) => !line.batchNumber || !line.expiryDate || !Number.isFinite(line.unitCost) || line.unitCost < 0)) {
+      setError('Add a batch number, valid expiry date, and valid unit cost for every received item.')
+      return
+    }
     setSaving(true)
     setError('')
     setMessage('')
     try {
-      const response = await ownerApiFetch(`/api/owner/purchase-orders/${receiptOrder.id}/receive`, token, {
+      const response = await apiFetch(`/api/owner/purchase-orders/${receiptOrder.id}/receive`, token, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -10526,9 +12909,9 @@ function PharmacyPurchaseOrdersScreen({ token, canApprove = true }: { token: str
       })
       const result = await response.json()
       if (!response.ok) throw new Error(result.error || 'Could not receive stock.')
-      setReceiptOrderId(null)
       setMessage(`${result.receiptNumber} recorded. Invoice reconciliation: ${result.order.receipts[0]?.reconciliationStatus || 'saved'}.`)
       await loadData()
+      setPage('orders')
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : 'Could not receive stock.')
     } finally {
@@ -10566,7 +12949,7 @@ function PharmacyPurchaseOrdersScreen({ token, canApprove = true }: { token: str
     setError('')
     setMessage('')
     try {
-      const response = await ownerApiFetch(
+      const response = await apiFetch(
         `/api/owner/purchase-orders/${correctionReceipt.orderId}/receipts/${correctionReceipt.receiptId}`,
         token,
         {
@@ -10593,15 +12976,106 @@ function PharmacyPurchaseOrdersScreen({ token, canApprove = true }: { token: str
     }
   }
 
+  const openOrders = orders.filter((order) => ['submitted', 'ordered', 'partially_received'].includes(order.status))
+  const closedOrders = orders.filter((order) => order.status === 'cancelled')
+  const ordersForFilter = orderFilter === 'draft'
+    ? orders.filter((order) => order.status === 'draft')
+    : orderFilter === 'received'
+      ? orders.filter((order) => order.status === 'received')
+      : openOrders
+  const normalizedOrderSearch = orderSearch.trim().toLocaleLowerCase()
+  const visibleOrders = ordersForFilter.filter((order) => (
+    !normalizedOrderSearch
+    || order.orderNumber.toLocaleLowerCase().includes(normalizedOrderSearch)
+    || order.supplierName.toLocaleLowerCase().includes(normalizedOrderSearch)
+  ))
+  const visibleClosedOrders = closedOrders.filter((order) => (
+    !normalizedOrderSearch
+    || order.orderNumber.toLocaleLowerCase().includes(normalizedOrderSearch)
+    || order.supplierName.toLocaleLowerCase().includes(normalizedOrderSearch)
+  ))
+  const orderStatusLabel = (order: PurchaseOrderRecord) => {
+    if (order.status === 'submitted') return 'Awaiting approval'
+    if (order.status === 'ordered') return 'Approved'
+    if (order.status === 'partially_received') return 'Partially received'
+    return order.status.replaceAll('_', ' ')
+  }
+  const orderProgress = (order: PurchaseOrderRecord) => {
+    const ordered = order.lines.reduce((sum, line) => sum + line.orderedQuantity, 0)
+    const received = order.lines.reduce((sum, line) => sum + line.receivedQuantity, 0)
+    return { ordered, received, percent: ordered > 0 ? Math.min(100, (received / ordered) * 100) : 0 }
+  }
+  const renderOrderCard = (order: PurchaseOrderRecord) => {
+    const progress = orderProgress(order)
+    const orderValue = order.lines.reduce((sum, line) => sum + line.orderedQuantity * line.quotedUnitCost, 0)
+    return <article className="purchase-order-card o15-order-card" key={order.id}>
+      <div className="o15-order-heading">
+        <div>
+          <div className="o15-order-title">
+            <h5>{order.orderNumber}</h5>
+            <span className={`o15-status-pill ${order.status}`}>{orderStatusLabel(order)}</span>
+          </div>
+          <p>{order.supplierName} · {new Date(order.createdAt).toLocaleDateString()}</p>
+        </div>
+        <strong className="o15-order-value">₹{orderValue.toFixed(2)}</strong>
+      </div>
+      {order.lines.length > 0 && <div className="o15-order-progress">
+        <div><span>Received quantities</span><strong>{progress.received} / {progress.ordered}</strong></div>
+        <div className="o15-progress-track" role="progressbar" aria-label={`${progress.received} of ${progress.ordered} units received`} aria-valuenow={progress.received} aria-valuemin={0} aria-valuemax={progress.ordered}>
+          <span style={{ width: `${progress.percent}%` }} />
+        </div>
+      </div>}
+      <div className="o15-order-lines">
+        {order.lines.map((line) => <p key={line.id}>
+          <span>{line.medicineName} <small>× {line.orderedQuantity}</small></span>
+          <strong>{line.receivedQuantity}/{line.orderedQuantity} received</strong>
+        </p>)}
+      </div>
+      {order.rejectionReason && <p className="purchase-rejection">Decision note: {order.rejectionReason}</p>}
+      <div className="purchase-order-actions o15-card-actions">
+        <button type="button" className="quiet-action" onClick={() => setPage('detail', order.id)}>View details</button>
+        {order.status === 'draft' && <>
+          <button type="button" className="quiet-action" onClick={() => editDraft(order)}><Pencil className="icon" /> Edit draft</button>
+          <button type="button" className="primary-cta dark" disabled={saving} onClick={() => void runAction(order, 'submit')}>Submit for approval</button>
+        </>}
+        {['ordered', 'partially_received'].includes(order.status) && order.approvalStatus === 'approved' && (
+          <button type="button" className="primary-cta dark" disabled={saving} onClick={() => startReceipt(order)}>Record receipt</button>
+        )}
+      </div>
+    </article>
+  }
+
   return (
-    <section className="purchase-workspace">
+    <section className="purchase-workspace o15-workspace">
       <div className="pharmacy-page-heading">
-        <div><h3>Purchase orders & stock receipt</h3><p>Create a low-stock purchase draft, approve it, then receive stock into traceable batches.</p></div>
+        <div>
+          <span className="o15-eyebrow">PHARMACY WORKSPACE</span>
+          <h3>{pageView === 'receipt' ? 'Receive purchase stock' : pageView === 'form' ? 'Purchase order form' : pageView === 'detail' ? 'Purchase order details' : 'Purchase orders'}</h3>
+          <p>{pageView === 'receipt'
+            ? 'Record the supplier invoice and receive eligible quantities into traceable stock batches.'
+            : pageView === 'form'
+              ? 'Create a draft from your active suppliers and pharmacy medicines.'
+              : pageView === 'detail'
+                ? 'Review ordered and received quantities, approval history, and available next actions.'
+                : 'Track drafts, owner decisions, approved orders, and received stock.'}</p>
+        </div>
+        {pageView === 'orders' && <button type="button" className="primary-cta dark o15-new-order" onClick={() => {
+          resetDraft()
+          setError('')
+          setMessage('')
+          setPage('form')
+        }}><Plus className="icon" /> New purchase order</button>}
       </div>
       {error && <p className="owner-form-error" role="alert">{error}</p>}
       {message && <p className="verification-success" role="status">{message}</p>}
-      <form className="purchase-form" onSubmit={(event) => void saveDraft(event)}>
-        <h4>{editingOrderId ? `Edit draft ${orders.find((order) => order.id === editingOrderId)?.orderNumber || ''}` : 'Create purchase draft'}</h4>
+      {pageView === 'form' && <form className="purchase-form" onSubmit={(event) => {
+        const submitter = event.nativeEvent instanceof SubmitEvent ? event.nativeEvent.submitter : null
+        void saveDraft(event, submitter?.getAttribute('data-submit-intent') === 'review')
+      }}>
+        <div className="o15-subscreen-heading">
+          <div><h4>{editingOrderId ? `Edit draft ${orders.find((order) => order.id === editingOrderId)?.orderNumber || ''}` : 'Create purchase draft'}</h4><p>Purchase orders stay in draft until submitted for approval.</p></div>
+          <button type="button" className="quiet-action" onClick={() => { resetDraft(); setPage('orders') }}>Back to orders</button>
+        </div>
         {lowStockMedicines.length > 0 && (
           <div className="purchase-low-stock">
             <strong>Low-stock suggestions</strong>
@@ -10630,21 +13104,48 @@ function PharmacyPurchaseOrdersScreen({ token, canApprove = true }: { token: str
                 </select>
               </label>
               <label>Order quantity<input type="number" min="1" max="1000000" required value={line.orderedQuantity} onChange={(event) => setDraftLines((items) => items.map((item, itemIndex) => itemIndex === index ? { ...item, orderedQuantity: event.target.value } : item))} /></label>
-              <label>Quoted unit cost (₹)<input type="number" min="0" step="0.01" required value={line.quotedUnitCost} onChange={(event) => setDraftLines((items) => items.map((item, itemIndex) => itemIndex === index ? { ...item, quotedUnitCost: event.target.value } : item))} /></label>
+              <label>Quoted unit cost (₹)<input type="number" min="0" max="9999999999.99" step="0.01" required value={line.quotedUnitCost} onChange={(event) => setDraftLines((items) => items.map((item, itemIndex) => itemIndex === index ? { ...item, quotedUnitCost: event.target.value } : item))} /></label>
               {draftLines.length > 1 && <button type="button" className="quiet-action danger-action" aria-label="Remove purchase line" onClick={() => setDraftLines((items) => items.filter((_, itemIndex) => itemIndex !== index))}><X className="icon" /></button>}
             </div>
           ))}
         </div>
-        <div className="purchase-form-actions">
-          <button type="button" className="quiet-action" onClick={() => setDraftLines((items) => [...items, emptyDraftLine()])}><Plus className="icon" /> Add medicine</button>
-          {editingOrderId !== null && <button type="button" className="quiet-action" onClick={resetDraft}>Cancel edit</button>}
-          <button className="primary-cta dark" type="submit" disabled={saving || !suppliers.some((supplier) => supplier.isActive)}>{saving ? 'Saving…' : editingOrderId ? 'Save draft' : 'Create draft'}</button>
+        <div className="o27-order-total" aria-live="polite">
+          <span>Subtotal <strong>₹{draftSubtotal.toFixed(2)}</strong></span>
+          <span>Estimated total <strong>₹{draftSubtotal.toFixed(2)}</strong></span>
+          <small>Based on the quoted unit costs and quantities; supplier taxes or other charges are not included.</small>
         </div>
-      </form>
+        <p className="o27-review-note">Saving keeps this purchase order as a draft. Submitting sends it to the pharmacy owner for a separate approval decision; no stock is received by submission.</p>
+        <div className="purchase-form-actions">
+          <button type="button" className="quiet-action" disabled={draftLines.length >= 100} onClick={() => setDraftLines((items) => [...items, emptyDraftLine()])}><Plus className="icon" /> Add line item</button>
+          {editingOrderId !== null && <button type="button" className="quiet-action" onClick={() => { resetDraft(); setPage('orders') }}>Cancel edit</button>}
+          <button className="quiet-action" type="submit" disabled={saving || !suppliers.some((supplier) => supplier.isActive)}>{saving ? 'Saving…' : 'Save draft'}</button>
+          <button className="primary-cta dark" type="submit" data-submit-intent="review" disabled={saving || !suppliers.some((supplier) => supplier.isActive)}>{saving ? 'Submitting…' : 'Submit for review'}</button>
+        </div>
+      </form>}
 
-      {receiptOrder && (
+      {pageView === 'receipt' && loading && <p className="inventory-note">Loading purchase order…</p>}
+      {pageView === 'receipt' && !loading && (!receiptOrder || !receiptEligible) && (
+        <section className="purchase-form o15-unavailable">
+          <h4>Stock receipt unavailable</h4>
+          <p>{receiptOrder
+            ? `${receiptOrder.orderNumber} is ${orderStatusLabel(receiptOrder)} and cannot receive stock in its current state.`
+            : 'This purchase order could not be found in your pharmacy account.'}</p>
+          <button type="button" className="quiet-action" onClick={() => setPage('orders')}>Back to purchase orders</button>
+        </section>
+      )}
+      {pageView === 'receipt' && receiptOrder && receiptEligible && (
         <form className="purchase-form receipt-form" onSubmit={(event) => void submitReceipt(event)}>
-          <div className="purchase-form-title"><h4>Receive {receiptOrder.orderNumber}</h4><button type="button" className="quiet-action" onClick={() => setReceiptOrderId(null)}>Close</button></div>
+          <div className="o16-order-summary">
+            <div className="purchase-form-title"><h4>{receiptOrder.orderNumber}</h4><span className="o15-status-pill ordered">Approved for receiving</span></div>
+            <p>{receiptOrder.supplierName}{receiptOrder.supplierPhone ? ` · ${receiptOrder.supplierPhone}` : ''}</p>
+            <div className="o16-quantity-summary">
+              {(() => {
+                const progress = orderProgress(receiptOrder)
+                return <strong>{progress.received} <span>received</span> / {progress.ordered} <span>ordered</span></strong>
+              })()}
+              <span>{receiptOrder.lines.filter((line) => line.remainingQuantity > 0).length} item lines outstanding</span>
+            </div>
+          </div>
           <div className="purchase-form-grid">
             <label>Supplier invoice number<input required maxLength={120} value={receiptInvoice.supplierInvoiceNumber} onChange={(event) => setReceiptInvoice({ ...receiptInvoice, supplierInvoiceNumber: event.target.value })} /></label>
             <label>Invoice date<input type="date" required max={today} value={receiptInvoice.supplierInvoiceDate} onChange={(event) => setReceiptInvoice({ ...receiptInvoice, supplierInvoiceDate: event.target.value })} /></label>
@@ -10653,73 +13154,150 @@ function PharmacyPurchaseOrdersScreen({ token, canApprove = true }: { token: str
             <label className="purchase-form-wide">Reconciliation note<textarea maxLength={500} value={receiptInvoice.reconciliationNote} onChange={(event) => setReceiptInvoice({ ...receiptInvoice, reconciliationNote: event.target.value })} placeholder="Optional tax, freight, or invoice variance note" /></label>
           </div>
           <div className="purchase-draft-lines">
-            {receiptOrder.lines.filter((line) => line.remainingQuantity > 0).map((line) => {
-              const draft = receiptLines[line.id]
+            {receiptOrder.lines.map((line) => {
+              const draft = receiptDraftFor(line)
+              if (line.remainingQuantity === 0) {
+                return <div className="purchase-receipt-line o16-completed-line" key={line.id}>
+                  <strong>{line.medicineName}<small>Ordered {line.orderedQuantity} · fully received</small></strong>
+                  <span className="o16-line-complete">Received in full</span>
+                </div>
+              }
               return <div className="purchase-receipt-line" key={line.id}>
-                <strong>{line.medicineName}<small>{line.remainingQuantity} outstanding · quoted ₹{line.quotedUnitCost.toFixed(2)}</small></strong>
-                <label>Receive qty<input type="number" min="0" max={line.remainingQuantity} value={draft?.quantity || '0'} onChange={(event) => setReceiptLines((items) => ({ ...items, [line.id]: { ...items[line.id], quantity: event.target.value } }))} /></label>
-                <label>Batch no.<input maxLength={100} value={draft?.batchNumber || ''} onChange={(event) => setReceiptLines((items) => ({ ...items, [line.id]: { ...items[line.id], batchNumber: event.target.value } }))} /></label>
-                <label>Expiry<input type="date" min={today} value={draft?.expiryDate || ''} onChange={(event) => setReceiptLines((items) => ({ ...items, [line.id]: { ...items[line.id], expiryDate: event.target.value } }))} /></label>
-                <label>Actual unit cost (₹)<input type="number" min="0" step="0.01" value={draft?.unitCost || ''} onChange={(event) => setReceiptLines((items) => ({ ...items, [line.id]: { ...items[line.id], unitCost: event.target.value } }))} /></label>
+                <strong>{line.medicineName}<small>Ordered {line.orderedQuantity} · received {line.receivedQuantity} · remaining {line.remainingQuantity}</small></strong>
+                <label>Receive quantity<input type="number" min="0" max={line.remainingQuantity} step="1" value={draft.quantity} onChange={(event) => setReceiptLines((items) => ({ ...items, [line.id]: { ...receiptDraftFor(line), quantity: event.target.value } }))} /></label>
+                <label>Batch number<input maxLength={100} required={Number(draft.quantity) > 0} value={draft.batchNumber} onChange={(event) => setReceiptLines((items) => ({ ...items, [line.id]: { ...receiptDraftFor(line), batchNumber: event.target.value } }))} /></label>
+                <label>Expiry date<input type="date" min={today} required={Number(draft.quantity) > 0} value={draft.expiryDate} onChange={(event) => setReceiptLines((items) => ({ ...items, [line.id]: { ...receiptDraftFor(line), expiryDate: event.target.value } }))} /></label>
+                <label>Actual unit cost (₹)<input type="number" min="0" step="0.01" required={Number(draft.quantity) > 0} value={draft.unitCost} onChange={(event) => setReceiptLines((items) => ({ ...items, [line.id]: { ...receiptDraftFor(line), unitCost: event.target.value } }))} /></label>
               </div>
             })}
           </div>
-          <div className="purchase-form-actions"><button type="button" className="quiet-action" onClick={() => setReceiptOrderId(null)}>Cancel</button><button type="submit" className="primary-cta dark" disabled={saving}>{saving ? 'Recording…' : 'Record receipt & update stock'}</button></div>
-          <small>Each receipt creates a distinct dated batch and a purchase stock movement. Partial receipts keep the remaining PO quantity open.</small>
+          <div className="o16-receipt-total"><span>Items subtotal</span><strong>₹{receiptSubtotal.toFixed(2)}</strong><small>Invoice total defaults to this subtotal plus other charges when left blank.</small></div>
+          <div className="purchase-form-actions"><button type="button" className="quiet-action" onClick={() => setPage('orders')}>Back to orders</button><button type="submit" className="primary-cta dark" disabled={saving || !receiptEligible}>{saving ? 'Recording…' : 'Record receipt & update stock'}</button></div>
+          <small>The server rechecks the approved state and remaining quantities. Each receipt creates an auditable stock batch and movement.</small>
         </form>
       )}
 
-      <section className="purchase-list-panel">
-        <h4>Purchase orders <span>{orders.length}</span></h4>
-        {loading ? <p>Loading purchase orders…</p> : orders.length ? orders.map((order) => (
-          <article className="purchase-order-card" key={order.id}>
-            <div className="purchase-order-heading">
-              <div><h5>{order.orderNumber} <span className={`purchase-status ${order.status}`}>{order.status.replaceAll('_', ' ')}</span></h5><p>{order.supplierName} · approval {order.approvalStatus}</p></div>
-              <div className="purchase-order-actions">
-                {order.status === 'draft' && <><button type="button" className="quiet-action" onClick={() => editDraft(order)}><Pencil className="icon" /> Edit</button><button type="button" className="quiet-action" disabled={saving} onClick={() => void runAction(order, 'submit')}>Submit</button></>}
-                {canApprove && order.status === 'submitted' && <><button type="button" className="primary-cta dark" disabled={saving} onClick={() => void runAction(order, 'approve')}>Approve</button><button type="button" className="quiet-action danger-action" disabled={saving} onClick={() => void runAction(order, 'reject')}>Reject</button></>}
-                {['ordered', 'partially_received'].includes(order.status) && <button type="button" className="primary-cta dark" disabled={saving} onClick={() => startReceipt(order)}>Receive stock</button>}
-                {canApprove && ['draft', 'submitted', 'ordered'].includes(order.status) && <button type="button" className="quiet-action danger-action" disabled={saving} onClick={() => void runAction(order, 'cancel')}>Cancel</button>}
+      {pageView === 'detail' && (loading
+        ? <p className="inventory-note">Loading purchase order…</p>
+        : !detailOrder
+          ? <section className="purchase-form o15-unavailable"><h4>Purchase order not found</h4><p>This order is not available in the current pharmacy account.</p><button type="button" className="quiet-action" onClick={() => setPage('orders')}>Back to purchase orders</button></section>
+          : <section className="purchase-form o15-detail-panel">
+            <div className="o15-subscreen-heading">
+              <div>
+                <h4>{detailOrder.orderNumber}</h4>
+                <p>{detailOrder.supplierName} · created {new Date(detailOrder.createdAt).toLocaleDateString()}</p>
               </div>
+              <button type="button" className="quiet-action" onClick={() => setPage('orders')}>Back to orders</button>
             </div>
-            <div className="purchase-order-lines">
-              {order.lines.map((line) => <p key={line.id}><strong>{line.medicineName}</strong> · {line.receivedQuantity}/{line.orderedQuantity} received · {line.remainingQuantity} remaining · quoted ₹{line.quotedUnitCost.toFixed(2)}</p>)}
+            <div className="o15-detail-status">
+              <span className={`o15-status-pill ${detailOrder.status}`}>{orderStatusLabel(detailOrder)}</span>
+              <span>Approval: {detailOrder.approvalStatus.replaceAll('_', ' ')}</span>
+              {detailOrder.submittedAt && <span>Submitted {new Date(detailOrder.submittedAt).toLocaleDateString()}</span>}
+              {detailOrder.approvedAt && <span>Decision {new Date(detailOrder.approvedAt).toLocaleDateString()}</span>}
             </div>
-            {order.rejectionReason && <p className="purchase-rejection">Reason: {order.rejectionReason}</p>}
-            {order.receipts.map((receipt) => <details className="purchase-receipt-summary" key={receipt.id}>
-              <summary>{receipt.receiptNumber} · invoice {receipt.supplierInvoiceNumber} · {receipt.reconciliationStatus} · variance ₹{receipt.reconciliationVariance.toFixed(2)}</summary>
-              <p>Invoice date {receipt.supplierInvoiceDate} · total ₹{receipt.supplierInvoiceTotal.toFixed(2)} · item subtotal ₹{receipt.itemSubtotal.toFixed(2)} · other charges ₹{receipt.otherCharges.toFixed(2)}</p>
-              {receipt.reconciliationNote && <p>Note: {receipt.reconciliationNote}</p>}
-              {receipt.lines.map((line) => <p key={line.id}>{line.medicineName} · batch {line.batchNumber} · {line.quantity} · expires {line.expiryDate || 'not recorded'} · ₹{line.unitCost.toFixed(2)}</p>)}
-              <button type="button" className="quiet-action" onClick={() => startCorrection(order.id, receipt)}>Correct receipt</button>
-              {correctionReceipt?.receiptId === receipt.id && correctionReceipt.orderId === order.id && (
-                <form className="receipt-correction-form" onSubmit={(event) => void submitCorrection(event)}>
-                  <strong>Correct received quantities</strong>
-                  {receipt.lines.map((line) => <label key={line.id}>{line.medicineName} · {line.batchNumber}
-                    <input type="number" min="0" max="1000000" required value={correctionLines[line.id] ?? '0'} onChange={(event) => setCorrectionLines((items) => ({ ...items, [line.id]: event.target.value }))} />
-                  </label>)}
-                  <label>Correction reason<textarea required maxLength={500} value={correctionNote} onChange={(event) => setCorrectionNote(event.target.value)} /></label>
-                  <small>Stock already sold or consumed cannot be reversed. Every correction is written to the purchase audit history.</small>
-                  <div className="purchase-form-actions">
-                    <button type="button" className="quiet-action" onClick={() => setCorrectionReceipt(null)}>Cancel</button>
-                    <button type="submit" className="primary-cta dark" disabled={saving}>{saving ? 'Saving…' : 'Save correction'}</button>
-                  </div>
-                </form>
+            <div className="o15-detail-lines">
+              <h5>Ordered items</h5>
+              {detailOrder.lines.map((line) => <article key={line.id}>
+                <div><strong>{line.medicineName}</strong><small>₹{line.quotedUnitCost.toFixed(2)} quoted unit cost</small></div>
+                <div><strong>{line.receivedQuantity} / {line.orderedQuantity}</strong><small>{line.remainingQuantity} remaining</small></div>
+                <button type="button" className="quiet-action" onClick={() => navigate(`/dashboard/medicines?view=batches&medicineId=${line.medicineId}`)}>View batches</button>
+              </article>)}
+            </div>
+            {detailOrder.rejectionReason && <p className="purchase-rejection">Decision note: {detailOrder.rejectionReason}</p>}
+            {detailOrder.status === 'submitted' && canApprove && <div className="o15-owner-decision">
+              <div><strong>Owner decision</strong><span>Review the order and confirm approval or record a rejection reason.</span></div>
+              <button type="button" className="primary-cta dark" disabled={saving} onClick={() => void runAction(detailOrder, 'approve')}>Approve order</button>
+              <button type="button" className="quiet-action danger-action" disabled={saving} onClick={() => void runAction(detailOrder, 'reject')}>Reject order</button>
+            </div>}
+            {detailOrder.status === 'submitted' && !canApprove && <p className="o15-owner-pending">This purchase order is awaiting an owner decision.</p>}
+            <div className="purchase-order-actions o15-detail-actions">
+              {detailOrder.status === 'draft' && <>
+                <button type="button" className="quiet-action" onClick={() => editDraft(detailOrder)}><Pencil className="icon" /> Edit draft</button>
+                <button type="button" className="primary-cta dark" disabled={saving} onClick={() => void runAction(detailOrder, 'submit')}>Submit for approval</button>
+              </>}
+              {['ordered', 'partially_received'].includes(detailOrder.status) && detailOrder.approvalStatus === 'approved' && (
+                <button type="button" className="primary-cta dark" onClick={() => startReceipt(detailOrder)}>Record receipt</button>
               )}
-            </details>)}
-          </article>
-        )) : <p>No purchase orders created yet.</p>}
-      </section>
+              {canApprove && ['draft', 'submitted', 'ordered'].includes(detailOrder.status) && (
+                <button type="button" className="quiet-action danger-action" disabled={saving} onClick={() => void runAction(detailOrder, 'cancel')}>Cancel order</button>
+              )}
+            </div>
+            {detailOrder.receipts.length > 0 && <section className="o15-receipt-history">
+              <h5>Purchase receipts</h5>
+              {detailOrder.receipts.map((receipt) => <details className="purchase-receipt-summary" key={receipt.id}>
+                <summary>{receipt.receiptNumber} · invoice {receipt.supplierInvoiceNumber} · {receipt.reconciliationStatus} · variance ₹{receipt.reconciliationVariance.toFixed(2)}</summary>
+                <p>Invoice date {receipt.supplierInvoiceDate} · total ₹{receipt.supplierInvoiceTotal.toFixed(2)} · item subtotal ₹{receipt.itemSubtotal.toFixed(2)} · other charges ₹{receipt.otherCharges.toFixed(2)}</p>
+                {receipt.reconciliationNote && <p>Note: {receipt.reconciliationNote}</p>}
+                {receipt.lines.map((line) => <p key={line.id}>{line.medicineName} · batch {line.batchNumber} · {line.quantity} · expires {line.expiryDate || 'not recorded'} · ₹{line.unitCost.toFixed(2)}</p>)}
+                <button type="button" className="quiet-action" onClick={() => startCorrection(detailOrder.id, receipt)}>Correct receipt</button>
+                {correctionReceipt?.receiptId === receipt.id && correctionReceipt.orderId === detailOrder.id && (
+                  <form className="receipt-correction-form" onSubmit={(event) => void submitCorrection(event)}>
+                    <strong>Correct received quantities</strong>
+                    {receipt.lines.map((line) => <label key={line.id}>{line.medicineName} · {line.batchNumber}
+                      <input type="number" min="0" max="1000000" required value={correctionLines[line.id] ?? '0'} onChange={(event) => setCorrectionLines((items) => ({ ...items, [line.id]: event.target.value }))} />
+                    </label>)}
+                    <label>Correction reason<textarea required maxLength={500} value={correctionNote} onChange={(event) => setCorrectionNote(event.target.value)} /></label>
+                    <small>Stock already sold or consumed cannot be reversed. Every correction is written to the purchase audit history.</small>
+                    <div className="purchase-form-actions">
+                      <button type="button" className="quiet-action" onClick={() => setCorrectionReceipt(null)}>Cancel</button>
+                      <button type="submit" className="primary-cta dark" disabled={saving}>{saving ? 'Saving…' : 'Save correction'}</button>
+                    </div>
+                  </form>
+                )}
+              </details>)}
+            </section>}
+          </section>)}
+
+      {pageView === 'orders' && <>
+        <div className="o15-order-toolbar">
+          <div className="o15-order-tabs" role="tablist" aria-label="Purchase order status">
+            <button type="button" role="tab" aria-selected={orderFilter === 'open'} className={orderFilter === 'open' ? 'selected' : ''} onClick={() => setOrderFilter('open')}>Open <span>{openOrders.length}</span></button>
+            <button type="button" role="tab" aria-selected={orderFilter === 'draft'} className={orderFilter === 'draft' ? 'selected' : ''} onClick={() => setOrderFilter('draft')}>Drafts <span>{orders.filter((order) => order.status === 'draft').length}</span></button>
+            <button type="button" role="tab" aria-selected={orderFilter === 'received'} className={orderFilter === 'received' ? 'selected' : ''} onClick={() => setOrderFilter('received')}>Received <span>{orders.filter((order) => order.status === 'received').length}</span></button>
+          </div>
+          <label className="o15-order-search">
+            <span>Search purchase orders</span>
+            <input type="search" value={orderSearch} onChange={(event) => setOrderSearch(event.target.value)} placeholder="Order number or supplier" />
+          </label>
+        </div>
+        <section className="purchase-list-panel o15-list-panel">
+          <div className="o15-list-heading">
+            <div><h4>{orderFilter === 'open' ? 'Open purchase orders' : orderFilter === 'draft' ? 'Draft purchase orders' : 'Received purchase orders'}</h4><p>{orderFilter === 'open' ? 'Submitted for approval or approved and awaiting receipt.' : orderFilter === 'draft' ? 'Orders being prepared before submission.' : 'Orders fully received into inventory.'}</p></div>
+            <button type="button" className="quiet-action" disabled={loading} onClick={() => void loadData()}>{loading ? 'Refreshing…' : 'Refresh'}</button>
+          </div>
+          {loading ? <p className="inventory-note">Loading purchase orders…</p> : visibleOrders.length
+            ? <div className="o15-order-list">{visibleOrders.map(renderOrderCard)}</div>
+            : <div className="o15-empty-state"><strong>{ordersForFilter.length ? 'No matching purchase orders' : 'Nothing here yet'}</strong><p>{ordersForFilter.length ? 'Try another supplier or order number.' : orderFilter === 'draft' ? 'Create a purchase draft to get started.' : orderFilter === 'received' ? 'Completed receipts will appear here.' : 'Submitted and approved orders will appear here.'}</p></div>}
+        </section>
+        {orderFilter === 'open' && visibleClosedOrders.length > 0 && <details className="o15-closed-orders">
+          <summary>Cancelled or rejected <span>{visibleClosedOrders.length}</span></summary>
+          <div className="o15-order-list">{visibleClosedOrders.map(renderOrderCard)}</div>
+        </details>}
+      </>}
     </section>
   )
 }
 
-function MarketplaceSettingsScreen({ token }: { token: string }) {
-  const [form, setForm] = useState({ latitude: '', longitude: '', deliveryFee: '', pickupAvailable: true })
+function MarketplaceSettingsScreen({
+  token,
+  onPharmacyNameChange,
+}: {
+  token: string
+  onPharmacyNameChange: (name: string) => void
+}) {
+  const [form, setForm] = useState({
+    name: '',
+    latitude: '',
+    longitude: '',
+    deliveryFee: '',
+    deliveryAvailable: false,
+    pickupAvailable: true,
+  })
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [upiQrFile, setUpiQrFile] = useState<File | null>(null)
   const [upiQrAvailable, setUpiQrAvailable] = useState(false)
+  const [upiQrUploadsEnabled, setUpiQrUploadsEnabled] = useState(false)
   const [upiQrSaving, setUpiQrSaving] = useState(false)
   const [upiQrError, setUpiQrError] = useState('')
   const [upiQrMessage, setUpiQrMessage] = useState('')
@@ -10735,12 +13313,17 @@ function MarketplaceSettingsScreen({ token }: { token: string }) {
         const result = await response.json()
         if (!response.ok) throw new Error(result.error || 'Could not load marketplace settings.')
         if (!cancelled) setForm({
+          name: result.name,
           latitude: result.latitude === null ? '' : String(result.latitude),
           longitude: result.longitude === null ? '' : String(result.longitude),
           deliveryFee: result.deliveryFee === '' ? '' : String(result.deliveryFee),
+          deliveryAvailable: typeof result.deliveryAvailable === 'boolean'
+            ? result.deliveryAvailable
+            : result.deliveryFee !== '' && result.deliveryFee !== null,
           pickupAvailable: result.pickupAvailable,
         })
         if (!cancelled) setUpiQrAvailable(result.upiQrAvailable === true)
+        if (!cancelled) setUpiQrUploadsEnabled(result.upiQrUploadsEnabled === true)
       } catch (requestError) {
         if (!cancelled) setError(requestError instanceof Error ? requestError.message : 'Could not load marketplace settings.')
       } finally {
@@ -10756,20 +13339,36 @@ function MarketplaceSettingsScreen({ token }: { token: string }) {
     setSaving(true)
     setError('')
     setMessage('')
+    if (!form.name.trim()) {
+      setSaving(false)
+      setError('Enter your pharmacy display name.')
+      return
+    }
+    if (form.deliveryAvailable && !form.deliveryFee.trim()) {
+      setSaving(false)
+      setError('Enter a delivery fee before enabling delivery. Use 0 for free delivery.')
+      return
+    }
     try {
       const response = await ownerApiFetch('/api/owner/marketplace-settings', token, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          name: form.name.trim(),
           latitude: form.latitude.trim() ? Number(form.latitude) : null,
           longitude: form.longitude.trim() ? Number(form.longitude) : null,
           deliveryFee: form.deliveryFee.trim() ? Number(form.deliveryFee) : null,
+          deliveryAvailable: form.deliveryAvailable,
           pickupAvailable: form.pickupAvailable,
         }),
       })
       const result = await response.json()
       if (!response.ok) throw new Error(result.error || 'Could not save marketplace settings.')
-      setMessage('Marketplace information saved. Customers will see your pickup, fee, and approximate distance details.')
+      if (typeof result.name === 'string') {
+        setForm((current) => ({ ...current, name: result.name }))
+        onPharmacyNameChange(result.name)
+      }
+      setMessage('Settings saved. The customer catalog and checkout will use these fulfillment options.')
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : 'Could not save marketplace settings.')
     } finally {
@@ -10829,33 +13428,40 @@ function MarketplaceSettingsScreen({ token }: { token: string }) {
   return (
     <section className="marketplace-settings-panel">
       <div className="pharmacy-page-heading">
-        <div><h3>Marketplace listing details</h3><p>Set disclosed delivery fees, pickup availability, and optional coordinates for approximate distance.</p></div>
+      <div><h3>Pharmacy settings</h3><p>Configure fulfillment, optional location, and payment details for your pharmacy.</p></div>
       </div>
       {error && <p className="owner-form-error" role="alert">{error}</p>}
       {message && <p className="verification-success" role="status">{message}</p>}
       {loading ? <p className="inventory-note">Loading marketplace settings…</p> : (
         <>
           <form className="marketplace-settings-form" onSubmit={(event) => void saveSettings(event)}>
-            <label>Delivery fee (₹)
-              <input type="number" min="0" max="100000" step="0.01" placeholder="Leave blank if not disclosed" value={form.deliveryFee} onChange={(event) => setForm((current) => ({ ...current, deliveryFee: event.target.value }))} />
+            <label>Pharmacy display name
+              <input required minLength={2} maxLength={120} value={form.name} onChange={(event) => setForm((current) => ({ ...current, name: event.target.value }))} />
+            </label>
+            <label className="marketplace-pickup-toggle">
+              <input type="checkbox" checked={form.deliveryAvailable} onChange={(event) => setForm((current) => ({ ...current, deliveryAvailable: event.target.checked }))} />
+              <span><strong>Delivery enabled</strong><small>Allow customers to place delivery orders</small></span>
             </label>
             <label className="marketplace-pickup-toggle">
               <input type="checkbox" checked={form.pickupAvailable} onChange={(event) => setForm((current) => ({ ...current, pickupAvailable: event.target.checked }))} />
-              <span>Customers can pick up orders from this pharmacy</span>
+              <span><strong>Pickup enabled</strong><small>Allow customers to collect orders from this pharmacy</small></span>
             </label>
-            <div className="marketplace-coordinate-note">Coordinates are used only for approximate straight-line distance; no reverse geocoding is performed.</div>
+            <label>Delivery fee (₹)
+              <input type="number" min="0" max="100000" step="0.01" placeholder={form.deliveryAvailable ? '0.00' : 'Optional while delivery is disabled'} value={form.deliveryFee} onChange={(event) => setForm((current) => ({ ...current, deliveryFee: event.target.value }))} />
+            </label>
+            <div className="marketplace-coordinate-note">Coordinates are optional and used only to estimate straight-line distance. No delivery radius is calculated or promised.</div>
             <label>Latitude
               <input type="number" min="-90" max="90" step="any" placeholder="Optional" value={form.latitude} onChange={(event) => setForm((current) => ({ ...current, latitude: event.target.value }))} />
             </label>
             <label>Longitude
               <input type="number" min="-180" max="180" step="any" placeholder="Optional" value={form.longitude} onChange={(event) => setForm((current) => ({ ...current, longitude: event.target.value }))} />
             </label>
-            <button type="submit" className="accept-action" disabled={saving}>{saving ? 'Saving…' : 'Save marketplace details'}</button>
+            <button type="submit" className="accept-action" disabled={saving}>{saving ? 'Saving…' : 'Save settings'}</button>
           </form>
           <section className="marketplace-upi-settings">
             <div>
               <h4>UPI QR code</h4>
-              <p>Customers can scan this code at checkout. UPI orders remain pending until a payment gateway confirms payment.</p>
+              <p>UPI orders remain pending; this QR does not confirm payment automatically.</p>
             </div>
             <label>
               Upload QR image (PNG, JPEG, or WebP; max 1 MB)
@@ -10863,6 +13469,7 @@ function MarketplaceSettingsScreen({ token }: { token: string }) {
                 ref={upiQrFileInput}
                 type="file"
                 accept="image/png,image/jpeg,image/webp"
+                disabled={!upiQrUploadsEnabled || upiQrSaving}
                 onChange={(event) => {
                   const file = event.target.files?.[0] ?? null
                   if (file && !['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
@@ -10883,11 +13490,18 @@ function MarketplaceSettingsScreen({ token }: { token: string }) {
                 }}
               />
             </label>
+            {!upiQrUploadsEnabled && (
+              <p className="marketplace-upi-status" role="status">
+                {error
+                  ? 'QR upload is disabled because secure scanner availability could not be verified.'
+                  : 'QR uploads are disabled until malware scanning is enabled.'}
+              </p>
+            )}
             <p className="marketplace-upi-status">{upiQrAvailable ? 'A UPI QR is saved for your pharmacy.' : 'No UPI QR has been added.'}{upiQrFile ? ` Selected: ${upiQrFile.name}` : ''}</p>
             {upiQrError && <p className="owner-form-error" role="alert">{upiQrError}</p>}
             {upiQrMessage && <p className="verification-success" role="status">{upiQrMessage}</p>}
             <div className="marketplace-upi-actions">
-              <button type="button" className="accept-action" disabled={upiQrSaving || !upiQrFile} onClick={() => void uploadUpiQr()}>{upiQrSaving ? 'Saving…' : 'Save UPI QR'}</button>
+              <button type="button" className="accept-action" disabled={!upiQrUploadsEnabled || upiQrSaving || !upiQrFile} onClick={() => void uploadUpiQr()}>{upiQrSaving ? 'Saving…' : 'Save UPI QR'}</button>
               {upiQrAvailable && <button type="button" className="quiet-action" disabled={upiQrSaving} onClick={() => void removeUpiQr()}>Remove QR</button>}
             </div>
           </section>
@@ -10898,14 +13512,240 @@ function MarketplaceSettingsScreen({ token }: { token: string }) {
 }
 
 function PharmacyVerificationScreen({ token }: { token: string }) {
-  const [form, setForm] = useState({ registrationNumber: '', licenseNumber: '', authorizedPharmacistName: '', authorizedPharmacistRegistration: '', evidenceUrl: '' })
+  const [form, setForm] = useState({
+    registrationNumber: '',
+    licenseNumber: '',
+    licenseExpiryDate: '',
+    authorizedPharmacistName: '',
+    authorizedPharmacistRegistration: '',
+  })
+  const [evidenceFile, setEvidenceFile] = useState<File | null>(null)
+  const [evidenceUploadAvailable, setEvidenceUploadAvailable] = useState(false)
+  const [evidenceUploadBlocker, setEvidenceUploadBlocker] = useState('')
+  const [checkingCapability, setCheckingCapability] = useState(true)
+  const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
+  useEffect(() => {
+    let cancelled = false
+    void ownerApiFetch('/api/owner/pharmacy/verification', token)
+      .then(async (response) => {
+        const result = await response.json() as OwnerVerificationData & { error?: string }
+        if (!response.ok) throw new Error(result.error || 'Could not check secure upload availability.')
+        if (!cancelled) {
+          setEvidenceUploadAvailable(result.evidenceUploadAvailable)
+          setEvidenceUploadBlocker(result.evidenceUploadBlocker || '')
+        }
+      })
+      .catch((reason) => {
+        if (!cancelled) setEvidenceUploadBlocker(reason instanceof Error ? reason.message : 'Could not check secure upload availability.')
+      })
+      .finally(() => {
+        if (!cancelled) setCheckingCapability(false)
+      })
+    return () => { cancelled = true }
+  }, [token])
   const submit = async (event: FormEvent) => {
-    event.preventDefault(); setMessage(''); setError('')
-    try { const response = await ownerApiFetch('/api/owner/pharmacy/onboard', token, { method: 'POST', body: JSON.stringify(form) }); const result = await response.json(); if (!response.ok) throw new Error(result.error); setMessage(`Application submitted on ${new Date(result.submittedAt).toLocaleString()}. An administrator will review your evidence.`) } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not submit verification.') }
+    event.preventDefault()
+    setMessage('')
+    setError('')
+    if (!evidenceUploadAvailable) {
+      setError(evidenceUploadBlocker || 'Secure evidence upload is unavailable.')
+      return
+    }
+    if (!evidenceFile) {
+      setError('Choose a PDF, JPEG, or PNG evidence document.')
+      return
+    }
+    const formData = new FormData()
+    for (const [field, value] of Object.entries(form)) formData.set(field, value)
+    formData.set('file', evidenceFile)
+    setSaving(true)
+    try {
+      const response = await ownerApiFetch('/api/owner/pharmacy/onboard', token, { method: 'POST', body: formData })
+      const result = await response.json() as { error?: string; submittedAt?: string }
+      if (!response.ok) throw new Error(result.error || 'Could not submit verification.')
+      setMessage(`Application submitted on ${result.submittedAt ? new Date(result.submittedAt).toLocaleString() : 'the server-confirmed time'}. An administrator will review your evidence.`)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not submit verification.')
+    } finally {
+      setSaving(false)
+    }
   }
-  return <section className="verification-panel"><div className="pharmacy-page-heading"><div><h3>Submit pharmacy verification</h3><p>Provide registration and pharmacist evidence. Marketplace access stays disabled until approval. Prescription review is available only when this owner account name exactly matches the approved authorized pharmacist name.</p></div></div>{message && <p className="verification-success">{message}</p>}{error && <p className="owner-form-error">{error}</p>}<form className="verification-form" onSubmit={submit}>{[['registrationNumber','Pharmacy registration number'],['licenseNumber','Drug license number'],['authorizedPharmacistName','Authorized pharmacist name'],['authorizedPharmacistRegistration','Pharmacist registration number'],['evidenceUrl','Evidence link (secure document URL)']].map(([key,label]) => <label key={key}>{label}<input required value={form[key as keyof typeof form]} onChange={(event) => setForm({ ...form, [key]: event.target.value })} placeholder={label} /></label>)}<button className="primary-cta dark" type="submit">Submit for admin review <ArrowUpRight className="icon" /></button></form></section>
+  return (
+    <section className="verification-panel">
+      <div className="pharmacy-page-heading"><div><h3>Submit pharmacy verification</h3><p>Provide current license details and a secure evidence document. Marketplace access remains disabled until an authorized administrator approves the application. Prescription review stays restricted to the verified pharmacist.</p></div></div>
+      {evidenceUploadAvailable
+        ? <p className="admin-notice"><ShieldCheck className="icon" />Encrypted private storage and malware scanning are available.</p>
+        : <p className="admin-blocker"><ShieldCheck className="icon" />{checkingCapability ? 'Checking secure evidence prerequisites…' : evidenceUploadBlocker || 'Secure evidence upload is unavailable.'}</p>}
+      {message && <p className="verification-success">{message}</p>}
+      {error && <p className="owner-form-error">{error}</p>}
+      <form className="verification-form" onSubmit={submit}>
+        <label>Pharmacy registration number<input required maxLength={120} value={form.registrationNumber} onChange={(event) => setForm({ ...form, registrationNumber: event.target.value })} /></label>
+        <label>Drug license number<input required maxLength={120} value={form.licenseNumber} onChange={(event) => setForm({ ...form, licenseNumber: event.target.value })} /></label>
+        <label>License expiry date<input required type="date" value={form.licenseExpiryDate} onChange={(event) => setForm({ ...form, licenseExpiryDate: event.target.value })} /></label>
+        <label>Authorized pharmacist name<input required maxLength={120} value={form.authorizedPharmacistName} onChange={(event) => setForm({ ...form, authorizedPharmacistName: event.target.value })} /></label>
+        <label>Pharmacist registration number<input required maxLength={120} value={form.authorizedPharmacistRegistration} onChange={(event) => setForm({ ...form, authorizedPharmacistRegistration: event.target.value })} /></label>
+        <label className="verification-evidence-upload">Evidence document (PDF, JPEG, PNG · up to 5 MB)<input required type="file" accept="application/pdf,image/jpeg,image/png" disabled={!evidenceUploadAvailable || checkingCapability || saving} onChange={(event) => setEvidenceFile(event.target.files?.[0] ?? null)} />{evidenceFile && <small>{evidenceFile.name} · {(evidenceFile.size / 1024).toFixed(0)} KB</small>}</label>
+        <button className="primary-cta dark" type="submit" disabled={!evidenceUploadAvailable || checkingCapability || saving}>{saving ? 'Submitting securely…' : 'Submit for admin review'} <ArrowUpRight className="icon" /></button>
+      </form>
+    </section>
+  )
+}
+
+type OwnerVerificationData = {
+  pharmacy: {
+    name: string
+    approvalStatus: 'pending' | 'approved' | 'rejected' | 'revoked'
+    rejectionReason: string | null
+  }
+  application: {
+    licenseNumber: string | null
+    licenseExpiryDate: string | null
+    authorizedPharmacistName: string | null
+    authorizedPharmacistRegistration: string | null
+    submittedAt: string | null
+  }
+  review: {
+    status: 'pending' | 'approved' | 'rejected' | 'revoked'
+    reviewedAt: string | null
+    rejectionReason: string | null
+  } | null
+  evidenceUploadAvailable: boolean
+  evidenceUploadBlocker: string | null
+}
+function PharmacyApplicationStatusScreen({ token }: { token: string }) {
+  const navigate = useNavigate()
+  const [data, setData] = useState<OwnerVerificationData | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState('')
+
+  useEffect(() => {
+    let cancelled = false
+    const loadStatus = async () => {
+      setLoading(true)
+      setLoadError('')
+      try {
+        const response = await ownerApiFetch('/api/owner/pharmacy/verification', token)
+        const result = await response.json()
+        if (!response.ok) throw new Error(result.error || 'Could not load application status.')
+        if (!cancelled) setData(result as OwnerVerificationData)
+      } catch (reason) {
+        if (!cancelled) setLoadError(reason instanceof Error ? reason.message : 'Could not load application status.')
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    }
+    void loadStatus()
+    return () => {
+      cancelled = true
+    }
+  }, [token])
+
+  const status = data?.pharmacy.approvalStatus
+  const approved = status === 'approved'
+  const submittedAt = data?.application.submittedAt
+  const hasDecision = approved || status === 'rejected' || status === 'revoked'
+  const statusTitle = approved ? 'Approved' : status === 'rejected' ? 'Review needs attention' : status === 'revoked' ? 'Approval revoked' : 'Review pending'
+  const statusDescription = approved
+    ? 'An authorized administrator approved your pharmacy.'
+    : status === 'rejected'
+      ? 'Your pharmacy is not visible to customers. Review the administrator’s note and complete any required follow-up.'
+      : status === 'revoked'
+        ? 'Your pharmacy is not visible to customers while its approval is revoked.'
+        : 'Public listing remains unavailable until authorized approval.'
+  const visibilityNote = status === 'pending'
+    ? 'You may prepare your catalog, but customers cannot discover a pharmacy until it is approved.'
+    : 'Your pharmacy remains hidden from the public catalog until an authorized administrator changes its status.'
+  const formatDate = (value: string | null | undefined) => {
+    if (!value) return null
+    const date = new Date(value)
+    return Number.isNaN(date.getTime()) ? value : date.toLocaleDateString()
+  }
+  const steps = [
+    { title: 'Owner account created', description: 'Registration complete', state: 'complete' as const, Icon: CircleCheck },
+    {
+      title: 'Verification submitted',
+      description: submittedAt ? `Submitted ${formatDate(submittedAt)}` : 'Complete licensing and pharmacist details, then submit required evidence.',
+      state: submittedAt ? 'complete' as const : 'current' as const,
+      Icon: ClipboardList,
+    },
+    {
+      title: 'Super admin review',
+      description: hasDecision
+        ? `${statusTitle}${formatDate(data?.review?.reviewedAt) ? ` · reviewed ${formatDate(data?.review?.reviewedAt)}` : ''}`
+        : submittedAt ? 'Awaiting an authorized administrator decision.' : 'Awaiting complete submission.',
+      state: hasDecision ? 'complete' as const : submittedAt ? 'current' as const : 'waiting' as const,
+      Icon: CalendarDays,
+    },
+    {
+      title: 'Public listing enabled',
+      description: approved ? 'Your pharmacy is approved for customer visibility.' : 'Only after authorized approval.',
+      state: approved ? 'complete' as const : 'waiting' as const,
+      Icon: CircleCheck,
+    },
+  ]
+
+  return (
+    <section className="o03-application-status">
+      <header className="o03-heading">
+        <button type="button" className="o03-back-button" onClick={() => navigate('/dashboard')} aria-label="Back to owner overview">
+          <ArrowLeft aria-hidden="true" />
+        </button>
+        <div>
+          <span>PHARMACY WORKSPACE</span>
+          <h2>Application status</h2>
+        </div>
+      </header>
+
+      {loading && <p className="o03-load-message" role="status">Loading current application status…</p>}
+      {loadError && <p className="owner-form-error o03-error" role="alert">{loadError}</p>}
+
+      {data && (
+        <>
+          <section className={`o03-review-banner ${status ?? 'pending'}`} aria-live="polite">
+            <div>
+              <small>PHARMACY APPROVAL</small>
+              <h3>{statusTitle}</h3>
+              <p>{statusDescription}</p>
+            </div>
+            <CalendarDays className="o03-banner-icon" aria-hidden="true" />
+          </section>
+
+          <section className="o03-timeline" aria-label="Application progress">
+            {steps.map(({ title, description, state, Icon }) => (
+              <div className={`o03-timeline-step ${state}`} key={title}>
+                <span className="o03-step-marker"><Icon aria-hidden="true" /></span>
+                <div>
+                  <strong>{title}</strong>
+                  <p>{description}</p>
+                  {title === 'Super admin review' && data.review?.rejectionReason && (
+                    <p className="o03-review-note">Administrator note: {data.review.rejectionReason}</p>
+                  )}
+                </div>
+              </div>
+            ))}
+          </section>
+
+          {!approved && (
+            <p className="o03-visibility-note" role="status">
+              <BadgeAlert aria-hidden="true" />
+              {visibilityNote}
+            </p>
+          )}
+        </>
+      )}
+
+      <div className="o03-actions">
+        <button type="button" className="o03-primary-button" onClick={() => navigate('/dashboard/verification')}>
+          {approved ? 'Review verification' : 'Complete verification'}
+        </button>
+        <button type="button" className="o03-secondary-button" onClick={() => navigate('/dashboard')}>
+          Owner workspace
+        </button>
+      </div>
+    </section>
+  )
 }
 
 type OwnerDashboardData = {
@@ -10915,6 +13755,9 @@ type OwnerDashboardData = {
     lowStock: number
     outOfStock: number
     pendingOrders: number
+    todayOnlineOrders: number
+    pendingOnlineOrders: number
+    todayGrossSales: number
     batches7Days: number
     units7Days: number
     batches30Days: number
@@ -10925,6 +13768,7 @@ type OwnerDashboardData = {
     purchaseCostAtRisk30Days: number
     purchaseCostAtRisk90Days: number
   }
+  pharmacyApprovalStatus: 'pending' | 'approved' | 'rejected' | 'revoked'
   sales: OwnerSalesPoint[]
   recentStockMovements: StockMovement[]
   recentOrderEvents: Array<{ id: number; orderId: number; orderNumber: string; status: string; actorName: string; createdAt: string; note: string | null }>
@@ -10944,18 +13788,50 @@ type OwnerDashboardAlerts = {
     purchasePrice: number
     purchaseCostAtRisk: number
   }>
+  unsellableBatches?: Array<{
+    medicineId: number
+    medicineName: string
+    batchId: number
+    batchNumber: string
+    expiryDate: string | null
+    isExpired: boolean
+    reason: 'expired' | 'blocked' | 'inactive'
+    unsellableQuantity: number
+  }>
+}
+
+const o17PreviewDate = (daysFromToday: number) => {
+  const date = new Date()
+  date.setDate(date.getDate() + daysFromToday)
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+  return `${date.getFullYear()}-${month}-${day}`
+}
+
+const o17PreviewDates = {
+  upcoming: o17PreviewDate(18),
+  expired: o17PreviewDate(-12),
+  blocked: o17PreviewDate(120),
 }
 
 function PharmacyOverviewScreen({
   session,
   onOpenInventory,
   onOpenOrders,
-  onOpenOrder,
+  onOpenFinance,
+  onOpenAlerts,
+  onOpenVerification,
+  onOpenApplicationStatus,
+  onOpenMore,
 }: {
   session: OwnerSession
   onOpenInventory: (filter?: string) => void
   onOpenOrders: (filter?: string) => void
-  onOpenOrder: (id: number) => void
+  onOpenFinance: () => void
+  onOpenAlerts: () => void
+  onOpenVerification: () => void
+  onOpenApplicationStatus: () => void
+  onOpenMore: () => void
 }) {
   const [range, setRange] = useState<'today' | 'week' | 'month'>('week')
   const [dashboard, setDashboard] = useState<OwnerDashboardData | null>(null)
@@ -10994,177 +13870,356 @@ function PharmacyOverviewScreen({
   }, [session.token, range])
 
   const kpis = dashboard?.kpis
-  const expiringWithin = (days: number) => alerts?.expiringBatches.filter((batch) =>
-    batch.daysUntilExpiry >= 0 && batch.daysUntilExpiry <= days) ?? []
-  const lowStock = alerts?.lowStock.slice(0, 4) ?? []
-  const recentMovementSummaries = summarizeRecentStockMovements(dashboard?.recentStockMovements ?? [])
-  const grossSalesTotal = dashboard?.sales.reduce((sum, point) => sum + point.grossSales, 0) ?? 0
-  const collectedPaymentsTotal = dashboard?.sales.reduce((sum, point) => sum + point.collectedPayments, 0) ?? 0
-  const address = [
-    session.user.pharmacyAddress,
-    session.user.pharmacyCity,
-    session.user.pharmacyState,
-    session.user.pharmacyPostalCode,
-  ].filter(Boolean).join(', ')
+  const alertCount = alerts
+    ? alerts.lowStock.length + alerts.outOfStock.length + alerts.expiringBatches.length + (alerts.unsellableBatches?.length ?? 0)
+    : null
+  const approvalStatus = dashboard?.pharmacyApprovalStatus
+  const approvalLabel = approvalStatus
+    ? approvalStatus.charAt(0).toUpperCase() + approvalStatus.slice(1)
+    : null
+  const currency = (amount: number) => `₹${amount.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`
+  const errorMessage = error || (!alerts && !loading ? 'Inventory alerts are unavailable right now.' : '')
 
   return (
-    <section className="pharmacy-overview">
-      <article className="pharmacy-welcome-card">
-        <div>
-          <span className="eyebrow">YOUR PHARMACY</span>
-          <h3>{session.user.pharmacyName}</h3>
-          <p>Welcome, {session.user.fullName}. This workspace and inventory belong to your pharmacy.</p>
-          <button className="accept-action" onClick={() => onOpenInventory()}><Pill className="icon" /> Manage medicines</button>
+    <section className="o01-owner-overview">
+      <header className="o01-owner-hero">
+        <div className="o01-owner-hero-top">
+          <span>PHARMA PLUS / OWNER</span>
+          <button type="button" aria-label="Open pharmacy tools" onClick={onOpenMore}>
+            <Settings className="icon" aria-hidden="true" />
+          </button>
         </div>
-        <div className="pharmacy-welcome-mark"><span>P+</span></div>
-      </article>
+        <h1>{session.user.pharmacyName}</h1>
+        <p>Business overview · {session.user.fullName}</p>
+        {approvalLabel && <span className={`o01-approval-badge ${approvalStatus}`}>{approvalLabel}</span>}
+      </header>
 
-      <div className="pharmacy-owner-details">
-        <div><span>Owner account</span><strong>{session.user.email}</strong></div>
-        <div><span>Contact</span><strong>{session.user.pharmacyPhone || session.user.phone || 'Not added'}</strong></div>
-        <div><span>Pharmacy address</span><strong>{address || 'Add an address to your pharmacy profile'}</strong></div>
-      </div>
-
-      <div className="inventory-overview-grid">
-        <button type="button" className="inventory-overview-card" onClick={() => onOpenInventory()}>
-          <span className="inventory-overview-icon"><Pill className="icon" /></span>
-          <span>Active products</span>
-          <strong>{loading ? '—' : kpis?.activeMedicines ?? 0}</strong>
-        </button>
-        <button type="button" className="inventory-overview-card" onClick={() => onOpenInventory('filter=low-stock')}>
-          <span className="inventory-overview-icon warning"><BadgeAlert className="icon" /></span>
-          <span>Low stock</span>
-          <strong>{loading ? '—' : kpis?.lowStock ?? 0}</strong>
-        </button>
-        <button type="button" className="inventory-overview-card" onClick={() => onOpenInventory('filter=out-of-stock')}>
-          <span className="inventory-overview-icon danger"><Package className="icon" /></span>
-          <span>Out of stock</span>
-          <strong>{loading ? '—' : kpis?.outOfStock ?? 0}</strong>
-        </button>
-        <button type="button" className="inventory-overview-card" onClick={() => onOpenInventory()}>
-          <span className="inventory-overview-icon"><PackageCheck className="icon" /></span>
-          <span>Sellable units</span>
-          <strong>{loading ? '—' : (kpis?.sellableUnits ?? 0).toLocaleString('en-IN')}</strong>
-        </button>
-        <button type="button" className="inventory-overview-card" onClick={() => onOpenOrders('status=pending')}>
-          <span className="inventory-overview-icon"><ShoppingBag className="icon" /></span>
-          <span>Pending orders</span>
-          <strong>{loading ? '—' : kpis?.pendingOrders ?? 0}</strong>
-        </button>
-        <button type="button" className="inventory-overview-card expiry-risk" onClick={() => onOpenInventory('filter=expiring&days=7')}>
-          <span className="inventory-overview-icon warning"><CalendarDays className="icon" /></span>
-          <span>Expiring batches · 7 days</span>
-          <strong>{loading ? '—' : `${kpis?.batches7Days ?? 0} / ${kpis?.units7Days ?? 0} units`}</strong>
-          <small>{loading ? '—' : `₹${(kpis?.purchaseCostAtRisk7Days ?? 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })} purchase cost at risk`}</small>
-        </button>
-        <button type="button" className="inventory-overview-card expiry-risk" onClick={() => onOpenInventory('filter=expiring&days=30')}>
-          <span className="inventory-overview-icon warning"><CalendarDays className="icon" /></span>
-          <span>Expiring batches · 30 days</span>
-          <strong>{loading ? '—' : `${kpis?.batches30Days ?? 0} / ${kpis?.units30Days ?? 0} units`}</strong>
-          <small>{loading ? '—' : `₹${(kpis?.purchaseCostAtRisk30Days ?? 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })} purchase cost at risk`}</small>
-        </button>
-        <button type="button" className="inventory-overview-card expiry-risk" onClick={() => onOpenInventory('filter=expiring&days=90')}>
-          <span className="inventory-overview-icon warning"><CalendarDays className="icon" /></span>
-          <span>Expiring batches · 90 days</span>
-          <strong>{loading ? '—' : `${kpis?.batches90Days ?? 0} / ${kpis?.units90Days ?? 0} units`}</strong>
-          <small>{loading ? '—' : `₹${(kpis?.purchaseCostAtRisk90Days ?? 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })} purchase cost at risk`}</small>
-        </button>
-      </div>
-
-      {error && <p className="owner-form-error" role="alert">{error}</p>}
-      <section className="owner-sales-panel">
-        <div className="sales-panel-header">
-          <div><h3>Sales performance</h3><p>Gross order value excludes cancelled and declined orders. Collected totals include only payments marked paid.</p></div>
-          <div className="sales-range-tabs" role="group" aria-label="Sales trend range">
-            {(['today', 'week', 'month'] as const).map((value) => (
-              <button type="button" key={value} className={range === value ? 'active' : ''} aria-pressed={range === value} onClick={() => setRange(value)}>
-                {value === 'today' ? 'Today' : value === 'week' ? 'Week' : 'Month'}
-              </button>
-            ))}
-          </div>
-        </div>
-        <div className="sales-trend-summary">
-          <div className="sales-metric gross-metric"><span>Gross order value</span><strong>₹{grossSalesTotal.toLocaleString('en-IN')}</strong><small>Includes unpaid orders</small></div>
-          <div className="sales-metric collected-metric"><span>Collected payments</span><strong>₹{collectedPaymentsTotal.toLocaleString('en-IN')}</strong><small>Confirmed as paid</small></div>
-        </div>
-        {loading ? <p className="inventory-note">Loading sales trends…</p> : (
-          <div className="sales-trend-chart" role="img" aria-label={`${range} chart comparing gross order value and collected payments`}>
-            <Suspense fallback={<p className="inventory-note">Loading chart…</p>}>
-              <OwnerSalesChart data={dashboard?.sales ?? []} range={range} />
-            </Suspense>
-          </div>
-        )}
-        <div className="sales-trend-legend"><span><i className="gross-bar" /> Gross order value</span><span><i className="collected-bar" /> Collected payments</span></div>
-        <p className="sales-payment-note">A UPI QR scan does not confirm payment; collections appear after a payment is recorded as paid.</p>
-      </section>
-
-      <div className="owner-tracking-grid">
-      <section className="pharmacy-low-stock">
-        <div className="pharmacy-page-heading">
-          <div><h3>Inventory attention</h3><p>Sellable stock from batches and medicine reorder thresholds.</p></div>
-          <button className="text-action" onClick={() => onOpenInventory('filter=low-stock')}>View low stock</button>
-        </div>
-        {loading ? <p className="inventory-note">Loading your inventory…</p> : lowStock.length ? (
-          <div className="low-stock-list">
-            {lowStock.map((item) => (
-              <button type="button" className="low-stock-row" key={item.medicineId} onClick={() => onOpenInventory(item.sellableStock === 0 ? 'filter=out-of-stock' : 'filter=low-stock')}>
-                <span className="low-stock-pip"><Pill className="icon" /></span>
-                <div><strong>{item.name}</strong><small>Reorder alert at {item.reorderLevel}</small></div>
-                <span className={item.sellableStock === 0 ? 'danger-tag' : 'warning-tag'}>
-                  {item.sellableStock === 0 ? 'Out of stock' : `${item.sellableStock} left`}
-                </span>
-              </button>
-            ))}
-          </div>
-        ) : (
-          <div className="empty-state-card compact-empty">No low-stock medicines in your inventory.</div>
-        )}
-        <div className="expiry-attention">
-          <h4>Expiring within 30 days</h4>
-          {expiringWithin(30).length ? expiringWithin(30).slice(0, 5).map((batch) => (
-            <button type="button" className="expiry-attention-row" key={`${batch.medicineId}-${batch.batchNumber}`} onClick={() => onOpenInventory('filter=expiring&days=30')}>
-              <strong>{batch.medicineName} · {batch.batchNumber}</strong>
-              <span>{batch.sellableQuantity} sellable · {new Date(`${batch.expiryDate.slice(0, 10)}T00:00:00`).toLocaleDateString()} · ₹{batch.purchaseCostAtRisk.toLocaleString('en-IN', { maximumFractionDigits: 2 })} at risk</span>
+      <div className="o01-overview-content">
+        {approvalStatus && approvalStatus !== 'approved' && (
+          <section className={`o01-approval-notice ${approvalStatus === 'rejected' || approvalStatus === 'revoked' ? 'rejected' : ''}`} role="status">
+            <div>
+              <strong>
+                {approvalStatus === 'pending'
+                  ? 'Your pharmacy application is under review'
+                  : approvalStatus === 'rejected'
+                    ? 'Your pharmacy application needs attention'
+                    : 'Pharmacy approval is not active'}
+              </strong>
+              <p>
+                {approvalStatus === 'pending'
+                  ? 'Your pharmacy is not visible in the public catalog until an authorized administrator approves it.'
+                  : 'Review your verification details and application status for the next steps.'}
+              </p>
+            </div>
+            <button type="button" onClick={approvalStatus === 'pending' ? onOpenApplicationStatus : onOpenVerification}>
+              {approvalStatus === 'pending' ? 'View status' : 'Review'}
             </button>
-          )) : <p>No batches expire in the next 30 days.</p>}
+          </section>
+        )}
+
+        {errorMessage && <p className="o01-overview-error owner-form-error" role="alert">{errorMessage}</p>}
+
+        <div className="o01-kpi-grid" aria-label="Pharmacy performance summary">
+          <button type="button" className="o01-kpi-card" onClick={onOpenFinance}>
+            <span>Today’s sales</span>
+            <strong>{loading || !kpis ? '—' : currency(kpis.todayGrossSales)}</strong>
+            <small>Gross order value</small>
+          </button>
+          <button type="button" className="o01-kpi-card" onClick={() => onOpenOrders()}>
+            <span>Online orders</span>
+            <strong>{loading || !kpis ? '—' : kpis.todayOnlineOrders.toLocaleString('en-IN')}</strong>
+            <small>{loading || !kpis ? '—' : `${kpis.pendingOnlineOrders} awaiting action`}</small>
+          </button>
+          <button type="button" className="o01-kpi-card" onClick={() => onOpenInventory()}>
+            <span>Active listings</span>
+            <strong>{loading || !kpis ? '—' : kpis.activeMedicines.toLocaleString('en-IN')}</strong>
+            <small>Catalog overview</small>
+          </button>
+          <button type="button" className="o01-kpi-card" onClick={onOpenAlerts}>
+            <span>Stock alerts</span>
+            <strong>{loading || alertCount === null ? '—' : alertCount.toLocaleString('en-IN')}</strong>
+            <small>Low stock and expiry</small>
+          </button>
         </div>
-      </section>
-      <section className="stock-movement-panel">
-        <div className="pharmacy-page-heading"><div><h3>Recent stock activity</h3><p>Stock is deducted when orders are placed; quick manual edits are grouped.</p></div></div>
-        {loading ? <p className="inventory-note">Loading movement history…</p> : dashboard?.recentStockMovements.length ? (
-          <div className="stock-movement-list">{recentMovementSummaries.slice(0, 6).map((movement) => (
-            <article key={movement.id}>
-              <span className={movement.quantityChange < 0 ? 'stock-movement-icon decrease' : 'stock-movement-icon'}>{movement.quantityChange < 0 ? <Minus className="icon" /> : <Plus className="icon" />}</span>
-              <div>
-                <strong>{movement.medicineName}</strong>
-                <small>
-                  {movement.type === 'adjustment' ? 'Manual stock adjustment' : movement.note || movement.type}
-                  {' · '}{movement.actorName || movement.actorEmail || 'actor not recorded'}
-                  {movement.changeCount > 1 ? ` · ${movement.changeCount} edits` : ''}
-                  {' · '}{new Date(movement.createdAt).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}
-                </small>
-              </div>
-              <b className={movement.quantityChange < 0 ? 'decrease' : ''}>
-                {movement.quantityChange > 0 ? '+' : ''}{movement.quantityChange}
-                {movement.changeCount > 1 ? ' net' : ''}
-              </b>
-            </article>
-          ))}</div>
-        ) : <div className="empty-state-card compact-empty">Stock changes will be tracked here.</div>}
-      </section>
-      <section className="owner-recent-orders">
-        <div className="pharmacy-page-heading"><div><h3>Recent order status changes</h3><p>Latest fulfillment events for your pharmacy’s orders.</p></div><button type="button" className="text-action" onClick={() => onOpenOrders()}>View orders</button></div>
-        {loading ? <p className="inventory-note">Loading order activity…</p> : dashboard?.recentOrderEvents.length ? (
-          <div className="owner-recent-order-list">{dashboard.recentOrderEvents.slice(0, 8).map((event) => (
-            <button type="button" key={event.id} onClick={() => onOpenOrder(event.orderId)}>
-              <span className="owner-recent-order-icon"><ShoppingBag className="icon" /></span>
-              <span><strong>{event.orderNumber}</strong><small>{orderStatusLabel[event.status] ?? event.status} · {event.actorName} · {new Date(event.createdAt).toLocaleString('en-IN')}</small></span>
-              <strong>Open</strong>
+
+        <section className="o01-sales-card">
+          <div className="o01-section-heading">
+            <h2>Sales overview</h2>
+            <button type="button" onClick={onOpenFinance}>Reports <ArrowUpRight className="icon" aria-hidden="true" /></button>
+          </div>
+          <div className="o01-chart-heading">
+            <label className="sr-only" htmlFor="o01-sales-range">Sales chart range</label>
+            <select id="o01-sales-range" value={range} onChange={(event) => setRange(event.target.value as typeof range)}>
+              <option value="today">Today</option>
+              <option value="week">This week</option>
+              <option value="month">This month</option>
+            </select>
+            <span>Online + POS</span>
+          </div>
+          {loading ? <p className="inventory-note">Loading sales overview…</p> : dashboard ? (
+            <div className="o01-chart" role="img" aria-label={`${range} sales chart showing actual gross sales and collected payments`}>
+              <Suspense fallback={<p className="inventory-note">Loading chart…</p>}>
+                <OwnerSalesChart data={dashboard.sales} range={range} />
+              </Suspense>
+            </div>
+          ) : <p className="inventory-note">Sales are unavailable until the dashboard data loads.</p>}
+          <div className="o01-chart-legend">
+            <span><i className="gross-bar" /> Gross sales</span>
+            <span><i className="collected-bar" /> Collected</span>
+          </div>
+        </section>
+
+        <section className="o01-attention-section">
+          <h2>Needs your attention</h2>
+          <div className="o01-attention-card">
+            <button type="button" className="o01-attention-row" onClick={() => onOpenOrders('status=pending')}>
+              <span className="o01-attention-icon orders"><ShoppingBag className="icon" aria-hidden="true" /></span>
+              <span className="o01-attention-copy">
+                <strong>{loading || !kpis ? 'Pending online orders' : `${kpis.pendingOnlineOrders} pending online orders`}</strong>
+                <small>Review orders that need your action</small>
+              </span>
+              <span className="o01-action-pill">Action</span>
             </button>
-          ))}</div>
-        ) : <div className="empty-state-card compact-empty">Order status changes will appear here.</div>}
-      </section>
+            <button type="button" className="o01-attention-row" onClick={onOpenAlerts}>
+              <span className="o01-attention-icon alerts"><BadgeAlert className="icon" aria-hidden="true" /></span>
+              <span className="o01-attention-copy">
+                <strong>{loading || alertCount === null ? 'Inventory alerts' : `${alertCount} inventory alerts`}</strong>
+                <small>Low stock, blocked stock, and expiry</small>
+              </span>
+              <ChevronRight className="o01-attention-arrow" aria-hidden="true" />
+            </button>
+          </div>
+        </section>
       </div>
+    </section>
+  )
+}
+
+function PharmacyAlertsScreen({
+  token,
+  previewMode,
+  previewState: initialPreviewState,
+  onOpenInventory,
+}: {
+  token: string
+  previewMode: boolean
+  previewState: 'populated' | 'empty' | 'loading' | 'error'
+  onOpenInventory: (filter?: string) => void
+}) {
+  const navigate = useNavigate()
+  const [activeTab, setActiveTab] = useState<'low-stock' | 'expiring' | 'unsellable'>('low-stock')
+  const [previewState, setPreviewState] = useState(initialPreviewState)
+  const [alerts, setAlerts] = useState<OwnerDashboardAlerts | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [refreshKey, setRefreshKey] = useState(0)
+  const demoAlerts = useMemo<OwnerDashboardAlerts>(() => {
+    return {
+      lowStock: [
+        { medicineId: 910001, name: 'ORS Powder', reorderLevel: 20, sellableStock: 8 },
+        { medicineId: 910002, name: 'Paracetamol 500 mg', reorderLevel: 30, sellableStock: 12 },
+      ],
+      outOfStock: [],
+      expiringBatches: [{
+        medicineId: 910001,
+        medicineName: 'ORS Powder',
+        batchId: 920001,
+        batchNumber: 'DEMO-ORS-024',
+        expiryDate: o17PreviewDates.upcoming,
+        daysUntilExpiry: 18,
+        sellableQuantity: 12,
+        purchasePrice: 12,
+        purchaseCostAtRisk: 144,
+      }],
+      unsellableBatches: [
+        {
+          medicineId: 910003,
+          medicineName: 'Cetirizine 10 mg',
+          batchId: 920002,
+          batchNumber: 'DEMO-CET-EXPIRED',
+          expiryDate: o17PreviewDates.expired,
+          isExpired: true,
+          reason: 'expired',
+          unsellableQuantity: 6,
+        },
+        {
+          medicineId: 910004,
+          medicineName: 'Sterile Gauze',
+          batchId: 920003,
+          batchNumber: 'DEMO-GAUZE-QA',
+          expiryDate: o17PreviewDates.blocked,
+          isExpired: false,
+          reason: 'blocked',
+          unsellableQuantity: 3,
+        },
+      ],
+    }
+  }, [])
+  const emptyAlerts = useMemo<OwnerDashboardAlerts>(() => ({
+    lowStock: [],
+    outOfStock: [],
+    expiringBatches: [],
+    unsellableBatches: [],
+  }), [])
+
+  useEffect(() => {
+    if (previewMode) return
+    let cancelled = false
+    const loadAlerts = async () => {
+      setLoading(true)
+      setError('')
+      try {
+        const response = await ownerApiFetch('/api/owner/alerts', token)
+        const result = await response.json()
+        if (!response.ok) throw new Error(result.error || 'Could not load inventory alerts.')
+        if (!cancelled) setAlerts(result as OwnerDashboardAlerts)
+      } catch (requestError) {
+        if (!cancelled) setError(requestError instanceof Error ? requestError.message : 'Could not load inventory alerts.')
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    }
+    void loadAlerts()
+    return () => {
+      cancelled = true
+    }
+  }, [previewMode, refreshKey, token])
+
+  const effectivePreviewState = previewMode ? previewState : null
+  const displayAlerts = previewMode
+    ? effectivePreviewState === 'empty'
+      ? emptyAlerts
+      : effectivePreviewState === 'populated'
+        ? demoAlerts
+        : null
+    : alerts
+  const displayLoading = previewMode ? effectivePreviewState === 'loading' : loading
+  const displayError = previewMode
+    ? effectivePreviewState === 'error'
+      ? 'Preview error state: sample alert data could not be loaded.'
+      : ''
+    : error
+  const stockItems = displayAlerts ? [
+    ...displayAlerts.outOfStock.map((item) => ({ ...item, severity: 'out-of-stock' as const })),
+    ...displayAlerts.lowStock.map((item) => ({ ...item, severity: 'low-stock' as const })),
+  ] : []
+  const expiringBatches = displayAlerts?.expiringBatches.filter((batch) => batch.daysUntilExpiry >= 0) ?? []
+  const unsellableBatches = displayAlerts?.unsellableBatches ?? []
+  const totalAlerts = stockItems.length + expiringBatches.length + unsellableBatches.length
+  const tabCounts = {
+    'low-stock': stockItems.length,
+    expiring: expiringBatches.length,
+    unsellable: unsellableBatches.length,
+  }
+  const openBatch = (medicineId: number) => navigate(`/dashboard/medicines?view=batches&medicineId=${medicineId}`)
+
+  return (
+    <section className="o17-alerts-screen">
+      <div className="pharmacy-page-heading">
+        <div><h3>Stock alerts</h3><p>Low stock, upcoming expiry and inventory that cannot be sold.</p></div>
+        <div className="o17-heading-actions">
+          {!previewMode && (
+            <button type="button" className="o17-refresh-button" onClick={() => setRefreshKey((key) => key + 1)} disabled={displayLoading}>
+              <RefreshCw className="icon" aria-hidden="true" /> Refresh
+            </button>
+          )}
+          <button type="button" className="text-action" onClick={() => onOpenInventory()}>Open inventory</button>
+        </div>
+      </div>
+      {previewMode && (
+        <div className="o17-preview-notice">
+          <span><strong>Development preview</strong> · sample data only · no database writes</span>
+          <label>
+            <span>Preview state</span>
+            <select value={effectivePreviewState ?? 'populated'} onChange={(event) => setPreviewState(event.target.value as typeof previewState)}>
+              <option value="populated">Populated</option>
+              <option value="empty">Empty</option>
+              <option value="loading">Loading</option>
+              <option value="error">Error</option>
+            </select>
+          </label>
+        </div>
+      )}
+      {displayError && <p className="owner-form-error" role="alert">{displayError}{!previewMode && (
+        <button type="button" className="o17-retry-button" onClick={() => setRefreshKey((key) => key + 1)}>Try again</button>
+      )}</p>}
+      {displayLoading ? <p className="inventory-note o17-loading" role="status"><span className="o17-spinner" /> Loading pharmacy alerts…</p> : displayAlerts && (
+        <>
+          {totalAlerts > 0 && (
+            <div className="o17-summary-notice">
+              <span className="o17-summary-icon"><BadgeAlert className="icon" aria-hidden="true" /></span>
+              <span><strong>{totalAlerts} items need review</strong><small>Check stock levels, expiry dates and unsellable batches.</small></span>
+              <button type="button" onClick={() => navigate('/dashboard/purchases')}>Purchase orders <ChevronRight className="icon" aria-hidden="true" /></button>
+            </div>
+          )}
+          {totalAlerts === 0 && (
+            <div className="o17-all-clear">
+              <span className="o17-all-clear-icon"><Check className="icon" aria-hidden="true" /></span>
+              <strong>Everything looks good</strong>
+              <p>No low-stock, expiring or unsellable inventory needs attention right now.</p>
+            </div>
+          )}
+          <div className="o17-tabs" role="tablist" aria-label="Inventory alert types">
+            <button type="button" role="tab" aria-selected={activeTab === 'low-stock'} className={activeTab === 'low-stock' ? 'active' : ''} onClick={() => setActiveTab('low-stock')}>
+              Low stock <span>{tabCounts['low-stock']}</span>
+            </button>
+            <button type="button" role="tab" aria-selected={activeTab === 'expiring'} className={activeTab === 'expiring' ? 'active' : ''} onClick={() => setActiveTab('expiring')}>
+              Expiring <span>{tabCounts.expiring}</span>
+            </button>
+            <button type="button" role="tab" aria-selected={activeTab === 'unsellable'} className={activeTab === 'unsellable' ? 'active' : ''} onClick={() => setActiveTab('unsellable')}>
+              Unsellable <span>{tabCounts.unsellable}</span>
+            </button>
+          </div>
+          {activeTab === 'low-stock' && (
+            <section className="o17-alert-group" role="tabpanel">
+              <div className="o17-group-heading"><div><span>REPLENISHMENT</span><h4>Stock level alerts</h4></div><small>{stockItems.length} items</small></div>
+              {stockItems.length ? stockItems.map((item) => (
+              <button
+                type="button"
+                className="o17-alert-row"
+                key={`${item.medicineId}-${item.severity}`}
+                onClick={() => onOpenInventory(item.severity === 'out-of-stock' ? 'filter=out-of-stock' : 'filter=low-stock')}
+              >
+                <span className={item.severity === 'out-of-stock' ? 'o17-alert-icon critical' : 'o17-alert-icon'}><Package className="icon" /></span>
+                <span><strong>{item.name}</strong><small>{item.severity === 'out-of-stock' ? 'Out of sellable stock' : `Reorder when stock reaches ${item.reorderLevel}`}</small></span>
+                <b className={item.severity === 'out-of-stock' ? 'critical' : ''}>{item.sellableStock} left</b>
+                <ChevronRight className="o17-row-arrow" aria-hidden="true" />
+              </button>
+              )) : <div className="o17-alert-empty"><strong>No low-stock alerts</strong><span>All active medicines meet their reorder levels.</span></div>}
+            </section>
+          )}
+          {activeTab === 'expiring' && (
+            <section className="o17-alert-group" role="tabpanel">
+              <div className="o17-group-heading"><div><span>EXPIRY WATCH</span><h4>Upcoming expiry</h4></div><small>Next 90 days</small></div>
+              {expiringBatches.length ? expiringBatches.slice(0, 12).map((batch) => (
+                <button type="button" className="o17-alert-row" key={batch.batchId} onClick={() => openBatch(batch.medicineId)}>
+                  <span className="o17-alert-icon expiry"><CalendarDays className="icon" aria-hidden="true" /></span>
+                  <span><strong>{batch.medicineName}</strong><small>Batch {batch.batchNumber} · expires {new Date(`${batch.expiryDate}T00:00:00`).toLocaleDateString('en-IN')}</small></span>
+                  <b>{batch.sellableQuantity} units</b>
+                  <ChevronRight className="o17-row-arrow" aria-hidden="true" />
+                </button>
+              )) : <div className="o17-alert-empty"><strong>No upcoming expiry</strong><span>No sellable batches expire within 90 days.</span></div>}
+              {expiringBatches.length > 12 && <button type="button" className="text-action" onClick={() => onOpenInventory('filter=expiring&days=90')}>View all expiring batches</button>}
+            </section>
+          )}
+          {activeTab === 'unsellable' && (
+            <section className="o17-alert-group" role="tabpanel">
+              <div className="o17-group-heading"><div><span>REVIEW REQUIRED</span><h4>Unsellable stock</h4></div><small>{unsellableBatches.length} batches</small></div>
+              {unsellableBatches.length ? unsellableBatches.map((batch) => (
+                <button type="button" className="o17-alert-row" key={batch.batchId} onClick={() => openBatch(batch.medicineId)}>
+                  <span className="o17-alert-icon critical"><Package className="icon" aria-hidden="true" /></span>
+                  <span><strong>{batch.medicineName}</strong><small>
+                    {batch.reason === 'expired' ? 'Expired' : batch.reason === 'inactive' ? 'Medicine listing inactive' : 'Blocked for sale'}
+                    {batch.expiryDate ? ` · Batch ${batch.batchNumber} · ${new Date(`${batch.expiryDate}T00:00:00`).toLocaleDateString('en-IN')}` : ` · Batch ${batch.batchNumber}`}
+                  </small></span>
+                  <b className="critical">{batch.unsellableQuantity} units</b>
+                  <ChevronRight className="o17-row-arrow" aria-hidden="true" />
+                </button>
+              )) : <div className="o17-alert-empty"><strong>No unsellable stock</strong><span>No expired, blocked or inactive-product stock needs review.</span></div>}
+            </section>
+          )}
+        </>
+      )}
     </section>
   )
 }
@@ -11369,6 +14424,8 @@ type PosPrescription = {
 }
 
 function PharmacyPosScreen({ token }: { token: string }) {
+  const navigate = useNavigate()
+  const [searchParams, setSearchParams] = useSearchParams()
   const [inventory, setInventory] = useState<InventoryRecord[]>([])
   const [sales, setSales] = useState<PosSaleSummary[]>([])
   const [prescriptions, setPrescriptions] = useState<PosPrescription[]>([])
@@ -11378,11 +14435,16 @@ function PharmacyPosScreen({ token }: { token: string }) {
   const [paymentMethod, setPaymentMethod] = useState<'cash' | 'upi' | 'other'>('cash')
   const [paymentReference, setPaymentReference] = useState('')
   const [invoice, setInvoice] = useState<PosInvoice | null>(null)
+  const [currentSale, setCurrentSale] = useState<PosSaleSummary | null>(null)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
-  const [message, setMessage] = useState('')
   const idempotencyKey = useRef<string | null>(null)
+  const searchInputRef = useRef<HTMLInputElement>(null)
+  const requestedStep = searchParams.get('step')
+  const posStep = requestedStep === 'payment' && cart.length > 0
+    ? 'payment'
+    : requestedStep === 'complete' && invoice ? 'complete' : 'sale'
 
   const loadPosData = useCallback(async () => {
     try {
@@ -11422,6 +14484,12 @@ function PharmacyPosScreen({ token }: { token: string }) {
   }, [loadPosData])
 
   useEffect(() => {
+    if ((requestedStep === 'payment' && cart.length === 0) || (requestedStep === 'complete' && !invoice)) {
+      setSearchParams({}, { replace: true })
+    }
+  }, [cart.length, invoice, requestedStep, setSearchParams])
+
+  useEffect(() => {
     idempotencyKey.current = null
   }, [cart, paymentMethod, paymentReference])
 
@@ -11440,6 +14508,8 @@ function PharmacyPosScreen({ token }: { token: string }) {
       return
     }
     setError('')
+    setInvoice(null)
+    setCurrentSale(null)
     const existing = cart.find((line) => line.medicine.id === medicine.id)
     if (existing) {
       if (existing.quantity >= available) {
@@ -11463,14 +14533,43 @@ function PharmacyPosScreen({ token }: { token: string }) {
     }
   }, { subtotalCents: 0, taxCents: 0 })
 
+  const eligiblePrescriptionsFor = (line: typeof cart[number]) => prescriptions.filter((prescription) =>
+    prescription.items.some((item) =>
+      item.medicineId === line.medicine.id && item.remainingQuantity >= line.quantity))
+
+  const hasValidPrescription = (line: typeof cart[number]) =>
+    !line.medicine.prescriptionRequired ||
+    (/^[1-9]\d*$/.test(line.prescriptionId) &&
+      eligiblePrescriptionsFor(line).some((prescription) => prescription.id === Number(line.prescriptionId)))
+
+  const continueToPayment = () => {
+    if (!cart.length) {
+      setError('Add at least one medicine before proceeding to payment.')
+      return
+    }
+    if (cart.some((line) => {
+      const available = line.medicine.availableQuantity ?? line.medicine.availableStock ?? line.medicine.stock
+      return !line.medicine.available || line.quantity > available
+    })) {
+      setError('Refresh stock and review quantities before proceeding.')
+      return
+    }
+    if (cart.some((line) => !hasValidPrescription(line))) {
+      setError('Select a current approved prescription with enough remaining quantity for every prescription-only medicine.')
+      return
+    }
+    setError('')
+    setSearchParams({ step: 'payment' })
+  }
+
   const recordSale = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (!cart.length) {
       setError('Scan or add at least one medicine before completing the sale.')
       return
     }
-    if (cart.some((line) => line.medicine.prescriptionRequired && !/^[1-9]\d*$/.test(line.prescriptionId))) {
-      setError('Enter the approved prescription ID for every prescription-only medicine.')
+    if (cart.some((line) => !hasValidPrescription(line))) {
+      setError('Select a current approved prescription with enough remaining quantity for every prescription-only medicine.')
       return
     }
     if (paymentMethod === 'cash' && paymentReference.trim()) {
@@ -11479,7 +14578,6 @@ function PharmacyPosScreen({ token }: { token: string }) {
     }
     setSaving(true)
     setError('')
-    setMessage('')
     idempotencyKey.current ??= crypto.randomUUID()
     try {
       const response = await ownerApiFetch('/api/owner/pos/sales', token, {
@@ -11501,10 +14599,19 @@ function PharmacyPosScreen({ token }: { token: string }) {
       const result = await response.json()
       if (!response.ok) throw new Error(result.error || 'Could not complete POS sale.')
       setInvoice(result.invoice as PosInvoice)
-      setMessage(`Sale ${result.orderNumber} completed. Invoice ${result.invoice.invoiceNumber} is ready.`)
+      setCurrentSale({
+        id: result.id,
+        orderNumber: result.orderNumber,
+        total: result.total,
+        paymentMethod: result.paymentMethod,
+        paymentStatus: result.paymentStatus,
+        createdAt: result.createdAt,
+        invoiceNumber: result.invoice.invoiceNumber,
+      } as PosSaleSummary)
       setCart([])
       setPaymentReference('')
       idempotencyKey.current = null
+      setSearchParams({ step: 'complete' })
       await loadPosData()
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : 'Could not complete POS sale.')
@@ -11520,62 +14627,93 @@ function PharmacyPosScreen({ token }: { token: string }) {
       const result = await response.json()
       if (!response.ok) throw new Error(result.error || 'Could not load the saved invoice.')
       setInvoice(result as PosInvoice)
+      setCurrentSale(sale)
+      setSearchParams({ step: 'complete' })
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : 'Could not load the saved invoice.')
     }
   }
 
-  return (
-    <section className="pos-screen">
-      <header className="pos-heading">
-        <div>
-          <p className="eyebrow">COUNTER CHECKOUT</p>
-          <h3>Walk-in sale</h3>
-          <p>POS and online orders deduct from the same batch inventory.</p>
-        </div>
-        <button type="button" className="quiet-action" onClick={() => void loadPosData()}>Refresh stock</button>
-      </header>
-      {error && <p className="owner-form-error" role="alert">{error}</p>}
-      {message && <p className="verification-success" role="status">{message}</p>}
+  const startNewSale = () => {
+    setCart([])
+    setSearch('')
+    setPaymentMethod('cash')
+    setPaymentReference('')
+    setInvoice(null)
+    setCurrentSale(null)
+    setError('')
+    setSearchParams({}, { replace: true })
+  }
 
-      <form className="pos-layout" onSubmit={(event) => void recordSale(event)}>
-        <section className="pos-catalog">
+  const findBarcodeMatch = () => {
+    const scannedCode = search.trim().toLocaleLowerCase()
+    const barcodeMatch = inventory.find((medicine) => medicine.sku?.trim().toLocaleLowerCase() === scannedCode)
+    if (barcodeMatch) {
+      addMedicine(barcodeMatch)
+      setSearch('')
+    } else {
+      setError('No exact SKU or barcode match. Search and select a medicine.')
+    }
+  }
+
+  return (
+    <section className={`pos-screen o12-pos-screen o12-pos-${posStep}`}>
+      {error && <p className="owner-form-error" role="alert">{error}</p>}
+
+      {posStep === 'sale' && <>
+        <header className="o12-pos-heading">
+          <div>
+            <p className="eyebrow">PHARMACY WORKSPACE</p>
+            <h3>Point of sale</h3>
+            <p>Walk-in sale · shared inventory</p>
+          </div>
+          <button type="button" className="quiet-action" onClick={() => void loadPosData()} disabled={loading}>
+            {loading ? 'Refreshing…' : 'Refresh stock'}
+          </button>
+        </header>
+
+        <section className="o12-pos-catalog">
           <label className="pos-search">
             <Search className="icon" />
             <input
+              ref={searchInputRef}
               type="search"
               autoComplete="off"
-              placeholder="Scan barcode or search medicine / SKU"
+              placeholder="Search or scan SKU / barcode"
               value={search}
               onChange={(event) => setSearch(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key !== 'Enter') return
                 event.preventDefault()
-                const barcodeMatch = inventory.find((medicine) =>
-                  medicine.sku?.toLocaleLowerCase() === search.trim().toLocaleLowerCase())
-                if (barcodeMatch) {
-                  addMedicine(barcodeMatch)
-                  setSearch('')
-                } else {
-                  setError('No exact SKU or barcode match. Search and select a medicine.')
-                }
+                findBarcodeMatch()
               }}
             />
           </label>
-          <div className="pos-product-list">
+          <button type="button" className="o12-scan-button" onClick={() => searchInputRef.current?.focus()}>
+            Scan barcode
+          </button>
+          <p className="o12-scan-help">Use a barcode scanner that types into this field, or enter a medicine SKU.</p>
+          <div className="o12-product-list">
             {loading ? <p className="empty-state-card compact-empty">Loading sellable inventory…</p> :
               matchingMedicines.map((medicine) => {
                 const available = medicine.availableQuantity ?? medicine.availableStock ?? medicine.stock
                 return (
                   <button
                     type="button"
-                    className="pos-product"
+                    className="o12-product"
                     key={medicine.id}
                     disabled={!medicine.available || available < 1}
                     onClick={() => addMedicine(medicine)}
                   >
-                    <span><strong>{medicine.name}</strong><small>{medicine.sku || 'No SKU'} · {available} available · {medicine.pack || 'per unit'}</small></span>
-                    <strong>₹{medicine.price.toFixed(2)}</strong>
+                    {medicine.imageUrl
+                      ? <img src={medicine.imageUrl} alt="" className="o12-product-image" />
+                      : <span className="o12-product-placeholder" aria-hidden="true">{medicine.name.slice(0, 1)}</span>}
+                    <span className="o12-product-details">
+                      <strong>{medicine.name}</strong>
+                      <small>{medicine.pack || 'Per unit'} · {available} sellable</small>
+                      {medicine.prescriptionRequired && <small className="o12-rx-badge">Prescription required</small>}
+                    </span>
+                    <strong className="o12-product-price">₹{medicine.price.toFixed(2)}</strong>
                   </button>
                 )
               })}
@@ -11583,39 +14721,42 @@ function PharmacyPosScreen({ token }: { token: string }) {
           </div>
         </section>
 
-        <section className="pos-checkout">
-          <h4>Bill items <span>{cart.length}</span></h4>
-          {cart.length ? <div className="pos-cart-list">
+        <section className="o12-pos-cart-card">
+          <header><h4>Current sale</h4><span>{cart.reduce((sum, line) => sum + line.quantity, 0)} units</span></header>
+          {cart.length ? <div className="o12-cart-list">
             {cart.map((line) => {
               const available = line.medicine.availableQuantity ?? line.medicine.availableStock ?? line.medicine.stock
-              const lineSubtotalCents = Math.round(line.medicine.price * 100) * line.quantity
-              const lineTaxCents = Math.round(lineSubtotalCents * line.medicine.gstRate / 100)
               return (
-                <article className="pos-cart-item" key={line.medicine.id}>
-                  <div className="pos-cart-product">
-                    <strong>{line.medicine.name}</strong>
-                    <small>{line.medicine.pack || 'Per unit'} · ₹{line.medicine.price.toFixed(2)} each · GST {line.medicine.gstRate}%</small>
+                <article className="o12-cart-item" key={line.medicine.id}>
+                  <div className="o12-cart-product">
+                    {line.medicine.imageUrl
+                      ? <img src={line.medicine.imageUrl} alt="" className="o12-product-image" />
+                      : <span className="o12-product-placeholder" aria-hidden="true">{line.medicine.name.slice(0, 1)}</span>}
+                    <span><strong>{line.medicine.name}</strong><small>{line.medicine.pack || 'Per unit'} · ₹{line.medicine.price.toFixed(2)}</small></span>
                   </div>
-                  <label className="pos-quantity">
-                    <span>Qty</span>
-                    <input
-                      type="number"
-                      min="1"
-                      max={available}
-                      value={line.quantity}
-                      onChange={(event) => {
-                        const nextQuantity = Number(event.target.value)
-                        if (!Number.isSafeInteger(nextQuantity) || nextQuantity < 1 || nextQuantity > available) return
-                        setCart((current) => current.map((item) => item.medicine.id === line.medicine.id
-                          ? { ...item, quantity: nextQuantity }
-                          : item))
-                      }}
-                    />
-                  </label>
-                  <strong>₹{((lineSubtotalCents + lineTaxCents) / 100).toFixed(2)}</strong>
+                  <div className="o12-quantity-control" aria-label={`Quantity of ${line.medicine.name}`}>
+                    <button
+                      type="button"
+                      aria-label={`Remove one ${line.medicine.name}`}
+                      disabled={line.quantity <= 1}
+                      onClick={() => setCart((current) => current.map((item) => item.medicine.id === line.medicine.id
+                        ? { ...item, quantity: item.quantity - 1 }
+                        : item))}
+                    >−</button>
+                    <strong>{line.quantity}</strong>
+                    <button
+                      type="button"
+                      aria-label={`Add one ${line.medicine.name}`}
+                      disabled={line.quantity >= available}
+                      onClick={() => setCart((current) => current.map((item) => item.medicine.id === line.medicine.id
+                        ? { ...item, quantity: item.quantity + 1 }
+                        : item))}
+                    >+</button>
+                  </div>
+                  <strong className="o12-line-total">₹{(Math.round(line.medicine.price * 100) * line.quantity / 100).toFixed(2)}</strong>
                   {line.medicine.prescriptionRequired && (
                     <label className="pos-prescription">
-                      Approved prescription and patient
+                      Approved prescription
                       <select
                         required
                         value={line.prescriptionId}
@@ -11624,118 +14765,206 @@ function PharmacyPosScreen({ token }: { token: string }) {
                           : item))}
                       >
                         <option value="">Select current prescription</option>
-                        {prescriptions
-                          .filter((prescription) => prescription.items.some((item) =>
-                            item.medicineId === line.medicine.id && item.remainingQuantity >= line.quantity))
-                          .map((prescription) => (
+                        {eligiblePrescriptionsFor(line).map((prescription) => (
                             <option key={prescription.id} value={prescription.id}>
                               #{prescription.id} · {prescription.customerName} · valid to {prescription.validUntil}
                             </option>
                           ))}
                       </select>
-                      {prescriptionAccessDenied && <small>Only the authorized pharmacist can view or dispense against prescriptions.</small>}
+                      {prescriptionAccessDenied && <small>Only an authorized pharmacist can view or dispense against prescriptions.</small>}
+                      {!prescriptionAccessDenied && eligiblePrescriptionsFor(line).length === 0 && <small>No approved prescription has enough available quantity for this item.</small>}
                     </label>
                   )}
                   <button type="button" className="pos-remove" onClick={() => setCart((current) => current.filter((item) => item.medicine.id !== line.medicine.id))}>Remove</button>
                 </article>
               )
             })}
-          </div> : <p className="pos-empty-cart">Scan a barcode or search to add products.</p>}
-
-          <label className="pos-field">Payment method
-            <select value={paymentMethod} onChange={(event) => setPaymentMethod(event.target.value as 'cash' | 'upi' | 'other')}>
-              <option value="cash">Cash received (mark paid)</option>
-              <option value="upi">UPI (pending confirmation)</option>
-              <option value="other">Other (pending confirmation)</option>
-            </select>
-          </label>
-          {paymentMethod !== 'cash' && <label className="pos-field">Payment reference (does not confirm payment)
-            <input maxLength={120} value={paymentReference} onChange={(event) => setPaymentReference(event.target.value)} />
-          </label>}
-          <div className="pos-totals">
-            <p><span>Subtotal</span><strong>₹{(invoiceTotals.subtotalCents / 100).toFixed(2)}</strong></p>
-            <p><span>GST</span><strong>₹{(invoiceTotals.taxCents / 100).toFixed(2)}</strong></p>
-            <p className="pos-grand-total"><span>Total</span><strong>₹{((invoiceTotals.subtotalCents + invoiceTotals.taxCents) / 100).toFixed(2)}</strong></p>
-          </div>
-          <button type="submit" className="primary-cta dark pos-submit" disabled={saving || loading || cart.length === 0}>
-            {saving ? 'Saving sale…' : 'Complete sale & create invoice'}
-          </button>
+          </div> : <p className="pos-empty-cart">Search or scan a medicine to add it to this sale.</p>}
         </section>
-      </form>
 
-      <section className="pos-recent-sales">
-        <h4>Recent counter sales</h4>
-        {sales.length ? sales.slice(0, 8).map((sale) => (
-          <button type="button" key={sale.id} onClick={() => void showSavedInvoice(sale)}>
-            <span><strong>{sale.orderNumber}</strong><small>{new Date(sale.createdAt).toLocaleString()} · {sale.paymentMethod} · {sale.paymentStatus}</small></span>
-            <span>₹{sale.total.toFixed(2)}<small>{sale.invoiceNumber || 'Invoice unavailable'}</small></span>
+        <section className="o12-pos-summary">
+          <p><span>Subtotal</span><strong>₹{(invoiceTotals.subtotalCents / 100).toFixed(2)}</strong></p>
+          <p><span>Discount</span><strong>₹0.00</strong></p>
+          <p><span>GST</span><strong>₹{(invoiceTotals.taxCents / 100).toFixed(2)}</strong></p>
+          <p className="o12-pos-total"><span>Total</span><strong>₹{((invoiceTotals.subtotalCents + invoiceTotals.taxCents) / 100).toFixed(2)}</strong></p>
+          <small>No discount is applied to POS sales.</small>
+        </section>
+        <p className="o12-stock-note">POS uses the same sellable stock and restricted-dispensing checks as online orders.</p>
+        <button type="button" className="primary-cta dark o12-proceed-button" disabled={loading || cart.length === 0} onClick={continueToPayment}>
+          Proceed to payment
+        </button>
+
+        <section className="pos-recent-sales">
+          <h4>Recent counter sales</h4>
+          {sales.length ? sales.slice(0, 8).map((sale) => (
+            <button type="button" key={sale.id} onClick={() => void showSavedInvoice(sale)}>
+              <span><strong>{sale.orderNumber}</strong><small>{new Date(sale.createdAt).toLocaleString()} · {sale.paymentMethod} · {sale.paymentStatus}</small></span>
+              <span>₹{sale.total.toFixed(2)}<small>{sale.invoiceNumber || 'Invoice unavailable'}</small></span>
+            </button>
+          )) : <p className="pos-empty-cart">Completed POS sales will appear here.</p>}
+        </section>
+      </>}
+
+      {posStep === 'payment' && <>
+        <header className="o13-pos-heading">
+          <button type="button" className="o13-back-button" onClick={() => setSearchParams({})} aria-label="Back to point of sale">‹</button>
+          <div><p className="eyebrow">PHARMACY WORKSPACE</p><h3>POS payment &amp; invoice</h3></div>
+        </header>
+        <form className="o13-payment-form" onSubmit={(event) => void recordSale(event)}>
+          <section className="o13-sale-total">
+            <p>POS / CURRENT SALE</p>
+            <strong>₹{((invoiceTotals.subtotalCents + invoiceTotals.taxCents) / 100).toFixed(2)}</strong>
+            <small>{cart.reduce((sum, line) => sum + line.quantity, 0)} units · Walk-in customer</small>
+          </section>
+          <fieldset className="o13-payment-options" disabled={saving}>
+            <legend>Record payment state</legend>
+            <label className={paymentMethod === 'cash' ? 'o13-payment-option selected' : 'o13-payment-option'}>
+              <input type="radio" name="payment-method" value="cash" checked={paymentMethod === 'cash'} onChange={() => {
+                setPaymentMethod('cash')
+                setPaymentReference('')
+              }} />
+              <span><strong>Cash</strong><small>Record payment received at the counter</small></span>
+              <span className="o13-radio-indicator" aria-hidden="true" />
+            </label>
+            <label className={paymentMethod === 'upi' ? 'o13-payment-option selected' : 'o13-payment-option'}>
+              <input type="radio" name="payment-method" value="upi" checked={paymentMethod === 'upi'} onChange={() => setPaymentMethod('upi')} />
+              <span><strong>UPI</strong><small>Record as pending; no gateway verification</small></span>
+              <span className="o13-radio-indicator" aria-hidden="true" />
+            </label>
+            <label className={paymentMethod === 'other' ? 'o13-payment-option selected' : 'o13-payment-option'}>
+              <input type="radio" name="payment-method" value="other" checked={paymentMethod === 'other'} onChange={() => setPaymentMethod('other')} />
+              <span><strong>Other / pending</strong><small>Record the actual payment status as pending</small></span>
+              <span className="o13-radio-indicator" aria-hidden="true" />
+            </label>
+          </fieldset>
+          {paymentMethod !== 'cash' && <label className="pos-field">Payment reference (optional; does not confirm payment)
+            <input maxLength={120} value={paymentReference} disabled={saving} onChange={(event) => setPaymentReference(event.target.value)} />
+          </label>}
+          <section className="o13-invoice-lines">
+            <h4>Invoice items</h4>
+            {cart.map((line) => (
+              <article key={line.medicine.id}>
+                <span><strong>{line.medicine.name}</strong><small>{line.quantity} {line.medicine.pack || 'unit'}{line.quantity > 1 ? 's' : ''}</small></span>
+                <strong>₹{((Math.round(line.medicine.price * 100) * line.quantity) / 100).toFixed(2)}</strong>
+              </article>
+            ))}
+            <div className="o13-invoice-total"><span>Subtotal + GST</span><strong>₹{((invoiceTotals.subtotalCents + invoiceTotals.taxCents) / 100).toFixed(2)}</strong></div>
+          </section>
+          <p className="o13-payment-note">Payment state is recorded by the pharmacy. No external gateway settlement is implied.</p>
+          <button type="submit" className="primary-cta dark o13-complete-button" disabled={saving || loading || cart.length === 0}>
+            {saving ? 'Recording sale…' : 'Complete sale and create invoice'}
           </button>
-        )) : <p className="pos-empty-cart">Completed POS sales will appear here.</p>}
-      </section>
+        </form>
+      </>}
 
-      {invoice && <section className="pos-invoice-print">
-        <div className="pos-invoice-header">
-          <div><h2>{invoice.pharmacy.legalName || invoice.pharmacy.name}</h2>{invoice.pharmacy.legalName && <p>Trading as {invoice.pharmacy.name}</p>}<p>{[invoice.pharmacy.address, invoice.pharmacy.city, invoice.pharmacy.state, invoice.pharmacy.postalCode].filter(Boolean).join(', ')}</p><p>{invoice.pharmacy.phone || ''} {invoice.pharmacy.gstin ? `· GSTIN ${invoice.pharmacy.gstin}` : ''}</p></div>
-          <div><strong>INVOICE</strong><span>{invoice.invoiceNumber}</span><small>{new Date(invoice.issuedAt).toLocaleString()}</small></div>
+      {posStep === 'complete' && invoice && <>
+        <header className="o13-pos-heading">
+          <button type="button" className="o13-back-button" onClick={startNewSale} aria-label="Start a new sale">‹</button>
+          <div><p className="eyebrow">SALE COMPLETED</p><h3>Invoice ready</h3></div>
+        </header>
+        <p className="verification-success" role="status">
+          Sale {currentSale?.orderNumber} completed. Payment: {currentSale?.paymentStatus ?? 'recorded as shown'}.
+        </p>
+        <section className="pos-invoice-print">
+          <div className="pos-invoice-header">
+            <div><h2>{invoice.pharmacy.legalName || invoice.pharmacy.name}</h2>{invoice.pharmacy.legalName && <p>Trading as {invoice.pharmacy.name}</p>}<p>{[invoice.pharmacy.address, invoice.pharmacy.city, invoice.pharmacy.state, invoice.pharmacy.postalCode].filter(Boolean).join(', ')}</p><p>{invoice.pharmacy.phone || ''} {invoice.pharmacy.gstin ? `· GSTIN ${invoice.pharmacy.gstin}` : ''}</p></div>
+            <div><strong>INVOICE</strong><span>{invoice.invoiceNumber}</span><small>{new Date(invoice.issuedAt).toLocaleString()}</small></div>
+          </div>
+          <table>
+            <thead><tr><th>Medicine</th><th>HSN</th><th>Qty</th><th>Rate</th><th>Taxable</th><th>GST</th><th>Total</th></tr></thead>
+            <tbody>{invoice.items.map((item) => <tr key={item.medicineId}>
+              <td>{item.name}</td><td>{item.hsnCode || '—'}</td>
+              <td>{item.quantity} {item.quantityUnit}{item.baseUnitQuantity ? ` (${item.baseUnitQuantity} ${item.packUnit})` : ''}</td>
+              <td>₹{item.unitPrice.toFixed(2)}</td><td>₹{item.taxableAmount.toFixed(2)}</td>
+              <td>{item.gstRate}% · ₹{item.taxAmount.toFixed(2)}</td><td>₹{item.lineTotal.toFixed(2)}</td>
+            </tr>)}</tbody>
+          </table>
+          <div className="pos-invoice-totals"><p>Subtotal <strong>₹{invoice.subtotal.toFixed(2)}</strong></p><p>GST <strong>₹{invoice.taxAmount.toFixed(2)}</strong></p><p>Total <strong>₹{invoice.total.toFixed(2)}</strong></p></div>
+          <p className="pos-invoice-note">Walk-in sale · Payment status: {currentSale?.paymentStatus ?? 'not available'} · No external gateway settlement is implied.</p>
+          <button type="button" className="quiet-action" onClick={() => window.print()}>Print invoice</button>
+        </section>
+        <div className="o13-complete-actions">
+          <button type="button" className="quiet-action" onClick={() => navigate('/dashboard/finance')}>View invoices</button>
+          <button type="button" className="primary-cta dark" onClick={startNewSale}>Start next sale</button>
         </div>
-        <table>
-          <thead><tr><th>Medicine</th><th>HSN</th><th>Qty</th><th>Rate</th><th>Taxable</th><th>GST</th><th>Total</th></tr></thead>
-          <tbody>{invoice.items.map((item) => <tr key={item.medicineId}>
-            <td>{item.name}</td><td>{item.hsnCode || '—'}</td>
-            <td>{item.quantity} {item.quantityUnit}{item.baseUnitQuantity ? ` (${item.baseUnitQuantity} ${item.packUnit})` : ''}</td>
-            <td>₹{item.unitPrice.toFixed(2)}</td><td>₹{item.taxableAmount.toFixed(2)}</td>
-            <td>{item.gstRate}% · ₹{item.taxAmount.toFixed(2)}</td><td>₹{item.lineTotal.toFixed(2)}</td>
-          </tr>)}</tbody>
-        </table>
-        <div className="pos-invoice-totals"><p>Subtotal <strong>₹{invoice.subtotal.toFixed(2)}</strong></p><p>GST <strong>₹{invoice.taxAmount.toFixed(2)}</strong></p><p>Total <strong>₹{invoice.total.toFixed(2)}</strong></p></div>
-        <p className="pos-invoice-note">Walk-in sale · Payment status is recorded separately from this invoice.</p>
-        <button type="button" className="quiet-action" onClick={() => window.print()}>Print invoice</button>
-      </section>}
+      </>}
     </section>
   )
 }
-function PharmacyOrdersScreen({ token, orderId }: { token: string; orderId?: string }) {
+function PharmacyOrdersScreen({ token, orderId, orderView }: { token: string; orderId?: string; orderView?: string }) {
   const navigate = useNavigate()
-  const [searchParams] = useSearchParams()
-  const deliveryCodeInputs = useRef<Record<number, Array<HTMLInputElement | null>>>({})
+  const [searchParams, setSearchParams] = useSearchParams()
+  const orderReadRevision = useRef(0)
   const [orders, setOrders] = useState<CustomerOrder[]>([])
   const [otpInputs, setOtpInputs] = useState<Record<number, string>>({})
   const [transitionNotes, setTransitionNotes] = useState<Record<number, string>>({})
   const [loading, setLoading] = useState(true)
+  const [hasLoadedOrders, setHasLoadedOrders] = useState(false)
+  const [refreshing, setRefreshing] = useState(false)
   const [savingId, setSavingId] = useState<number | null>(null)
   const [error, setError] = useState('')
   const [search, setSearch] = useState('')
-  const [statusFilter, setStatusFilter] = useState(() => {
-    const requestedStatus = searchParams.get('status')
-    return requestedStatus && ['pending', 'accepted', 'preparing', 'ready', 'out_for_delivery', 'delivered'].includes(requestedStatus)
-      ? requestedStatus
-      : 'all'
-  })
+  const [deliveryVerificationFeedback, setDeliveryVerificationFeedback] = useState<{
+    orderId: number
+    message: string
+    attemptsRemaining?: number
+    lockedUntil?: string
+  } | null>(null)
+  const queueFilter = ownerOrderQueueForStatus(searchParams.get('status'))
+
+  useEffect(() => {
+    const lockedUntil = deliveryVerificationFeedback?.lockedUntil
+    if (!lockedUntil) return
+    const delay = Date.parse(lockedUntil) - Date.now()
+    const timeout = window.setTimeout(
+      () => setDeliveryVerificationFeedback(null),
+      Number.isFinite(delay) ? Math.max(delay, 0) : 0,
+    )
+    return () => window.clearTimeout(timeout)
+  }, [deliveryVerificationFeedback?.lockedUntil])
 
   const loadOrders = useCallback(async () => {
+    const requestRevision = orderReadRevision.current
     try {
       const response = await ownerApiFetch('/api/owner/orders', token)
       const result = await response.json()
       if (!response.ok) throw new Error(result.error || 'Could not load pharmacy orders.')
+      if (!Array.isArray(result)) throw new Error('The pharmacy order response was not valid.')
+      if (requestRevision !== orderReadRevision.current) return true
       setOrders(result as CustomerOrder[])
+      setHasLoadedOrders(true)
       setError('')
       return true
-    } catch {
-      setError('Could not refresh pharmacy orders. Showing the last known statuses; retrying automatically.')
+    } catch (requestError) {
+      if (requestRevision !== orderReadRevision.current) return true
+      const message = requestError instanceof Error ? requestError.message : 'Could not refresh pharmacy orders.'
+      setError(`${message} Any previously loaded orders are kept; retrying automatically.`)
       return false
     } finally {
       setLoading(false)
     }
   }, [token])
 
-  useRetryingPolling(loadOrders)
+  useRetryingPolling(loadOrders, savingId === null)
 
-  const updateStatus = async (order: CustomerOrder, status: string) => {
+  const refreshOrders = async () => {
+    setRefreshing(true)
+    try {
+      await loadOrders()
+    } finally {
+      setRefreshing(false)
+    }
+  }
+
+  const updateStatus = async (order: CustomerOrder, status: string, noteOverride?: string) => {
+    if (savingId === order.id) return
+    orderReadRevision.current += 1
     setSavingId(order.id)
     setError('')
     try {
       const declining = status === 'declined'
       const verifyingDelivery = status === 'delivered'
+      if (verifyingDelivery) setDeliveryVerificationFeedback(null)
       const response = await ownerApiFetch(
         `/api/owner/orders/${order.id}/${declining ? 'decline' : verifyingDelivery ? 'verify-delivery' : 'transition'}`,
         token,
@@ -11743,78 +14972,212 @@ function PharmacyOrdersScreen({ token, orderId }: { token: string; orderId?: str
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(declining ? {
-            reason: transitionNotes[order.id] ?? '',
+            reason: noteOverride ?? transitionNotes[order.id] ?? '',
           } : verifyingDelivery ? {
             code: (otpInputs[order.id] ?? '').replace(/\D/g, ''),
           } : {
             status,
             expectedStatus: order.status,
-            note: transitionNotes[order.id] ?? '',
+            note: noteOverride ?? transitionNotes[order.id] ?? '',
           }),
         },
       )
       const result = await response.json()
-      if (!response.ok) throw new Error(result.error || 'Could not update order status.')
+      if (!response.ok) {
+        const message = result.error || 'Could not update order status.'
+        if (verifyingDelivery) {
+          if (response.status === 409 && result.currentStatus === 'delivered') {
+            setOtpInputs((current) => ({ ...current, [order.id]: '' }))
+            await loadOrders()
+            navigate(`/dashboard/orders/${order.id}/delivered`)
+            return
+          }
+          setDeliveryVerificationFeedback({
+            orderId: order.id,
+            message,
+            ...(Number.isInteger(result.attemptsRemaining) ? { attemptsRemaining: result.attemptsRemaining } : {}),
+            ...(typeof result.lockedUntil === 'string' ? { lockedUntil: result.lockedUntil } : {}),
+          })
+          setOtpInputs((current) => ({ ...current, [order.id]: '' }))
+          if (response.status === 409) await loadOrders()
+          return
+        }
+        if (response.status === 409) await loadOrders()
+        throw new Error(message)
+      }
       setOrders((current) => current.map((entry) => entry.id === order.id ? result as CustomerOrder : entry))
       setOtpInputs((current) => ({ ...current, [order.id]: '' }))
       setTransitionNotes((current) => ({ ...current, [order.id]: '' }))
+      if (declining) navigate('/dashboard/orders?status=completed')
+      if (verifyingDelivery) navigate(`/dashboard/orders/${order.id}/delivered`)
     } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : 'Could not update order status.')
+      const message = requestError instanceof Error ? requestError.message : 'Could not update order status.'
+      if (status === 'delivered') {
+        setDeliveryVerificationFeedback({ orderId: order.id, message })
+        setOtpInputs((current) => ({ ...current, [order.id]: '' }))
+      } else {
+        setError(message)
+      }
     } finally {
       setSavingId(null)
     }
   }
 
-  const updateDeliveryCodeDigit = (orderIdValue: number, index: number, rawValue: string) => {
-    const digits = rawValue.replace(/\D/g, '')
-    setOtpInputs((current) => {
-      const next = (current[orderIdValue] ?? '').padEnd(6, ' ').slice(0, 6).split('')
-      if (digits.length > 1) {
-        for (let offset = 0; offset < digits.length && index + offset < 6; offset += 1) {
-          next[index + offset] = digits[offset]
-        }
-      } else {
-        next[index] = digits || ' '
-      }
-      return { ...current, [orderIdValue]: next.join('') }
-    })
-    if (digits.length) deliveryCodeInputs.current[orderIdValue]?.[Math.min(index + digits.length, 5)]?.focus()
+  const updateDeliveryCode = (orderIdValue: number, rawValue: string) => {
+    const code = rawValue.replace(/\D/g, '').slice(0, 6)
+    setOtpInputs((current) => ({ ...current, [orderIdValue]: code }))
   }
 
+  const queueCounts = {
+    pending: orders.filter((order) => ownerOrderQueueStatuses.pending.includes(order.status)).length,
+    in_progress: orders.filter((order) => ownerOrderQueueStatuses.in_progress.includes(order.status)).length,
+    completed: orders.filter((order) => ownerOrderQueueStatuses.completed.includes(order.status)).length,
+  }
   const visibleOrders = orderId
     ? orders.filter((order) => order.id === Number(orderId))
     : orders.filter((order) => {
-      const matchesStatus = statusFilter === 'all' || order.status === statusFilter
+      const matchesStatus = ownerOrderQueueStatuses[queueFilter].includes(order.status)
       const matchesSearch = !search.trim() || `${order.orderNumber} ${order.customerName ?? ''} ${order.customerPhone ?? ''}`.toLowerCase().includes(search.trim().toLowerCase())
       return matchesStatus && matchesSearch
     })
+  const selectedOrder = orderId ? visibleOrders[0] : undefined
 
   return (
-    <section className="pharmacy-page-content">
-      <div className="pharmacy-page-heading">
-        <div>{orderId && <BackButton fallback="/dashboard/orders" />}<h3>{orderId ? 'Order fulfillment' : 'Orders'}</h3><p>{orderId ? 'Review this order, update its status, and verify delivery.' : 'Track each handoff from order placement through verified delivery.'}</p></div>
-        <span className="count-badge">{orders.filter((order) => !['delivered', 'declined', 'cancelled'].includes(order.status)).length} active</span>
-      </div>
-      {error && <p className="owner-form-error" role="alert">{error}</p>}
-      {!orderId && (
-        <div className="owner-order-controls">
-          <label><Search className="icon" /><input type="search" placeholder="Search by order ID or customer…" value={search} onChange={(event) => setSearch(event.target.value)} /></label>
-          <div className="order-filter-tabs" role="group" aria-label="Filter pharmacy orders">
-            {['all', 'pending', 'accepted', 'preparing', 'ready', 'out_for_delivery', 'delivered'].map((status) => <button type="button" className={statusFilter === status ? 'active' : ''} key={status} onClick={() => setStatusFilter(status)}>{status === 'all' ? 'All' : orderStatusLabel[status] ?? status}</button>)}
-          </div>
+    <section className={`pharmacy-page-content${orderId ? '' : ' o07-orders-screen'}`}>
+      {(!orderId || (
+        selectedOrder &&
+        selectedOrder.status !== 'pending' &&
+        selectedOrder.status !== 'declined' &&
+        !ownerOrderQueueStatuses.in_progress.includes(selectedOrder.status)
+      )) && (
+        <div className="pharmacy-page-heading o07-orders-heading">
+          <div>{orderId && <BackButton fallback={`/dashboard/orders?status=${selectedOrder && ownerOrderQueueStatuses.completed.includes(selectedOrder.status) ? 'completed' : orderId ? 'in_progress' : 'pending'}`} />}<h3>{orderId ? 'Order fulfillment' : 'Online orders'}</h3><p>{orderId ? 'Review this order, update its status, and verify delivery.' : 'Review and fulfill orders placed with your pharmacy.'}</p></div>
+          {orderId ? <span className="count-badge">{orders.filter((order) => !ownerOrderQueueStatuses.completed.includes(order.status)).length} active</span> : (
+            <div className="o07-heading-actions">
+              <button type="button" className="o07-refresh-button" onClick={() => void refreshOrders()} disabled={refreshing} aria-label="Refresh pharmacy orders">
+                <RefreshCw className={`icon${refreshing ? ' c15-refreshing' : ''}`} aria-hidden="true" />
+                {refreshing ? 'Refreshing…' : 'Refresh'}
+              </button>
+              <span className="count-badge">{orders.length} orders</span>
+            </div>
+          )}
         </div>
       )}
-      {loading ? <div className="empty-state-card compact-empty">Loading pharmacy orders…</div> : visibleOrders.length ? (
-        <div className="owner-orders-list">{visibleOrders.map((order) => (
+      {error && <p className="owner-form-error" role="alert">{error}</p>}
+      {!orderId && (
+        <div className="o07-order-controls">
+          <div className="c15-order-filter-tabs" role="group" aria-label="Filter pharmacy order queue">
+            {([
+              ['pending', 'Pending'],
+              ['in_progress', 'In progress'],
+              ['completed', 'Completed'],
+            ] as const).map(([status, label]) => (
+              <button
+                type="button"
+                className={queueFilter === status ? 'active' : ''}
+                key={status}
+                aria-pressed={queueFilter === status}
+                onClick={() => setSearchParams({ status })}
+              >
+                {label}<small>{queueCounts[status]}</small>
+              </button>
+            ))}
+          </div>
+          <label className="o07-order-search"><Search className="icon" aria-hidden="true" /><input type="search" aria-label="Search orders by order number or customer" placeholder="Search order or customer…" value={search} onChange={(event) => setSearch(event.target.value)} /></label>
+        </div>
+      )}
+      {loading && !hasLoadedOrders ? <div className="empty-state-card compact-empty">Loading pharmacy orders…</div>
+        : !hasLoadedOrders ? <div className="empty-state-card compact-empty o07-load-error"><h2>Orders could not be loaded</h2><p>Check your connection and retry. The queue is not showing sample data.</p><button type="button" className="accept-action" onClick={() => void refreshOrders()} disabled={refreshing}>{refreshing ? 'Retrying…' : 'Retry'}</button></div>
+          : selectedOrder && orderView === 'decline' ? (
+            selectedOrder.status === 'pending' ? (
+              <OwnerOrderDeclineScreen
+                order={selectedOrder}
+                saving={savingId === selectedOrder.id}
+                onConfirm={(reason) => void updateStatus(selectedOrder, 'declined', reason)}
+              />
+            ) : selectedOrder.status === 'declined' ? (
+              <OwnerOrderDeclinedScreen order={selectedOrder} />
+            ) : (
+              <section className="o11-decline-screen" role="status">
+                <h2>This order can no longer be declined.</h2>
+                <p>Its current status is {orderStatusLabelForOrder(selectedOrder, selectedOrder.status)}.</p>
+                <button type="button" className="o11-back-action" onClick={() => navigate(`/dashboard/orders/${selectedOrder.id}`)}>
+                  Return to order
+                </button>
+              </section>
+            )
+          )
+          : selectedOrder && orderView === 'progress' && !ownerOrderQueueStatuses.in_progress.includes(selectedOrder.status) ? (
+            <section className="o32-progress-unavailable" role="status">
+              <h2>This order is not in fulfillment.</h2>
+              <p>Current status: {orderStatusLabelForOrder(selectedOrder, selectedOrder.status)}. Review pending orders separately or return to the order queue.</p>
+              <button type="button" className="o32-back-queue" onClick={() => navigate('/dashboard/orders?status=in_progress')}>Back to order queue</button>
+            </section>
+          )
+          : selectedOrder?.status === 'pending' && orderView !== 'handoff' && orderView !== 'delivered' && orderView !== 'progress' ? (
+            <OwnerOrderReviewScreen
+              order={selectedOrder}
+              saving={savingId === selectedOrder.id}
+              onAccept={() => void updateStatus(selectedOrder, 'accepted')}
+              onOpenDecline={() => navigate(`/dashboard/orders/${selectedOrder.id}/decline`)}
+            />
+          )           : selectedOrder?.status === 'declined' && orderView !== 'handoff' ? (
+            <OwnerOrderDeclinedScreen order={selectedOrder} />
+          )
+          : selectedOrder && orderView === 'delivered' ? (
+            selectedOrder.status === 'delivered' ? (
+              <OwnerOrderDeliveredScreen order={selectedOrder} />
+            ) : (
+              <section className="o33-delivered-screen" role="status">
+                <h2>Delivery has not been verified for this order.</h2>
+                <button type="button" className="o11-queue-button" onClick={() => navigate(`/dashboard/orders/${selectedOrder.id}`)}>
+                  Return to order
+                </button>
+              </section>
+            )
+          )
+          : selectedOrder && orderView === 'handoff' ? (
+            <OwnerOrderFulfillmentScreen
+              order={selectedOrder}
+              handoffView
+              saving={savingId === selectedOrder.id}
+              note={transitionNotes[selectedOrder.id] ?? ''}
+              handoffCode={otpInputs[selectedOrder.id] ?? ''}
+              handoffFeedback={deliveryVerificationFeedback?.orderId === selectedOrder.id ? deliveryVerificationFeedback : null}
+              onNoteChange={(value) => setTransitionNotes((current) => ({ ...current, [selectedOrder.id]: value }))}
+              onAdvance={(status) => void updateStatus(selectedOrder, status)}
+              onOpenHandoff={() => navigate(`/dashboard/orders/${selectedOrder.id}/handoff`)}
+              onVerifyHandoff={() => void updateStatus(selectedOrder, 'delivered')}
+              onHandoffCodeChange={(value) => updateDeliveryCode(selectedOrder.id, value)}
+            />
+          )
+          : selectedOrder && ownerOrderQueueStatuses.in_progress.includes(selectedOrder.status) ? (
+            <OwnerOrderFulfillmentScreen
+              order={selectedOrder}
+              handoffView={false}
+              progressView={orderView === 'progress'}
+              saving={savingId === selectedOrder.id}
+              note={transitionNotes[selectedOrder.id] ?? ''}
+              handoffCode={otpInputs[selectedOrder.id] ?? ''}
+              handoffFeedback={deliveryVerificationFeedback?.orderId === selectedOrder.id ? deliveryVerificationFeedback : null}
+              onNoteChange={(value) => setTransitionNotes((current) => ({ ...current, [selectedOrder.id]: value }))}
+              onAdvance={(status) => void updateStatus(selectedOrder, status)}
+              onOpenHandoff={() => navigate(`/dashboard/orders/${selectedOrder.id}/handoff`)}
+              onVerifyHandoff={() => void updateStatus(selectedOrder, 'delivered')}
+              onHandoffCodeChange={(value) => updateDeliveryCode(selectedOrder.id, value)}
+            />
+          )
+          : visibleOrders.length ? (
+        <div className={`owner-orders-list${orderId ? '' : ' o07-orders-list'}`}>{visibleOrders.map((order) => (
           <article className="owner-order-card" key={order.id}>
-            <header><div><small>DELIVERY ID</small><strong>{order.orderNumber}</strong></div><span className={`order-status-pill ${order.status}`}>{orderStatusLabel[order.status] ?? order.status}</span></header>
-            {!orderId && <button type="button" className="fulfillment-open-button" onClick={() => navigate(`/dashboard/orders/${order.id}`)}>Open fulfillment <ArrowUpRight className="icon" /></button>}
-            <p className="owner-order-meta">Placed {new Date(order.createdAt).toLocaleString()} · ₹{order.total.toLocaleString('en-IN')}</p>
-            <p className="owner-order-customer">{order.customerName || 'Customer'}{order.customerPhone ? ` · ${order.customerPhone}` : ''}</p>
-            <div className="owner-order-items">{order.items.map((item) => <div key={`${order.id}-${item.medicineId}`}><span>{item.name} × {formatOrderItemQuantity(item)}{item.prescriptionRequired && <small> · Prescription #{item.prescriptionId} approved</small>}</span><strong>₹{item.lineTotal.toLocaleString('en-IN')}</strong></div>)}</div>
-            <p className="customer-order-address"><MapPin className="icon" /> {order.fulfillmentMethod === 'pickup' ? 'Pharmacy pickup' : formatOrderLocation(order)}</p>
-            <OrderTimeline order={order} />
-            {(order.returnRequests ?? []).filter((request) => request.type === 'return').map((request) => (
+            <header><div><small>{orderId ? 'ORDER ID' : 'ORDER'}</small><strong>{order.orderNumber}</strong></div><span className={`order-status-pill ${order.status}`}>{orderStatusLabel[order.status] ?? order.status}</span></header>
+            {orderId ? <>
+              <p className="owner-order-meta">Placed {new Date(order.createdAt).toLocaleString()} · ₹{order.total.toLocaleString('en-IN')}</p>
+              <p className="owner-order-customer">{order.customerName || 'Customer'}{order.customerPhone ? ` · ${order.customerPhone}` : ''}</p>
+              <div className="owner-order-items">{order.items.map((item) => <div key={`${order.id}-${item.medicineId}`}><span>{item.name} × {formatOrderItemQuantity(item)}{item.prescriptionRequired && <small> · Prescription #{item.prescriptionId} approved</small>}</span><strong>₹{item.lineTotal.toLocaleString('en-IN')}</strong></div>)}</div>
+              <p className="customer-order-address"><MapPin className="icon" /> {order.fulfillmentMethod === 'pickup' ? 'Pharmacy pickup' : formatOrderLocation(order)}</p>
+              <OrderTimeline order={order} />
+              {(order.returnRequests ?? []).filter((request) => request.type === 'return').map((request) => (
               request.status === 'requested' ? (
                 <OwnerReturnReviewCard
                   key={request.id}
@@ -11831,73 +15194,81 @@ function PharmacyOrdersScreen({ token, orderId }: { token: string; orderId?: str
                   {request.refundStatus === 'pending_reconciliation' && <small>Refund ₹{request.refundAmount.toLocaleString('en-IN')} is awaiting provider reconciliation.</small>}
                 </div>
               )
-            ))}
-            {['pending', 'accepted', 'preparing', 'ready', 'out_for_delivery'].includes(order.status) && (
-              <label className="owner-transition-note">
-                {order.status === 'pending' ? 'Decline reason (at least 3 characters)' : 'Optional update for the customer'}
-                <textarea
-                  maxLength={500}
-                  rows={2}
-                  value={transitionNotes[order.id] ?? ''}
-                  onChange={(event) => setTransitionNotes((current) => ({ ...current, [order.id]: event.target.value }))}
-                />
-              </label>
-            )}
-            {order.status === 'pending' && <div className="owner-order-actions"><button type="button" className="decline-action" disabled={savingId === order.id || (transitionNotes[order.id] ?? '').trim().length < 3} onClick={() => void updateStatus(order, 'declined')}>Decline</button><button type="button" className="accept-action" disabled={savingId === order.id} onClick={() => void updateStatus(order, 'accepted')}>{savingId === order.id ? 'Saving…' : 'Accept order'}</button></div>}
-            {order.status === 'accepted' && <button type="button" className="accept-action owner-order-primary" disabled={savingId === order.id} onClick={() => void updateStatus(order, 'preparing')}>{savingId === order.id ? 'Saving…' : 'Start preparation'}</button>}
-            {order.status === 'preparing' && <button type="button" className="accept-action owner-order-primary" disabled={savingId === order.id} onClick={() => void updateStatus(order, 'ready')}>{savingId === order.id ? 'Saving…' : 'Mark ready for dispatch'}</button>}
-            {order.status === 'ready' && <button type="button" className="accept-action owner-order-primary" disabled={savingId === order.id} onClick={() => void updateStatus(order, 'out_for_delivery')}>{savingId === order.id ? 'Saving…' : 'Start delivery'}</button>}
-            {order.status === 'out_for_delivery' && <div className="owner-otp-entry">
-              <fieldset className="delivery-code-input-group">
-                <legend>Customer delivery code</legend>
-                <div role="group" aria-label="Six-digit customer delivery code">
-                  {Array.from({ length: 6 }, (_, index) => (
-                    <input
-                      key={index}
-                      ref={(element) => {
-                        deliveryCodeInputs.current[order.id] ??= []
-                        deliveryCodeInputs.current[order.id][index] = element
-                      }}
-                      aria-label={`Delivery code digit ${index + 1}`}
-                      inputMode="numeric"
-                      autoComplete={index === 0 ? 'one-time-code' : 'off'}
-                      maxLength={index === 0 ? 6 : 1}
-                      value={(otpInputs[order.id] ?? '')[index]?.trim() ?? ''}
-                      onChange={(event) => updateDeliveryCodeDigit(order.id, index, event.target.value)}
-                      onKeyDown={(event) => {
-                        if (event.key === 'Backspace' && !(otpInputs[order.id] ?? '')[index]?.trim() && index > 0) {
-                          deliveryCodeInputs.current[order.id]?.[index - 1]?.focus()
-                        }
-                      }}
-                      onPaste={(event) => {
-                        if (index === 0) {
-                          event.preventDefault()
-                          updateDeliveryCodeDigit(order.id, 0, event.clipboardData.getData('text').slice(0, 6))
-                        }
-                      }}
-                    />
-                  ))}
-                </div>
-              </fieldset>
-              <button type="button" className="accept-action" disabled={savingId === order.id || (otpInputs[order.id] ?? '').replace(/\D/g, '').length !== 6} onClick={() => void updateStatus(order, 'delivered')}>{savingId === order.id ? 'Verifying…' : 'Verify & mark delivered'}</button>
-            </div>}
+              ))}
+            </> : <>
+              <p className="o07-order-date">Placed {new Date(order.createdAt).toLocaleString()}</p>
+              <div className="o07-order-details">
+                <span><ShoppingBag className="icon" aria-hidden="true" /> {order.items.length} {order.items.length === 1 ? 'item' : 'items'}</span>
+                <span>{order.fulfillmentMethod === 'pickup' ? 'Pickup' : 'Delivery'} · {order.paymentMethod === 'Cash on Delivery' ? 'COD' : order.paymentMethod === 'UPI Payment' ? 'UPI' : order.paymentMethod}</span>
+              </div>
+              <div className="o07-order-customer"><span>{order.customerName || 'Customer'}{order.customerPhone ? ` · ${order.customerPhone}` : ''}</span><strong>₹{order.total.toLocaleString('en-IN')}</strong></div>
+              <button
+                type="button"
+                className="o07-order-action"
+                onClick={() => navigate(
+                  queueFilter === 'in_progress' && order.status === 'accepted'
+                    ? `/dashboard/orders/${order.id}/progress`
+                    : `/dashboard/orders/${order.id}`,
+                )}
+              >
+                {queueFilter === 'pending'
+                  ? 'Review order'
+                  : queueFilter === 'completed'
+                    ? 'View order'
+                    : order.status === 'accepted'
+                      ? 'View accepted progress'
+                      : 'Open fulfillment'}
+                <ArrowUpRight className="icon" aria-hidden="true" />
+              </button>
+            </>}
           </article>
         ))}</div>
-      ) : <div className="empty-state-card orders-empty-state"><span className="empty-state-icon-wrap"><ShoppingBag className="icon" /></span><h2>{orderId ? 'Order not found' : 'No orders yet'}</h2><p>{orderId ? 'This order is not part of your pharmacy account.' : 'New customer orders will appear here and update automatically.'}</p></div>}
+      ) : <div className="empty-state-card orders-empty-state"><span className="empty-state-icon-wrap"><ShoppingBag className="icon" /></span><h2>{orderId ? 'Order not found' : queueFilter === 'pending' ? 'No pending orders' : queueFilter === 'in_progress' ? 'No orders in progress' : 'No completed orders'}</h2><p>{orderId ? 'This order is not part of your pharmacy account.' : 'Orders in this queue will appear here when their status changes.'}</p></div>}
     </section>
   )
 }
 
 function PharmacyPrescriptionScreen({ token }: { token: string }) {
+  const navigate = useNavigate()
+  const [access, setAccess] = useState<PrescriptionReviewAccess | null>(null)
   const [prescriptions, setPrescriptions] = useState<PrescriptionRecord[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [queueOpen, setQueueOpen] = useState(false)
 
   const loadPrescriptions = useCallback(async () => {
+    setLoading(true)
     try {
+      const accessResponse = await ownerApiFetch('/api/owner/prescriptions/access', token)
+      const accessResult = await accessResponse.json() as PrescriptionReviewAccess & { error?: string }
+      if (!accessResponse.ok) throw new Error(accessResult.error || 'Could not verify prescription review access.')
+      if (typeof accessResult.reviewAuthorized !== 'boolean' ||
+          typeof accessResult.secureDocumentUploadsAvailable !== 'boolean') {
+        throw new Error('The prescription access response was not valid.')
+      }
+      setAccess(accessResult)
+      if (!accessResult.reviewAuthorized) {
+        setPrescriptions([])
+        setQueueOpen(false)
+        setError('')
+        return
+      }
+
       const response = await ownerApiFetch('/api/owner/prescriptions', token)
       const result = await response.json()
+      if (response.status === 403) {
+        setAccess({
+          ...accessResult,
+          reviewAuthorized: false,
+          restrictionReason: result.error || 'Prescription review access is restricted.',
+        })
+        setPrescriptions([])
+        setQueueOpen(false)
+        setError('')
+        return
+      }
       if (!response.ok) throw new Error(result.error || 'Could not load prescription reviews.')
+      if (!Array.isArray(result)) throw new Error('The prescription review response was not valid.')
       setPrescriptions(result as PrescriptionRecord[])
       setError('')
     } catch (requestError) {
@@ -11908,11 +15279,9 @@ function PharmacyPrescriptionScreen({ token }: { token: string }) {
   }, [token])
 
   useEffect(() => {
-    // Keep new prescription submissions visible without exposing public file links.
+    // Load only after checking the server-authorized pharmacist identity.
     // oxlint-disable-next-line react/set-state-in-effect
     void loadPrescriptions()
-    const timer = window.setInterval(() => void loadPrescriptions(), 15000)
-    return () => window.clearInterval(timer)
   }, [loadPrescriptions])
 
   const review = async (id: number, decision: string, values: Record<string, unknown>) => {
@@ -11926,21 +15295,77 @@ function PharmacyPrescriptionScreen({ token }: { token: string }) {
     await loadPrescriptions()
   }
 
+  const secureDocumentAvailable = prescriptions.some((item) =>
+    item.documentAvailable && (item.status === 'pending' || item.status === 'correction_required'),
+  )
+  const reviewAvailability = loading
+    ? 'Checking'
+    : access?.reviewAuthorized && secureDocumentAvailable
+      ? 'Available'
+      : 'Restricted'
+
   return (
-    <section className="pharmacy-page-content">
-      <div className="pharmacy-page-heading">
-        <div><h3>Prescription verification queue</h3><p>Confirm patient and prescriber identity, each requested medicine and quantity, document dates, and applicable legal requirements before approval.</p></div>
-        <span className="count-badge">{prescriptions.filter((item) => item.status === 'pending' || item.status === 'correction_required').length} awaiting review</span>
-      </div>
-      <p className="prescription-privacy-note">Only the pharmacist named in this pharmacy’s approved verification can open documents or submit a decision. Files are downloaded through authenticated, no-cache endpoints.</p>
+    <section className="o30-clinical-screen">
+      <header className="o30-screen-heading">
+        <div><span>PHARMACY WORKSPACE</span><h1>Prescription review</h1></div>
+      </header>
+      <article className="o30-clinical-access">
+        <span>CLINICAL ACCESS</span>
+        <ShieldCheck className="icon" aria-hidden="true" />
+        <h2>Verified pharmacist only</h2>
+        <p>Prescription review requires a verified role and secure document handling.</p>
+      </article>
+      <section className="o30-review-availability" aria-live="polite">
+        <div><h2>Review availability</h2><span className={`o30-access-status ${reviewAvailability.toLowerCase()}`}>{reviewAvailability}</span></div>
+        <p>{loading
+          ? 'Checking pharmacy authorization and secure documents…'
+          : access?.reviewAuthorized
+            ? secureDocumentAvailable
+              ? 'A secure prescription document is available for authorized review.'
+              : 'No prescription document is available for review.'
+            : access?.restrictionReason || 'Prescription review is restricted to the verified pharmacist for this pharmacy.'}</p>
+      </section>
+      {!access?.secureDocumentUploadsAvailable && (
+        <aside className="o30-scanner-warning" role="note">
+          <BadgeAlert className="icon" aria-hidden="true" />
+          <span>
+            {access?.secureDocumentUploadsBlocker
+              ? `On this deployment, document uploads are disabled because malware scanning is unavailable. ${access.secureDocumentUploadsBlocker}`
+              : 'Secure document uploads require malware scanning. Uploads fail closed when scanning is unavailable.'}
+            {' '}Do not dispense restricted medicines based on enquiries.
+          </span>
+        </aside>
+      )}
+      {access?.secureDocumentUploadsAvailable && (
+        <p className="o30-boundary-note">Customer enquiries remain separate from prescription review and never authorize dispensing.</p>
+      )}
       {error && <p className="owner-form-error" role="alert">{error}</p>}
-      {loading ? <div className="empty-state-card compact-empty">Loading prescription reviews…</div> : prescriptions.length ? (
-        <div className="prescription-review-list">
-          {prescriptions.map((prescription) => (
-            <PrescriptionReviewCard key={prescription.id} prescription={prescription} token={token} onReview={review} />
-          ))}
-        </div>
-      ) : <div className="empty-state-card compact-empty">No prescriptions are waiting for your pharmacy.</div>}
+      {error && <button type="button" className="o30-secondary-action" onClick={() => void loadPrescriptions()} disabled={loading}>Retry access check</button>}
+      <button
+        type="button"
+        className="o30-primary-action"
+        disabled={loading || !access?.reviewAuthorized || !secureDocumentAvailable}
+        onClick={() => setQueueOpen((open) => !open)}
+      >
+        {queueOpen ? 'Close review queue' : 'Open review queue'}
+      </button>
+      <button type="button" className="o30-secondary-action" onClick={() => navigate('/dashboard/more')}>Back to workspace</button>
+      {queueOpen && access?.reviewAuthorized && (
+        <section className="o30-queue-panel" aria-label="Prescription review queue">
+          <div className="pharmacy-page-heading">
+            <div><h3>Prescription verification queue</h3><p>Review the secure document, patient and prescriber details, requested medicines, and applicable legal requirements.</p></div>
+            <span className="count-badge">{prescriptions.filter((item) => item.status === 'pending' || item.status === 'correction_required').length} awaiting review</span>
+          </div>
+          <p className="prescription-privacy-note">Documents are retrieved only through authenticated, no-cache endpoints. Prescription decisions do not change pharmacy enquiries.</p>
+          {prescriptions.length ? (
+            <div className="prescription-review-list">
+              {prescriptions.map((prescription) => (
+                <PrescriptionReviewCard key={prescription.id} prescription={prescription} token={token} onReview={review} />
+              ))}
+            </div>
+          ) : <div className="empty-state-card compact-empty">No prescriptions are waiting for your pharmacy.</div>}
+        </section>
+      )}
     </section>
   )
 }
@@ -12095,7 +15520,11 @@ function PrescriptionReviewCard({
 
 function PharmacyMedicinesScreen({ onCatalogChange, token }: { onCatalogChange: () => void; token: string }) {
   const [searchParams, setSearchParams] = useSearchParams()
+  const navigate = useNavigate()
   const inventoryFilter = searchParams.get('filter')
+  const editScreenActive = searchParams.get('view') === 'edit'
+  const editIdValue = searchParams.get('medicineId')
+  const editMedicineId = editIdValue && /^[1-9]\d*$/.test(editIdValue) ? Number(editIdValue) : null
   const [inventory, setInventory] = useState<InventoryRecord[]>([])
   const [movements, setMovements] = useState<StockMovement[]>([])
   const [alertMedicineFilter, setAlertMedicineFilter] = useState<{ key: string; ids: number[] } | null>(null)
@@ -12115,16 +15544,16 @@ function PharmacyMedicinesScreen({ onCatalogChange, token }: { onCatalogChange: 
   const [expandedBatchMedicineId, setExpandedBatchMedicineId] = useState<number | null>(null)
   const [batchLoadingMedicineId, setBatchLoadingMedicineId] = useState<number | null>(null)
   const [batchLoadError, setBatchLoadError] = useState<{ medicineId: number; message: string } | null>(null)
-  const [countMedicine, setCountMedicine] = useState<InventoryRecord | null>(null)
-  const [countLines, setCountLines] = useState<InventoryCountLine[]>([])
-  const [countReason, setCountReason] = useState('')
-  const [countError, setCountError] = useState('')
-  const [countSaving, setCountSaving] = useState(false)
   const [inventoryAuditNotice, setInventoryAuditNotice] = useState('')
   const [editingId, setEditingId] = useState<number | null>(null)
+  const [listingActive, setListingActive] = useState(false)
   const [stepError, setStepError] = useState('')
   const [inventorySearch, setInventorySearch] = useState('')
   const [inventoryCategory, setInventoryCategory] = useState('All categories')
+  const [categoryFilterOpen, setCategoryFilterOpen] = useState(false)
+  const [stockToolsOpen, setStockToolsOpen] = useState(false)
+  const [showStockMovements, setShowStockMovements] = useState(false)
+  const [selectedInventoryItemId, setSelectedInventoryItemId] = useState<number | null>(null)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -12160,6 +15589,20 @@ function PharmacyMedicinesScreen({ onCatalogChange, token }: { onCatalogChange: 
     // oxlint-disable-next-line react/set-state-in-effect
     void loadInventory()
   }, [loadInventory])
+
+  const editScreenMedicine = editMedicineId !== null && Number.isSafeInteger(editMedicineId)
+    ? inventory.find((item) => item.id === editMedicineId) ?? null
+    : null
+
+  useEffect(() => {
+    if (!editScreenActive || loading || !editScreenMedicine || editingId === editScreenMedicine.id) return
+    // oxlint-disable-next-line react/set-state-in-effect
+    setEditingId(editScreenMedicine.id)
+    setListingActive(editScreenMedicine.available)
+    setSelectedImage(null)
+    setStepError('')
+    setForm(medicineFormFromInventory(editScreenMedicine))
+  }, [editScreenActive, editScreenMedicine, editingId, loading])
 
   useEffect(() => {
     let cancelled = false
@@ -12202,31 +15645,31 @@ function PharmacyMedicinesScreen({ onCatalogChange, token }: { onCatalogChange: 
 
   const startEdit = (item: InventoryRecord) => {
     setEditingId(item.id)
+    setListingActive(item.available)
     setSelectedImage(null)
     setStepError('')
-    setForm({
-      name: item.name,
-      brandName: item.brandName ?? '',
-      category: item.category,
-      pack: item.pack,
-      strength: item.strength ?? '',
-      dosageForm: item.dosageForm ?? '',
-      packQuantity: item.packQuantity === null ? '' : String(item.packQuantity),
-      packUnit: item.packUnit ?? '',
-      price: String(item.price),
-      stock: String(item.stock),
-      reorderLevel: String(item.reorderLevel),
-      expiry: item.expiry?.slice(0, 10) ?? '',
-      sku: item.sku ?? '',
-      genericName: item.genericName ?? '',
-      manufacturer: item.manufacturer ?? '',
-      batchNumber: item.batchNumber ?? '',
-      gstRate: String(item.gstRate),
-      hsnCode: item.hsnCode ?? '',
-      prescriptionRequired: item.prescriptionRequired,
-      description: item.description ?? '',
-      imageUrl: item.imageUrl ?? '',
-    })
+    setForm(medicineFormFromInventory(item))
+    const nextParams = new URLSearchParams(searchParams)
+    nextParams.set('view', 'edit')
+    nextParams.set('medicineId', String(item.id))
+    nextParams.delete('mode')
+    nextParams.delete('returnView')
+    setSearchParams(nextParams)
+  }
+
+  const closeMedicineEditor = () => {
+    setForm(null)
+    setEditingId(null)
+    setSelectedImage(null)
+    setStepError('')
+    if (editScreenActive) {
+      const nextParams = new URLSearchParams(searchParams)
+      nextParams.delete('view')
+      nextParams.delete('medicineId')
+      nextParams.delete('mode')
+      nextParams.delete('returnView')
+      setSearchParams(nextParams, { replace: true })
+    }
   }
 
   const handleImageSelection = (file: File | undefined) => {
@@ -12255,15 +15698,9 @@ function PharmacyMedicinesScreen({ onCatalogChange, token }: { onCatalogChange: 
     setReceiptError('')
   }
 
-  const toggleBatchHistory = async (item: InventoryRecord) => {
-    if (expandedBatchMedicineId === item.id) {
-      setExpandedBatchMedicineId(null)
-      return
-    }
-    setExpandedBatchMedicineId(item.id)
+  const loadBatchRecords = useCallback(async (item: InventoryRecord): Promise<InventoryBatch[] | null> => {
+    if (batchRecords[item.id]) return batchRecords[item.id]
     setBatchLoadError(null)
-    if (batchRecords[item.id]) return
-
     setBatchLoadingMedicineId(item.id)
     try {
       const response = await ownerApiFetch(`/api/owner/medicines/${item.id}/batches`, token)
@@ -12272,97 +15709,115 @@ function PharmacyMedicinesScreen({ onCatalogChange, token }: { onCatalogChange: 
         throw new Error('error' in result ? result.error || 'Could not load batch history.' : 'Could not load batch history.')
       }
       setBatchRecords((current) => ({ ...current, [item.id]: result }))
+      return result
     } catch (requestError) {
       setBatchLoadError({
         medicineId: item.id,
         message: requestError instanceof Error ? requestError.message : 'Could not load batch history.',
       })
+      return null
     } finally {
       setBatchLoadingMedicineId((current) => current === item.id ? null : current)
     }
+  }, [batchRecords, token])
+
+  const openBatchScreen = (item: InventoryRecord) => {
+    const nextParams = new URLSearchParams(searchParams)
+    if (editScreenActive) nextParams.set('returnView', 'edit')
+    nextParams.set('view', 'batches')
+    nextParams.set('medicineId', String(item.id))
+    setBatchLoadError(null)
+    setSearchParams(nextParams)
   }
 
-  const startInventoryCount = (item: InventoryRecord) => {
-    const batches = batchRecords[item.id] ?? []
-    if (!batches.length) {
-      setBatchLoadError({ medicineId: item.id, message: 'Record a supplier receipt before starting a batch count.' })
-      return
+  const batchScreenActive = searchParams.get('view') === 'batches'
+  const adjustmentScreenActive = searchParams.get('view') === 'adjustment'
+  const adjustmentScreenMode = searchParams.get('mode') === 'count' ? 'count' : 'adjustment'
+  const batchScreenIdValue = searchParams.get('medicineId')
+  const batchScreenMedicineId = batchScreenIdValue && /^[1-9]\d*$/.test(batchScreenIdValue)
+    ? Number(batchScreenIdValue)
+    : null
+  const batchScreenMedicine = batchScreenMedicineId !== null && Number.isSafeInteger(batchScreenMedicineId)
+    ? inventory.find((item) => item.id === batchScreenMedicineId) ?? null
+    : null
+  const batchScreenRecordsLoaded = Boolean(
+    batchScreenMedicine && Object.hasOwn(batchRecords, batchScreenMedicine.id),
+  )
+  const batchScreenHasError = Boolean(
+    batchScreenMedicine && batchLoadError?.medicineId === batchScreenMedicine.id,
+  )
+  const batchScreenRecords = batchScreenMedicine ? batchRecords[batchScreenMedicine.id] ?? [] : []
+  const batchScreenPhysicalTotal = batchScreenRecords.reduce((total, batch) => total + batch.quantityRemaining, 0)
+  const batchScreenSellableTotal = batchScreenRecords.reduce((total, batch) => total + batch.sellableQuantity, 0)
+
+  useEffect(() => {
+    if (batchScreenActive && batchScreenMedicine) {
+      // oxlint-disable-next-line react/set-state-in-effect
+      void loadBatchRecords(batchScreenMedicine)
     }
-    setCountMedicine(item)
-    setCountLines(batches.map((batch) => ({
-      batchId: batch.id,
-      batchNumber: batch.batchNumber,
-      expiryDate: batch.expiryDate,
-      isExpired: batch.isExpired,
-      systemQuantity: batch.quantityRemaining,
-      systemSellableQuantity: batch.sellableQuantity,
-      countedQuantity: String(batch.quantityRemaining),
-      countedSellableQuantity: String(batch.sellableQuantity),
-    })))
-    setCountReason('')
-    setCountError('')
-    setInventoryAuditNotice('')
+  }, [batchScreenActive, batchScreenMedicine, loadBatchRecords])
+
+  const closeBatchScreen = () => {
+    const nextParams = new URLSearchParams(searchParams)
+    if (nextParams.get('returnView') === 'edit') {
+      nextParams.set('view', 'edit')
+    } else {
+      nextParams.delete('view')
+      nextParams.delete('medicineId')
+    }
+    nextParams.delete('returnView')
+    setSearchParams(nextParams, { replace: true })
   }
 
-  const updateCountLine = (
-    batchId: number,
-    field: 'countedQuantity' | 'countedSellableQuantity',
-    value: string,
+  const openStockAdjustment = (item: InventoryRecord, mode: 'adjustment' | 'count' = 'adjustment') => {
+    const nextParams = new URLSearchParams(searchParams)
+    if (searchParams.get('view') === 'batches') {
+      const parentView = searchParams.get('returnView')
+      if (parentView) nextParams.set('parentView', parentView)
+      nextParams.set('returnView', 'batches')
+    } else {
+      nextParams.delete('returnView')
+      nextParams.delete('parentView')
+    }
+    nextParams.set('view', 'adjustment')
+    nextParams.set('medicineId', String(item.id))
+    nextParams.set('mode', mode)
+    setBatchLoadError(null)
+    setSearchParams(nextParams)
+  }
+
+  const closeInventoryAdjustment = () => {
+    const nextParams = new URLSearchParams(searchParams)
+    if (nextParams.get('returnView') === 'batches') {
+      nextParams.set('view', 'batches')
+      const parentView = nextParams.get('parentView')
+      if (parentView) nextParams.set('returnView', parentView)
+      else nextParams.delete('returnView')
+    } else {
+      nextParams.delete('view')
+      nextParams.delete('medicineId')
+    }
+    nextParams.delete('mode')
+    nextParams.delete('parentView')
+    setSearchParams(nextParams, { replace: true })
+  }
+
+  const handleInventoryAuditSaved = async (
+    medicineId: number,
+    mode: 'adjustment' | 'count',
+    sessionId: string,
+    authorizer: string,
   ) => {
-    setCountLines((current) => current.map((line) => {
-      if (line.batchId !== batchId) return line
-      if (field === 'countedQuantity') {
-        const counted = Number(value)
-        const sellable = Math.min(Number(line.countedSellableQuantity), Number.isFinite(counted) ? counted : 0)
-        return {
-          ...line,
-          countedQuantity: value,
-          countedSellableQuantity: line.isExpired ? '0' : String(sellable),
-        }
-      }
-      return { ...line, countedSellableQuantity: line.isExpired ? '0' : value }
-    }))
-  }
-
-  const submitInventoryAudit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    if (!countMedicine) return
-    setCountSaving(true)
-    setCountError('')
-    try {
-      const response = await ownerApiFetch('/api/owner/inventory-audits', token, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          reason: countReason,
-          items: countLines.map((line) => ({
-            medicineId: countMedicine.id,
-            batchId: line.batchId,
-            countedQuantity: Number(line.countedQuantity),
-            countedSellableQuantity: Number(line.countedSellableQuantity),
-          })),
-        }),
-      })
-      const result = await response.json() as { error?: string; sessionId?: string; authorizer?: string }
-      if (!response.ok || !result.sessionId) throw new Error(result.error || 'Could not save this inventory count.')
-
-      const countedMedicineId = countMedicine.id
-      setCountMedicine(null)
-      setCountLines([])
-      setBatchRecords((current) => {
-        const next = { ...current }
-        delete next[countedMedicineId]
-        return next
-      })
-      setExpandedBatchMedicineId(null)
-      setInventoryAuditNotice(`Count session ${result.sessionId} recorded by ${result.authorizer || 'the signed-in owner'}.`)
-      await loadInventory()
-      onCatalogChange()
-    } catch (requestError) {
-      setCountError(requestError instanceof Error ? requestError.message : 'Could not save this inventory count.')
-    } finally {
-      setCountSaving(false)
-    }
+    setBatchRecords((current) => {
+      const next = { ...current }
+      delete next[medicineId]
+      return next
+    })
+    setExpandedBatchMedicineId(null)
+    setInventoryAuditNotice(`${mode === 'count' ? 'Count' : 'Adjustment'} ${sessionId} recorded by ${authorizer}.`)
+    closeInventoryAdjustment()
+    await loadInventory()
+    onCatalogChange()
   }
 
   const submitStockReceipt = async (event: FormEvent<HTMLFormElement>) => {
@@ -12426,7 +15881,8 @@ function PharmacyMedicinesScreen({ onCatalogChange, token }: { onCatalogChange: 
       setStepError('Enter a non-negative sale price with no more than two decimal places.')
       return
     }
-    if (!Number.isSafeInteger(stock) || stock < 0 || !Number.isSafeInteger(reorderLevel) || reorderLevel < 0) {
+    if ((editingId === null && (!Number.isSafeInteger(stock) || stock < 0))
+      || !Number.isSafeInteger(reorderLevel) || reorderLevel < 0) {
       setStepError('Stock and reorder level must be non-negative whole numbers.')
       return
     }
@@ -12470,7 +15926,26 @@ function PharmacyMedicinesScreen({ onCatalogChange, token }: { onCatalogChange: 
       const response = await ownerApiFetch(editingId ? `/api/owner/medicines/${editingId}` : '/api/owner/medicines', token, {
         method: editingId ? 'PATCH' : 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+        body: JSON.stringify(editingId ? {
+          name: form.name,
+          category: form.category,
+          pack: form.pack,
+          brandName: form.brandName,
+          genericName: form.genericName,
+          strength: form.strength,
+          dosageForm: form.dosageForm,
+          packQuantity: Number(form.packQuantity),
+          packUnit: form.packUnit,
+          price,
+          sku: form.sku,
+          manufacturer: form.manufacturer,
+          gstRate,
+          hsnCode: form.hsnCode,
+          prescriptionRequired: form.prescriptionRequired,
+          description: form.description,
+          imageUrl,
+          isActive: listingActive,
+        } : {
           ...form,
           packQuantity: Number(form.packQuantity),
           imageUrl,
@@ -12487,12 +15962,21 @@ function PharmacyMedicinesScreen({ onCatalogChange, token }: { onCatalogChange: 
       setInventory((current) => editingId
         ? current.map((item) => item.id === saved.id ? saved : item)
         : [...current, saved].sort((a, b) => a.name.localeCompare(b.name)))
+      setSelectedInventoryItemId(saved.id)
       onCatalogChange()
       void loadInventory()
       setForm(null)
       setSelectedImage(null)
       setEditingId(null)
       setStepError('')
+      if (editScreenActive) {
+        const nextParams = new URLSearchParams(searchParams)
+        nextParams.delete('view')
+        nextParams.delete('medicineId')
+        nextParams.delete('mode')
+        nextParams.delete('returnView')
+        setSearchParams(nextParams, { replace: true })
+      }
     } catch (requestError) {
       const message = requestError instanceof Error ? requestError.message : 'Could not save medicine.'
       setError(message)
@@ -12502,39 +15986,37 @@ function PharmacyMedicinesScreen({ onCatalogChange, token }: { onCatalogChange: 
     }
   }
 
-  const changeStock = async (item: InventoryRecord, amount: number) => {
-    const stock = Math.max(0, item.stock + amount)
-    try {
-      const response = await ownerApiFetch(`/api/owner/medicines/${item.id}`, token, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...item, stock }),
-      })
-      const result = await response.json()
-      if (!response.ok) throw new Error(result.error || 'Could not update stock.')
-      const updated = result as InventoryRecord
-      setInventory((current) => current.map((entry) => entry.id === updated.id ? updated : entry))
-      void loadInventory()
-      onCatalogChange()
-      setError('')
-    } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : 'Could not update stock.')
-    }
-  }
-
   const removeMedicine = async (item: InventoryRecord) => {
-    if (!window.confirm(`Archive ${item.name}? It will be removed from active inventory.`)) return
+    if (!window.confirm(`Archive ${item.name}? It will no longer be listed for sale; inventory history will be retained.`)) return
     try {
       const response = await ownerApiFetch(`/api/owner/medicines/${item.id}/deactivate`, token, { method: 'POST' })
       if (!response.ok) {
         const result = await response.json()
         throw new Error(result.error || 'Could not archive medicine.')
       }
-      setInventory((current) => current.filter((entry) => entry.id !== item.id))
+      setInventory((current) => current.map((entry) => entry.id === item.id
+        ? { ...entry, available: false, availableQuantity: 0 }
+        : entry))
       onCatalogChange()
       setError('')
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : 'Could not archive medicine.')
+    }
+  }
+
+  const activateMedicine = async (item: InventoryRecord) => {
+    try {
+      const response = await ownerApiFetch(`/api/owner/medicines/${item.id}/activate`, token, { method: 'POST' })
+      if (!response.ok) {
+        const result = await response.json()
+        throw new Error(result.error || 'Could not reactivate medicine.')
+      }
+      setInventory((current) => current.map((entry) => entry.id === item.id ? { ...entry, available: true } : entry))
+      setSearchParams({})
+      await loadInventory()
+      onCatalogChange()
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Could not reactivate medicine.')
     }
   }
 
@@ -12545,22 +16027,136 @@ function PharmacyMedicinesScreen({ onCatalogChange, token }: { onCatalogChange: 
   const inventoryFilterLabel = inventoryFilter === 'low-stock' ? 'Low-stock medicines'
     : inventoryFilter === 'out-of-stock' ? 'Out-of-stock medicines'
       : inventoryFilter === 'expiring' ? `Batches expiring within ${[7, 30, 90].includes(Number(searchParams.get('days'))) ? searchParams.get('days') : 7} days`
-        : ''
+        : inventoryFilter === 'inactive' ? 'Inactive medicines'
+          : ''
   const visibleInventory = inventory.filter((item) => {
     const matchesCategory = inventoryCategory === 'All categories' || item.category === inventoryCategory
     const matchesSearch = !inventorySearch.trim() || `${item.name} ${item.brandName ?? ''} ${item.genericName ?? ''} ${item.strength ?? ''} ${item.dosageForm ?? ''} ${item.sku ?? ''} ${item.batchNumber ?? ''} ${item.manufacturer ?? ''}`.toLowerCase().includes(inventorySearch.trim().toLowerCase())
     const matchesAlert = !hasAlertFilter || (alertMedicineFilter?.key === alertFilterKey && alertMedicineFilter.ids.includes(item.id))
-    return matchesCategory && matchesSearch && matchesAlert
+    const matchesListingState = inventoryFilter === 'inactive' ? !item.available : item.available
+    return matchesCategory && matchesSearch && matchesAlert && matchesListingState
   })
+  const selectedInventoryItem = visibleInventory.find((item) => item.id === selectedInventoryItemId) ?? visibleInventory[0]
+
+  const setInventoryView = (filter: string | null) => {
+    if (filter === 'expiring') {
+      setSearchParams({ filter, days: '30' })
+    } else if (filter) {
+      setSearchParams({ filter })
+    } else {
+      setSearchParams({})
+    }
+  }
+
+  if (editScreenActive) {
+    if (loading) return <section className="o31-edit-screen"><div className="empty-state-card compact-empty">Loading pharmacy catalog…</div></section>
+    if (!editScreenMedicine || !form || editingId !== editScreenMedicine.id) {
+      return (
+        <section className="o31-edit-screen">
+          <div className="empty-state-card compact-empty" role={error ? 'alert' : 'status'}>
+            <h2>{error ? 'Medicine details unavailable' : 'Medicine not found'}</h2>
+            <p>{error || 'This medicine is not available in your pharmacy inventory.'}</p>
+            {error && <button type="button" className="o31-secondary-action" onClick={() => void loadInventory()}>Retry</button>}
+            <button type="button" className="o31-secondary-action" onClick={closeMedicineEditor}>Back to inventory</button>
+          </div>
+        </section>
+      )
+    }
+
+    return (
+      <section className="o31-edit-screen">
+        <header className="o31-screen-heading">
+          <button type="button" className="o31-back-action" onClick={closeMedicineEditor}><ArrowLeft className="icon" /> Inventory</button>
+          <div><span>PHARMACY WORKSPACE</span><h1>Edit medicine</h1></div>
+        </header>
+        {error && <p className="owner-form-error" role="alert">{error}</p>}
+        <article className="o31-product-summary">
+          <span className="o31-product-image">
+            {editScreenMedicine.imageUrl
+              ? <img src={productImageSource(editScreenMedicine.imageUrl)} alt="" />
+              : <Pill className="icon" aria-hidden="true" />}
+          </span>
+          <span><strong>{editScreenMedicine.name}</strong><small>{editScreenMedicine.sku ? `SKU ${editScreenMedicine.sku}` : 'SKU not set'}</small></span>
+          <span className={`o31-listing-badge${listingActive ? ' active' : ''}`}>{listingActive ? 'Active' : 'Inactive'}</span>
+        </article>
+        <form className="o31-edit-form" onSubmit={saveMedicine}>
+          {stepError && <p className="medicine-editor-error" role="alert">{stepError}</p>}
+          <label>Medicine name
+            <input maxLength={200} required value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} />
+          </label>
+          <label>Product identity
+            <input maxLength={200} required value={form.genericName} onChange={(event) => setForm({ ...form, genericName: event.target.value })} />
+          </label>
+          <label>Brand
+            <input maxLength={200} required value={form.brandName} onChange={(event) => setForm({ ...form, brandName: event.target.value })} />
+          </label>
+          <div className="o31-edit-field-pair">
+            <label>Strength
+              <input maxLength={200} required value={form.strength} onChange={(event) => setForm({ ...form, strength: event.target.value })} />
+            </label>
+            <label>Pack size
+              <input maxLength={200} required value={form.pack} onChange={(event) => setForm({ ...form, pack: event.target.value })} />
+            </label>
+          </div>
+          <div className="o31-edit-field-pair">
+            <label>Selling price (₹)
+              <input type="number" min="0" max="9999999999.99" step="0.01" required value={form.price} onChange={(event) => setForm({ ...form, price: event.target.value })} />
+            </label>
+            <label>Category
+              <select required value={form.category} onChange={(event) => setForm({ ...form, category: event.target.value })}>
+                {inventoryCategories.filter((category) => category !== 'All categories').map((category) => <option key={category} value={category}>{category}</option>)}
+              </select>
+            </label>
+          </div>
+          <section className="o31-edit-toggles" aria-label="Medicine listing options">
+            <label>
+              <span><strong>Active listing</strong><small>Visible only if the pharmacy is approved and stock is sellable.</small></span>
+              <input type="checkbox" checked={listingActive} onChange={(event) => setListingActive(event.target.checked)} />
+            </label>
+            <label>
+              <span><strong>Prescription required</strong><small>Keep dispensing rules accurate; this does not approve any prescription.</small></span>
+              <input type="checkbox" checked={form.prescriptionRequired} onChange={(event) => setForm({ ...form, prescriptionRequired: event.target.checked })} />
+            </label>
+          </section>
+          <button type="button" className="o31-batch-action" onClick={() => openBatchScreen(editScreenMedicine)}>
+            Manage batch stock
+          </button>
+          <button type="submit" className="o31-save-action" disabled={saving}>{saving ? 'Saving…' : 'Save changes'}</button>
+        </form>
+      </section>
+    )
+  }
+
+  if (adjustmentScreenActive) {
+    const rawMedicineId = searchParams.get('medicineId')
+    const parsedMedicineId = rawMedicineId && /^[1-9]\d*$/.test(rawMedicineId) ? Number(rawMedicineId) : null
+    return (
+      <PharmacyInventoryAdjustmentScreen
+        token={token}
+        medicines={inventory}
+        inventoryLoading={loading}
+        inventoryError={error}
+        initialMedicineId={parsedMedicineId !== null && Number.isSafeInteger(parsedMedicineId) ? parsedMedicineId : null}
+        initialMode={adjustmentScreenMode}
+        onCancel={closeInventoryAdjustment}
+        onSaved={handleInventoryAuditSaved}
+      />
+    )
+  }
 
   return (
-    <section className="pharmacy-page-content">
-      <div className="pharmacy-page-heading">
-        <div><h3>Inventory</h3><p>{inventoryFilterLabel || 'Keep product availability and stock up to date.'}</p></div>
-        <div className="inventory-heading-actions">
-          {inventoryFilterLabel && <button className="quiet-action" type="button" onClick={() => setSearchParams({})}>Clear filter</button>}
+    <section className="pharmacy-page-content o04-inventory-screen">
+      <header className="o04-page-heading">
+        <div>
+          <span>PHARMACY WORKSPACE</span>
+          <h3>Medicine inventory</h3>
+          <p>Shared inventory across POS and online orders.</p>
+        </div>
+        <div className="o04-heading-actions">
+          {inventoryFilterLabel && <button className="quiet-action" type="button" onClick={() => setInventoryView(null)}>Clear filter</button>}
           <button
-            className="accept-action"
+            type="button"
+            className="o04-primary-action"
             onClick={() => {
               setEditingId(null)
               setSelectedImage(null)
@@ -12570,11 +16166,40 @@ function PharmacyMedicinesScreen({ onCatalogChange, token }: { onCatalogChange: 
           >
             <Plus className="icon" /> Add medicine
           </button>
+          <button
+            type="button"
+            className="o04-secondary-action"
+            aria-expanded={stockToolsOpen}
+            onClick={() => setStockToolsOpen((open) => !open)}
+          >
+            <Settings className="icon" /> Stock tools
+          </button>
         </div>
-      </div>
+      </header>
+      {stockToolsOpen && (
+        <section className="o04-stock-tools" aria-label="Stock tools">
+          <div className="o04-stock-tools-heading">
+            <div>
+              <strong>Stock tools</strong>
+              <small>{selectedInventoryItem ? selectedInventoryItem.name : 'Select a medicine to use item-specific tools.'}</small>
+            </div>
+            <button type="button" className="quiet-action" aria-label="Close stock tools" onClick={() => setStockToolsOpen(false)}><X className="icon" /></button>
+          </div>
+          <div className="o04-stock-tools-actions">
+            <button type="button" disabled={!selectedInventoryItem} onClick={() => selectedInventoryItem && openBatchScreen(selectedInventoryItem)}><Package className="icon" /> Batches &amp; expiry</button>
+            <button type="button" disabled={!selectedInventoryItem} onClick={() => selectedInventoryItem && void openStockAdjustment(selectedInventoryItem)}><ClipboardList className="icon" /> Stock adjustment</button>
+            <button type="button" disabled={!selectedInventoryItem} onClick={() => selectedInventoryItem && openStockReceipt(selectedInventoryItem)}><Plus className="icon" /> Receive stock</button>
+            <button type="button" onClick={() => navigate('/dashboard/alerts')}><BadgeAlert className="icon" /> Stock alerts</button>
+            <button type="button" onClick={() => setShowStockMovements((visible) => !visible)}><CalendarDays className="icon" /> Recent movement</button>
+            {selectedInventoryItem && !selectedInventoryItem.available
+              ? <button type="button" onClick={() => void activateMedicine(selectedInventoryItem)}><Check className="icon" /> Reactivate listing</button>
+              : <button type="button" className="danger-text-action" disabled={!selectedInventoryItem} onClick={() => selectedInventoryItem && void removeMedicine(selectedInventoryItem)}><Trash2 className="icon" /> Archive listing</button>}
+          </div>
+        </section>
+      )}
       {error && <p className="owner-form-error" role="alert">{error}</p>}
       {inventoryAuditNotice && <p className="verification-success" role="status">{inventoryAuditNotice}</p>}
-      {form && (
+      {form && !editScreenActive && (
         <div className="medicine-editor-backdrop">
           <section className="medicine-editor" role="dialog" aria-modal="true" aria-labelledby="medicine-editor-title">
             <header className="medicine-editor-header">
@@ -12658,7 +16283,7 @@ function PharmacyMedicinesScreen({ onCatalogChange, token }: { onCatalogChange: 
         </div>
       )}
       {receiptMedicine && (
-        <div className="medicine-editor-backdrop">
+        <div className={batchScreenActive ? 'medicine-editor-backdrop o06-modal-backdrop' : 'medicine-editor-backdrop'}>
           <section className="medicine-editor" role="dialog" aria-modal="true" aria-labelledby="stock-receipt-title">
             <header className="medicine-editor-header">
               <div className="medicine-editor-brand"><span className="medicine-editor-brand-icon"><Package className="icon" /></span><span>STOCK RECEIPT</span></div>
@@ -12683,106 +16308,75 @@ function PharmacyMedicinesScreen({ onCatalogChange, token }: { onCatalogChange: 
           </section>
         </div>
       )}
-      {countMedicine && (
-        <div className="medicine-editor-backdrop">
-          <section className="medicine-editor" role="dialog" aria-modal="true" aria-labelledby="inventory-count-title">
-            <header className="medicine-editor-header">
-              <div className="medicine-editor-brand"><span className="medicine-editor-brand-icon"><ClipboardList className="icon" /></span><span>INVENTORY COUNT</span></div>
-              <button type="button" className="medicine-editor-close" aria-label="Close inventory count" disabled={countSaving} onClick={() => setCountMedicine(null)}><X className="icon" /></button>
-            </header>
-            <form className="medicine-editor-form" onSubmit={submitInventoryAudit}>
-              <div className="medicine-editor-step-heading"><span>{countMedicine.name}</span><h4 id="inventory-count-title">Count batch inventory</h4></div>
-              {countError && <p className="medicine-editor-error" role="alert">{countError}</p>}
-              <p className="inventory-note">Count physical units and the units verified as sellable. Newly counted units stay blocked unless explicitly verified; expired lots cannot be marked sellable. The signed-in owner is recorded as authorizer.</p>
-              <div className="inventory-count-lines">
-                {countLines.map((line) => (
-                  <fieldset key={line.batchId} className="inventory-count-line">
-                    <legend>{line.batchNumber}{line.isExpired ? ' · Expired' : ''}</legend>
-                    <small>System: {line.systemQuantity} physical · {line.systemSellableQuantity} sellable</small>
-                    <div className="medicine-editor-fields">
-                      <label>Counted physical quantity
-                        <input required type="number" min="0" max="2147483647" step="1" value={line.countedQuantity} onChange={(event) => updateCountLine(line.batchId, 'countedQuantity', event.target.value)} />
-                      </label>
-                      <label>Verified sellable quantity
-                        <input required type="number" min="0" max={line.countedQuantity || '0'} step="1" disabled={line.isExpired} value={line.countedSellableQuantity} onChange={(event) => updateCountLine(line.batchId, 'countedSellableQuantity', event.target.value)} />
-                      </label>
-                    </div>
-                  </fieldset>
-                ))}
-              </div>
-              <label className="inventory-count-reason">Reason for count / discrepancy
-                <textarea required minLength={3} maxLength={1000} rows={3} value={countReason} onChange={(event) => setCountReason(event.target.value)} />
-              </label>
-              <footer className="medicine-editor-actions">
-                <button type="button" className="quiet-action" disabled={countSaving} onClick={() => setCountMedicine(null)}>Cancel</button>
-                <button type="submit" className="accept-action" disabled={countSaving}>{countSaving ? 'Saving count…' : 'Save count session'}</button>
-              </footer>
-            </form>
-          </section>
+      <div className="o04-search-row">
+        <div className="o04-search">
+          <Search className="icon" />
+          <input type="search" placeholder="Search name, SKU or barcode" value={inventorySearch} onChange={(event) => setInventorySearch(event.target.value)} />
+          <button type="button" aria-label="Show category filter" aria-expanded={categoryFilterOpen} onClick={() => setCategoryFilterOpen((open) => !open)}>
+            <Settings className="icon" />
+          </button>
         </div>
-      )}
-      <div className="inventory-summary">
-        <div><span>Products</span><strong>{inventory.length}</strong></div>
-        <div><span>Low stock</span><strong>{inventory.filter((item) => item.availableQuantity > 0 && item.availableQuantity <= item.reorderLevel).length}</strong></div>
-        <div><span>Out of stock</span><strong>{inventory.filter((item) => item.availableQuantity === 0).length}</strong></div>
-        <div><span>Units on hand</span><strong>{inventory.reduce((sum, item) => sum + item.stock, 0).toLocaleString('en-IN')}</strong></div>
+        {categoryFilterOpen && (
+          <select aria-label="Filter inventory category" value={inventoryCategory} onChange={(event) => setInventoryCategory(event.target.value)}>
+            {inventoryCategories.map((category) => <option key={category}>{category}</option>)}
+          </select>
+        )}
       </div>
-      <div className="inventory-filter-bar">
-        <label><Search className="icon" /><input type="search" placeholder="Search name, SKU, batch or maker" value={inventorySearch} onChange={(event) => setInventorySearch(event.target.value)} /></label>
-        <select aria-label="Filter inventory category" value={inventoryCategory} onChange={(event) => setInventoryCategory(event.target.value)}>
-          {inventoryCategories.map((category) => <option key={category}>{category}</option>)}
-        </select>
-      </div>
-      <div className="pharmacy-card-list">
-        {visibleInventory.map((item) => (
-          <article className="pharmacy-data-card inventory-card" key={item.id}>
-            <div className="inventory-product-icon">
-              {item.imageUrl
-                ? <img src={productImageSource(item.imageUrl)} alt="" />
-                : <Pill className="icon" />}
-            </div>
-            <div className="inventory-main">
-              <div className="data-card-heading">
-                <div><h3>{item.name}</h3><p>{item.category} · {item.pack}{item.sku ? ` · ${item.sku}` : ''}</p></div>
-                <span className={item.availableQuantity === 0 ? 'danger-tag' : item.availableQuantity <= item.reorderLevel ? 'warning-tag' : 'status-pill'}>
-                  {item.availableQuantity === 0 ? (item.stock > 0 ? 'No sellable stock' : 'Out of stock') : item.availableQuantity <= item.reorderLevel ? 'Low stock' : 'In stock'}
+      <nav className="o04-filter-chips" aria-label="Filter medicine inventory">
+        {[
+          { label: 'All', value: null },
+          { label: 'Low stock', value: 'low-stock' },
+          { label: 'Expiring', value: 'expiring' },
+          { label: 'Inactive', value: 'inactive' },
+          ...(inventoryFilter === 'out-of-stock' ? [{ label: 'Out of stock', value: 'out-of-stock' }] : []),
+        ].map(({ label, value }) => (
+          <button
+            type="button"
+            key={value ?? 'all'}
+            className={(inventoryFilter ?? null) === value ? 'active' : ''}
+            aria-pressed={(inventoryFilter ?? null) === value}
+            onClick={() => setInventoryView(value)}
+          >
+            {label}
+          </button>
+        ))}
+      </nav>
+      <div className="o04-medicine-list">
+        {visibleInventory.map((item) => {
+          const sellableQuantity = item.available ? item.availableQuantity : 0
+          const status = !item.available ? 'Inactive'
+            : sellableQuantity === 0 ? 'Out of stock'
+              : sellableQuantity <= item.reorderLevel ? 'Low stock'
+                : 'Active'
+          return (
+            <article className={`o04-medicine-card${selectedInventoryItem?.id === item.id ? ' selected' : ''}`} key={item.id}>
+              <button
+                type="button"
+                className={`o04-medicine-row${selectedInventoryItem?.id === item.id ? ' selected' : ''}`}
+                aria-pressed={selectedInventoryItem?.id === item.id}
+                onClick={() => setSelectedInventoryItemId(item.id)}
+              >
+                <span className="o04-product-image">
+                  {item.imageUrl
+                    ? <img src={productImageSource(item.imageUrl)} alt="" />
+                    : <Pill className="icon" />}
                 </span>
-              </div>
-              <div className="inventory-details">
-                <span>₹{item.price.toLocaleString('en-IN')}</span>
-                <span>{item.stock} units on hand · {item.availableQuantity} sellable · Alert at {item.reorderLevel}</span>
-                <span>Exp. {item.expiry ? new Date(`${item.expiry.slice(0, 10)}T00:00:00`).toLocaleDateString('en-IN', { month: 'short', year: 'numeric' }) : 'Not set'}</span>
-              </div>
-              <div className="inventory-metadata-grid">
-                <span>Generic <strong>{item.genericName || '—'}</strong></span>
-                <span>Manufacturer <strong>{item.manufacturer || '—'}</strong></span>
-                <span>Batch <strong>{item.batchNumber || '—'}</strong></span>
-                <span>SKU / barcode <strong>{item.sku || '—'}</strong></span>
-                <span>Tax <strong>{item.gstRate}% · HSN {item.hsnCode || '—'}</strong></span>
-                <span>Prescription <strong>{item.prescriptionRequired ? 'Required' : 'Not required'}</strong></span>
-              </div>
-              {item.description && <p className="inventory-description">{item.description}</p>}
-              <div className="inventory-controls">
-                <div className="mini-quantity">
-                  <button aria-label={`Decrease ${item.name} stock`} disabled={item.stock === 0} onClick={() => void changeStock(item, -1)}><Minus className="icon" /></button>
-                  <span>{item.stock}</span>
-                  <button aria-label={`Increase ${item.name} stock`} onClick={() => void changeStock(item, 1)}><Plus className="icon" /></button>
-                </div>
-                <span className={`availability-label ${item.availableQuantity === 0 ? 'unavailable' : ''}`}>
-                  <CircleCheck className="icon" /> {item.availableQuantity > 0 ? `${item.availableQuantity} sellable` : 'Unavailable for sale'}
+                <span className="o04-product-info">
+                  <span className="o04-product-heading">
+                    <strong>{item.name}</strong>
+                    <b>₹{item.price.toLocaleString('en-IN')}</b>
+                  </span>
+                  <span className="o04-product-metadata">
+                    {item.sku ? `SKU ${item.sku}` : 'SKU not set'} · {sellableQuantity} sellable
+                  </span>
                 </span>
-                <div className="owner-item-actions">
-                  <button type="button" className="quiet-action" onClick={() => void toggleBatchHistory(item)} aria-expanded={expandedBatchMedicineId === item.id}>Batches</button>
-                  <button type="button" className="quiet-action" onClick={() => openStockReceipt(item)}><Plus className="icon" /> Receive stock</button>
-                  <button type="button" className="quiet-action" aria-label={`Edit ${item.name}`} onClick={() => startEdit(item)}><Pencil className="icon" /> Edit</button>
-                  <button type="button" className="quiet-action danger-action" aria-label={`Archive ${item.name}`} onClick={() => void removeMedicine(item)}><Trash2 className="icon" /> Archive</button>
-                </div>
-              </div>
+                <span className={`o04-status-badge ${status.toLowerCase().replace(' ', '-')}`}>{status}</span>
+              </button>
               {expandedBatchMedicineId === item.id && (
                 <section className="inventory-batch-panel" aria-label={`${item.name} batch history`}>
                   <div className="inventory-batch-heading">
                     <h4>Batch history</h4>
-                    <button type="button" className="quiet-action" disabled={!batchRecords[item.id]?.length || batchLoadingMedicineId === item.id} onClick={() => startInventoryCount(item)}>Start count session</button>
+                    <button type="button" className="quiet-action" disabled={!batchRecords[item.id]?.length || batchLoadingMedicineId === item.id} onClick={() => openStockAdjustment(item, 'count')}>Start count session</button>
                   </div>
                   {batchLoadingMedicineId === item.id && <p className="inventory-note">Loading batches…</p>}
                   {batchLoadError?.medicineId === item.id && <p className="owner-form-error" role="alert">{batchLoadError.message}</p>}
@@ -12805,27 +16399,414 @@ function PharmacyMedicinesScreen({ onCatalogChange, token }: { onCatalogChange: 
                   )}
                 </section>
               )}
-            </div>
-          </article>
-        ))}
+            </article>
+          )
+        })}
         {loading && <div className="empty-state-card compact-empty">Loading inventory…</div>}
-        {!loading && inventory.length === 0 && <div className="empty-state-card compact-empty">No active medicines yet. Add your first product to start managing stock.</div>}
+        {!loading && inventory.length === 0 && <div className="empty-state-card compact-empty">No medicines yet. Add your first product to start managing stock.</div>}
         {!loading && alertFilterLoading && <div className="empty-state-card compact-empty">Loading filtered inventory…</div>}
-        {!loading && !alertFilterLoading && inventory.length > 0 && visibleInventory.length === 0 && <div className="empty-state-card compact-empty">No inventory records match those filters.</div>}
+        {!loading && !alertFilterLoading && inventory.length > 0 && visibleInventory.length === 0 && <div className="empty-state-card compact-empty">No medicines match this search or filter.</div>}
       </div>
-      <section className="stock-movement-panel inventory-movement-panel">
-        <div className="pharmacy-page-heading"><div><h3>Recent stock movement</h3><p>Receipts, adjustments and order deductions for this pharmacy.</p></div></div>
-        {movements.length ? <div className="stock-movement-list">{movements.slice(0, 8).map((movement) => (
-          <article key={movement.id}>
-            <span className={movement.quantityChange < 0 ? 'stock-movement-icon decrease' : 'stock-movement-icon'}>{movement.quantityChange < 0 ? <Minus className="icon" /> : <Plus className="icon" />}</span>
-            <div><strong>{movement.medicineName}</strong><small>{movement.note || movement.type} · {movement.actorName || movement.actorEmail || 'actor not recorded'} · {new Date(movement.createdAt).toLocaleString()}</small></div>
-            <b className={movement.quantityChange < 0 ? 'decrease' : ''}>{movement.quantityChange > 0 ? '+' : ''}{movement.quantityChange}</b>
-          </article>
-        ))}</div> : <p className="inventory-note">Stock adjustments and order activity will appear here.</p>}
-      </section>
+      {selectedInventoryItem && (
+        <footer className="o04-selected-actions">
+          <p>Selected medicine <strong>{selectedInventoryItem.name}</strong></p>
+          <div>
+            <button type="button" className="o04-secondary-action" onClick={() => startEdit(selectedInventoryItem)}><Pencil className="icon" /> Edit medicine</button>
+            <button type="button" className="o04-primary-action" onClick={() => void openStockAdjustment(selectedInventoryItem)}><ClipboardList className="icon" /> Stock adjustment</button>
+          </div>
+        </footer>
+      )}
+      {showStockMovements && (
+        <section className="stock-movement-panel inventory-movement-panel">
+          <div className="pharmacy-page-heading"><div><h3>Recent stock movement</h3><p>Receipts, adjustments and order deductions for this pharmacy.</p></div></div>
+          {movements.length ? <div className="stock-movement-list">{movements.slice(0, 8).map((movement) => (
+            <article key={movement.id}>
+              <span className={movement.quantityChange < 0 ? 'stock-movement-icon decrease' : 'stock-movement-icon'}>{movement.quantityChange < 0 ? <Minus className="icon" /> : <Plus className="icon" />}</span>
+              <div><strong>{movement.medicineName}</strong><small>{movement.note || movement.type} · {movement.actorName || movement.actorEmail || 'actor not recorded'} · {new Date(movement.createdAt).toLocaleString()}</small></div>
+              <b className={movement.quantityChange < 0 ? 'decrease' : ''}>{movement.quantityChange > 0 ? '+' : ''}{movement.quantityChange}</b>
+            </article>
+          ))}</div> : <p className="inventory-note">Stock adjustments and order activity will appear here.</p>}
+        </section>
+      )}
+      {batchScreenActive && (
+        <section className="o06-batches-screen" aria-labelledby="o06-batches-title">
+          <header className="o06-batches-header">
+            <button type="button" className="o06-back-button" aria-label="Back to medicine inventory" onClick={closeBatchScreen}>
+              <ArrowLeft className="icon" />
+            </button>
+            <div>
+              <span>PHARMACY WORKSPACE</span>
+              <h2 id="o06-batches-title">Stock batches</h2>
+              <p>Batch-level stock and expiry</p>
+            </div>
+          </header>
+          {loading ? (
+            <p className="inventory-note" role="status">Loading medicine inventory…</p>
+          ) : error ? (
+            <p className="owner-form-error" role="alert">{error}</p>
+          ) : !batchScreenMedicineId ? (
+            <p className="owner-form-error" role="alert">This batch page needs a valid medicine selection.</p>
+          ) : !batchScreenMedicine ? (
+            <p className="inventory-note" role="status">This medicine was not found in your pharmacy inventory.</p>
+          ) : (
+            <>
+              <article className="o06-product-card">
+                <span className="o06-product-image">
+                  {batchScreenMedicine.imageUrl
+                    ? <img src={productImageSource(batchScreenMedicine.imageUrl)} alt="" />
+                    : <Pill className="icon" aria-hidden="true" />}
+                </span>
+                <span className="o06-product-copy">
+                  <strong>{batchScreenMedicine.name}</strong>
+                  <small>
+                    {batchScreenRecordsLoaded ? `${batchScreenSellableTotal} sellable units`
+                      : batchScreenHasError ? 'Batch stock unavailable' : 'Loading batch stock…'}
+                  </small>
+                </span>
+                <span className={`o06-active-badge${batchScreenMedicine.available ? '' : ' inactive'}`}>
+                  {batchScreenMedicine.available ? 'Active' : 'Inactive'}
+                </span>
+              </article>
+              <div className="o06-batch-heading">
+                <h3>Batch stock</h3>
+                {batchScreenRecordsLoaded && !batchLoadError && (
+                  <span>{batchScreenPhysicalTotal} physical · {batchScreenSellableTotal} sellable</span>
+                )}
+              </div>
+              {(batchLoadingMedicineId === batchScreenMedicine.id || (!batchScreenRecordsLoaded && !batchScreenHasError)) && (
+                <p className="inventory-note" role="status">Loading batch records…</p>
+              )}
+              {batchLoadError?.medicineId === batchScreenMedicine.id && (
+                <div className="o06-batch-error" role="alert">
+                  <p>{batchLoadError.message}</p>
+                  <button type="button" className="o06-secondary-action" onClick={() => void loadBatchRecords(batchScreenMedicine)}>Retry</button>
+                </div>
+              )}
+              {batchScreenRecordsLoaded && batchLoadingMedicineId !== batchScreenMedicine.id && batchLoadError?.medicineId !== batchScreenMedicine.id && (
+                batchScreenRecords.length > 0 ? (
+                  <div className="o06-batch-list" aria-label={`${batchScreenMedicine.name} physical batches`}>
+                    {batchScreenRecords.map((batch) => {
+                      const excludedQuantity = Math.max(0, batch.quantityRemaining - batch.sellableQuantity)
+                      const status = batch.isExpired ? 'Expired · excluded from sales'
+                        : batch.sellableQuantity > 0
+                          ? excludedQuantity > 0 ? `${excludedQuantity} blocked` : 'Sellable'
+                          : 'No sellable units'
+                      return (
+                        <article className={`o06-batch-row${batch.sellableQuantity === 0 ? ' unavailable' : ''}`} key={batch.id}>
+                          <span className="o06-batch-icon"><Package className="icon" aria-hidden="true" /></span>
+                          <span className="o06-batch-copy">
+                            <strong>Batch {batch.batchNumber}</strong>
+                            <small>
+                              Expiry: {batch.expiryDate ? new Date(`${batch.expiryDate}T00:00:00`).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : 'Not recorded'}
+                              {' · '}Cost ₹{batch.purchasePrice.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                            </small>
+                            <small>{status}</small>
+                          </span>
+                          <span className="o06-batch-quantity">
+                            <strong>{batch.quantityRemaining} units</strong>
+                            <small>{batch.sellableQuantity} sellable</small>
+                          </span>
+                        </article>
+                      )
+                    })}
+                  </div>
+                ) : (
+                  <p className="o06-no-batches">No physical batches recorded yet. Receive stock to add the first batch.</p>
+                )
+              )}
+              <p className="o06-fefo-note">
+                <ShieldCheck className="icon" aria-hidden="true" />
+                Eligible inventory is allocated by expiry order. Expired and unsellable quantities are excluded.
+              </p>
+              {!batchScreenMedicine.available && (
+                <p className="inventory-note">Reactivate this listing before receiving stock or adjusting its batches.</p>
+              )}
+              <footer className="o06-batch-actions">
+                <button
+                  type="button"
+                  className="o06-primary-action"
+                  disabled={!batchScreenMedicine.available}
+                  onClick={() => openStockReceipt(batchScreenMedicine)}
+                >
+                  <Plus className="icon" /> Receive stock
+                </button>
+                <button
+                  type="button"
+                  className="o06-secondary-action"
+                  disabled={!batchScreenMedicine.available || batchScreenRecords.length === 0 || batchLoadingMedicineId === batchScreenMedicine.id}
+                  onClick={() => void openStockAdjustment(batchScreenMedicine)}
+                >
+                  <ClipboardList className="icon" /> Adjust / count
+                </button>
+              </footer>
+            </>
+          )}
+        </section>
+      )}
     </section>
   )
 }
 
+function PharmacyInventoryAdjustmentScreen({
+  token,
+  medicines,
+  inventoryLoading,
+  inventoryError,
+  initialMedicineId,
+  initialMode,
+  onCancel,
+  onSaved,
+}: {
+  token: string
+  medicines: InventoryRecord[]
+  inventoryLoading: boolean
+  inventoryError: string
+  initialMedicineId: number | null
+  initialMode: 'adjustment' | 'count'
+  onCancel: () => void
+  onSaved: (medicineId: number, mode: 'adjustment' | 'count', sessionId: string, authorizer: string) => Promise<void>
+}) {
+  const [medicineId, setMedicineId] = useState(initialMedicineId)
+  const [batches, setBatches] = useState<InventoryBatch[]>([])
+  const [batchId, setBatchId] = useState<number | null>(null)
+  const [mode, setMode] = useState<'adjustment' | 'count'>(initialMode)
+  const [direction, setDirection] = useState<'increase' | 'decrease'>('decrease')
+  const [stockCondition, setStockCondition] = useState<'sellable' | 'non_sellable'>('sellable')
+  const [quantity, setQuantity] = useState('')
+  const [countedQuantity, setCountedQuantity] = useState('')
+  const [countedSellableQuantity, setCountedSellableQuantity] = useState('')
+  const [reason, setReason] = useState('')
+  const [auditNote, setAuditNote] = useState('')
+  const [loadingBatches, setLoadingBatches] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+
+  const availableMedicines = medicines.filter((medicine) => medicine.available)
+  const selectedMedicine = availableMedicines.find((medicine) => medicine.id === medicineId) ?? null
+  const selectedBatch = batches.find((batch) => batch.id === batchId) ?? null
+
+  useEffect(() => {
+    if (inventoryLoading) return
+    const firstAvailableMedicine = medicines.find((medicine) => medicine.available)
+    if (!firstAvailableMedicine) return
+    if (medicineId === null || !medicines.some((medicine) => medicine.id === medicineId && medicine.available)) {
+      setMedicineId(firstAvailableMedicine.id)
+    }
+  }, [inventoryLoading, medicines, medicineId])
+
+  useEffect(() => {
+    if (!selectedMedicine) {
+      setBatches([])
+      setBatchId(null)
+      setError('')
+      return
+    }
+
+    let cancelled = false
+    const loadBatches = async () => {
+      setLoadingBatches(true)
+      setError('')
+      setBatches([])
+      setBatchId(null)
+      try {
+        const response = await ownerApiFetch(`/api/owner/medicines/${selectedMedicine.id}/batches`, token)
+        const result = await response.json() as InventoryBatch[] | { error?: string }
+        if (!response.ok || !Array.isArray(result)) {
+          throw new Error(!Array.isArray(result) && result.error ? result.error : 'Could not load this medicine’s batches.')
+        }
+        if (!cancelled) {
+          setBatches(result)
+          setBatchId(result[0]?.id ?? null)
+        }
+      } catch (requestError) {
+        if (!cancelled) setError(requestError instanceof Error ? requestError.message : 'Could not load this medicine’s batches.')
+      } finally {
+        if (!cancelled) setLoadingBatches(false)
+      }
+    }
+    void loadBatches()
+    return () => { cancelled = true }
+  }, [selectedMedicine, token])
+
+  useEffect(() => {
+    if (!selectedBatch) return
+    setCountedQuantity(String(selectedBatch.quantityRemaining))
+    setCountedSellableQuantity(String(selectedBatch.sellableQuantity))
+    setStockCondition(selectedBatch.isExpired ? 'non_sellable' : 'sellable')
+    setQuantity('')
+  }, [selectedBatch])
+
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!selectedMedicine || !selectedBatch) {
+      setError('Choose a medicine and batch before saving.')
+      return
+    }
+    if (!reason) {
+      setError('Choose a reason for this stock change.')
+      return
+    }
+    const note = auditNote.trim()
+    if (note.length < 3 || note.length > 900) {
+      setError('Add an audit note between 3 and 900 characters.')
+      return
+    }
+    const quantityNumber = Number(quantity)
+    const countedNumber = Number(countedQuantity)
+    const sellableNumber = Number(countedSellableQuantity)
+    if (mode === 'adjustment' && (!Number.isSafeInteger(quantityNumber) || quantityNumber < 1 || quantityNumber > 2147483647)) {
+      setError('Adjustment quantity must be a positive whole number.')
+      return
+    }
+    if (mode === 'count' && (
+      !Number.isSafeInteger(countedNumber) || countedNumber < 0 || countedNumber > 2147483647 ||
+      !Number.isSafeInteger(sellableNumber) || sellableNumber < 0 || sellableNumber > countedNumber
+    )) {
+      setError('Physical and sellable counted quantities must be valid whole numbers.')
+      return
+    }
+    if (mode === 'count' && selectedBatch.isExpired && sellableNumber > 0) {
+      setError('Expired inventory cannot be counted as sellable.')
+      return
+    }
+
+    setSaving(true)
+    setError('')
+    try {
+      const response = await ownerApiFetch('/api/owner/inventory-audits', token, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode,
+          reason: `${reason}: ${note}`,
+          items: [{
+            medicineId: selectedMedicine.id,
+            batchId: selectedBatch.id,
+            ...(mode === 'adjustment'
+              ? { quantity: quantityNumber, direction, stockCondition }
+              : { countedQuantity: countedNumber, countedSellableQuantity: sellableNumber }),
+          }],
+        }),
+      })
+      const result = await response.json() as { error?: string; sessionId?: string; authorizer?: string }
+      if (!response.ok || !result.sessionId) throw new Error(result.error || 'Could not save this inventory audit.')
+      await onSaved(selectedMedicine.id, mode, result.sessionId, result.authorizer || 'the signed-in staff member')
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Could not save this inventory audit.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <section className="o25-adjustment-screen" aria-labelledby="o25-adjustment-title">
+      <header className="o25-adjustment-header">
+        <button type="button" className="o25-back-button" onClick={onCancel} aria-label="Return to inventory">
+          <ArrowLeft className="icon" />
+        </button>
+        <div><span>PHARMACY WORKSPACE</span><h2 id="o25-adjustment-title">Inventory adjustment</h2></div>
+      </header>
+      {inventoryLoading ? <p className="inventory-note" role="status">Loading pharmacy inventory…</p> : inventoryError ? (
+        <p className="owner-form-error" role="alert">{inventoryError}</p>
+      ) : availableMedicines.length === 0 ? (
+        <p className="inventory-note">No active medicines are available for stock adjustment.</p>
+      ) : (
+        <form className="o25-adjustment-form" onSubmit={(event) => void submit(event)}>
+          <label>Medicine
+            <select required value={medicineId ?? ''} onChange={(event) => setMedicineId(Number(event.target.value))}>
+              <option value="" disabled>Choose medicine</option>
+              {availableMedicines.map((medicine) => <option key={medicine.id} value={medicine.id}>{medicine.name}</option>)}
+            </select>
+          </label>
+          <label>Batch
+            <select required value={batchId ?? ''} disabled={loadingBatches || batches.length === 0} onChange={(event) => setBatchId(Number(event.target.value))}>
+              <option value="" disabled>{loadingBatches ? 'Loading batches…' : 'Choose batch'}</option>
+              {batches.map((batch) => (
+                <option key={batch.id} value={batch.id}>
+                  {batch.batchNumber}{batch.isExpired ? ' · Expired' : ''} · {batch.sellableQuantity} sellable · {batch.quantityRemaining - batch.sellableQuantity} non-sellable
+                </option>
+              ))}
+            </select>
+          </label>
+          {loadingBatches && <p className="inventory-note" role="status">Loading batch records…</p>}
+          {!loadingBatches && selectedMedicine && batches.length === 0 && !error && (
+            <p className="inventory-note">This medicine has no recorded batches. Receive a batch before changing inventory.</p>
+          )}
+          {selectedBatch && (
+            <>
+              <div className="o25-mode-tabs" role="tablist" aria-label="Inventory operation">
+                <button type="button" role="tab" aria-selected={mode === 'adjustment'} className={mode === 'adjustment' ? 'active' : ''} onClick={() => setMode('adjustment')}>Adjust</button>
+                <button type="button" role="tab" aria-selected={mode === 'count'} className={mode === 'count' ? 'active' : ''} onClick={() => setMode('count')}>Stock count</button>
+              </div>
+              <p className="o25-current-stock">
+                System quantity: <strong>{selectedBatch.quantityRemaining} physical</strong> · <strong>{selectedBatch.sellableQuantity} sellable</strong>
+                {selectedBatch.isExpired && <span> · Expired; not sellable</span>}
+              </p>
+              {mode === 'adjustment' ? (
+                <>
+                  <label>Adjustment quantity
+                    <input required type="number" min="1" max="2147483647" step="1" value={quantity} onChange={(event) => setQuantity(event.target.value)} placeholder="Enter whole units" />
+                  </label>
+                  <label>Direction
+                    <select value={direction} onChange={(event) => setDirection(event.target.value as typeof direction)}>
+                      <option value="increase">Add quantity</option>
+                      <option value="decrease">Remove quantity</option>
+                    </select>
+                  </label>
+                  <label>Stock condition
+                    <select value={stockCondition} onChange={(event) => setStockCondition(event.target.value as typeof stockCondition)}>
+                      <option value="sellable" disabled={selectedBatch.isExpired}>Sellable</option>
+                      <option value="non_sellable">Damaged / expired / blocked</option>
+                    </select>
+                  </label>
+                </>
+              ) : (
+                <>
+                  <label>Counted physical quantity
+                    <input required type="number" min="0" max="2147483647" step="1" value={countedQuantity} onChange={(event) => {
+                      const value = event.target.value
+                      setCountedQuantity(value)
+                      const nextPhysical = Number(value)
+                      if (Number.isSafeInteger(nextPhysical)) {
+                        setCountedSellableQuantity((current) => String(Math.min(Number(current), nextPhysical)))
+                      }
+                    }} placeholder="Enter counted units" />
+                  </label>
+                  <label>Verified sellable quantity
+                    <input required type="number" min="0" max={countedQuantity || '0'} step="1" disabled={selectedBatch.isExpired} value={selectedBatch.isExpired ? '0' : countedSellableQuantity} onChange={(event) => setCountedSellableQuantity(event.target.value)} />
+                  </label>
+                </>
+              )}
+              <label>Reason
+                <select required value={reason} onChange={(event) => {
+                  setReason(event.target.value)
+                  if (['Damaged stock', 'Expired stock'].includes(event.target.value)) setStockCondition('non_sellable')
+                }}>
+                  <option value="" disabled>Select reason</option>
+                  <option>Physical count discrepancy</option>
+                  <option>Damaged stock</option>
+                  <option>Expired stock</option>
+                  <option>Stock record correction</option>
+                  <option>Other</option>
+                </select>
+              </label>
+              <label>Audit note
+                <textarea required minLength={3} maxLength={900} rows={3} value={auditNote} onChange={(event) => setAuditNote(event.target.value)} placeholder="Explain the stock change" />
+              </label>
+              <p className="o25-audit-warning" role="note">All changes are recorded with the signed-in staff member. Damaged, blocked, and expired units remain excluded from sellable stock.</p>
+            </>
+          )}
+          {error && <p className="owner-form-error" role="alert">{error}</p>}
+          <footer className="o25-adjustment-actions">
+            <button type="button" className="quiet-action" disabled={saving} onClick={onCancel}>Cancel</button>
+            <button type="submit" className="accept-action" disabled={saving || loadingBatches || !selectedBatch}>
+              {saving ? 'Saving audit…' : mode === 'count' ? 'Save audited count' : 'Save audited adjustment'}
+            </button>
+          </footer>
+        </form>
+      )}
+    </section>
+  )
+}
 
 export default App

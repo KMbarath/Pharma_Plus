@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict'
+import { mkdtemp, readdir, rm, stat } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import { createObjectStorage } from './object-storage.mjs'
 
@@ -61,4 +64,59 @@ test('object storage rejects unsafe keys before issuing S3 requests', async () =
   await assert.rejects(storage.get('private//file'), /key is invalid/)
   await assert.rejects(storage.put('private/file', Buffer.alloc(0)), /non-empty Buffer/)
   assert.equal(requests, 0)
+})
+
+test('explicit local object storage is isolated, private, and supports CRUD', async (t) => {
+  const temporaryDirectory = await mkdtemp(join(tmpdir(), 'pharma-local-storage-'))
+  t.after(() => rm(temporaryDirectory, { recursive: true, force: true }))
+  const directory = join(temporaryDirectory, 'objects')
+  const storage = createObjectStorage({
+    env: { PHARMA_LOCAL_OBJECT_STORAGE_DIR: directory },
+  })
+
+  await storage.checkReady()
+  await storage.put('verification/00000000-0000-4000-8000-000000000000.bin', Buffer.from('encrypted'))
+
+  assert.equal((await storage.get('verification/00000000-0000-4000-8000-000000000000.bin')).toString(), 'encrypted')
+  assert.equal((await stat(directory)).mode & 0o777, 0o700)
+  const [storedFile] = await readdir(directory)
+  assert.equal((await stat(join(directory, storedFile))).mode & 0o777, 0o600)
+  await assert.rejects(
+    storage.put('verification/00000000-0000-4000-8000-000000000000.bin', Buffer.from('duplicate')),
+    { code: 'EEXIST' },
+  )
+  await storage.delete('verification/00000000-0000-4000-8000-000000000000.bin')
+  await storage.delete('verification/00000000-0000-4000-8000-000000000000.bin')
+  await assert.rejects(storage.get('verification/00000000-0000-4000-8000-000000000000.bin'), { code: 'ENOENT' })
+})
+
+test('local object storage rejects ambiguous, production, relative, and in-repository configuration', () => {
+  assert.throws(
+    () => createObjectStorage({
+      env: {
+        NODE_ENV: 'production',
+        PHARMA_LOCAL_OBJECT_STORAGE_DIR: '/tmp/pharma-storage',
+      },
+    }),
+    /only outside production/,
+  )
+  assert.throws(
+    () => createObjectStorage({
+      env: {
+        PHARMA_LOCAL_OBJECT_STORAGE_DIR: '/tmp/pharma-storage',
+        AWS_ACCESS_KEY_ID: 'test-access-key',
+      },
+    }),
+    /Configure local or S3/,
+  )
+  assert.throws(
+    () => createObjectStorage({ env: { PHARMA_LOCAL_OBJECT_STORAGE_DIR: 'relative-storage' } }),
+    /absolute path/,
+  )
+  assert.throws(
+    () => createObjectStorage({
+      env: { PHARMA_LOCAL_OBJECT_STORAGE_DIR: new URL('../.test-storage', import.meta.url).pathname },
+    }),
+    /outside the application repository/,
+  )
 })
