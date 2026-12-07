@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type
 import { createPortal } from 'react-dom'
 import { motion, useReducedMotion } from 'framer-motion'
 import ArrowLeft from 'lucide-react/icons/arrow-left'
+import ArrowLeftRight from 'lucide-react/icons/arrow-left-right'
 import ArrowUpRight from 'lucide-react/icons/arrow-up-right'
 import BadgeAlert from 'lucide-react/icons/badge-alert'
 import Bell from 'lucide-react/icons/bell'
@@ -50,6 +51,8 @@ import Store from 'lucide-react/icons/store'
 import Tag from 'lucide-react/icons/tag'
 import type { LucideIcon } from 'lucide-react'
 import { BrowserRouter, Navigate, NavLink, Route, Routes, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { Capacitor, type PluginListenerHandle } from '@capacitor/core'
+import { PushNotifications } from '@capacitor/push-notifications'
 import { customerText, supportedCustomerLocales, type CustomerLocale } from './i18n'
 import type { OwnerSalesPoint } from './OwnerSalesChart'
 import './ReferenceDesign.css'
@@ -98,6 +101,7 @@ type InventoryRecord = {
   id: number
   pharmacyId: number
   pharmacyName: string
+  catalogueProductId?: number | null
   name: string
   brandName: string | null
   strength: string | null
@@ -109,6 +113,7 @@ type InventoryRecord = {
   category: string
   pack: string
   price: number
+  mrp: number | null
   stock: number
   availableQuantity: number
   availableStock?: number
@@ -117,6 +122,8 @@ type InventoryRecord = {
   nextBatchExpiry?: string | null
   sku: string | null
   genericName: string | null
+  composition: string | null
+  barcode: string | null
   manufacturer: string | null
   batchNumber: string | null
   gstRate: number
@@ -153,6 +160,7 @@ type InventoryBatch = {
   quantityBlocked: number
   sellableQuantity: number
   purchasePrice: number
+  manufacturingDate: string | null
   expiryDate: string | null
   receivedAt: string
   isExpired: boolean
@@ -404,6 +412,7 @@ type OwnerDiscount = {
 }
 
 type MedicineForm = {
+  catalogueProductId: number | null
   name: string
   brandName: string
   category: string
@@ -418,7 +427,12 @@ type MedicineForm = {
   expiry: string
   sku: string
   genericName: string
+  composition: string
   manufacturer: string
+  barcode: string
+  mrp: string
+  purchasePrice: string
+  manufacturingDate: string
   batchNumber: string
   gstRate: string
   hsnCode: string
@@ -432,6 +446,7 @@ type StockReceiptForm = {
   batchNumber: string
   quantityReceived: string
   purchasePrice: string
+  manufacturingDate: string
   expiryDate: string
 }
 
@@ -885,6 +900,20 @@ const customerTextScaleOptions = [
   { label: 'Extra large', value: 1.2 },
 ] as const
 
+const ownerTextScaleOptions = [
+  { label: 'Small', value: 0.9 },
+  { label: 'Medium', value: 1 },
+  { label: 'Large', value: 1.1 },
+] as const
+
+type OwnerAppearance = 'system' | 'light' | 'dark'
+
+const ownerAppearanceOptions: Array<{ label: string; value: OwnerAppearance }> = [
+  { label: 'System', value: 'system' },
+  { label: 'Light', value: 'light' },
+  { label: 'Dark', value: 'dark' },
+]
+
 type CustomerMedicineReminder = {
   id: number
   medicineId: number
@@ -1182,6 +1211,68 @@ function useRetryingPolling(load: () => Promise<boolean>, enabled = true) {
   }, [enabled, load])
 }
 
+function useLiveNotificationUpdates(
+  path: string,
+  token: string,
+  fetcher: typeof authenticatedApiFetch,
+  onUpdate: () => void,
+  enabled = true,
+) {
+  const onUpdateRef = useRef(onUpdate)
+  useEffect(() => {
+    onUpdateRef.current = onUpdate
+  }, [onUpdate])
+
+  useEffect(() => {
+    if (!enabled) return
+    let cancelled = false
+    let retryTimer = 0
+    let retryDelay = 1000
+    let controller: AbortController | null = null
+
+    const connect = async () => {
+      controller = new AbortController()
+      try {
+        const response = await fetcher(path, token, {
+          headers: { Accept: 'text/event-stream' },
+          signal: controller.signal,
+        })
+        if (!response.ok || !response.body) throw new Error('Notification event stream is unavailable.')
+        const reader = response.body.getReader()
+        const decoder = new TextDecoder()
+        let buffer = ''
+        while (!cancelled) {
+          const { value, done } = await reader.read()
+          if (done) break
+          buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n')
+          const events = buffer.split('\n\n')
+          buffer = events.pop() ?? ''
+          for (const event of events) {
+            const eventName = event.split('\n').find((line) => line.startsWith('event:'))?.slice(6).trim()
+            if (eventName === 'ready' || eventName === 'notifications_changed') {
+              onUpdateRef.current()
+            }
+          }
+        }
+        if (!cancelled) retryDelay = 1000
+      } catch {
+        if (cancelled || controller.signal.aborted) return
+      }
+      if (!cancelled) {
+        retryTimer = window.setTimeout(() => void connect(), retryDelay)
+        retryDelay = Math.min(retryDelay * 2, 30000)
+      }
+    }
+
+    void connect()
+    return () => {
+      cancelled = true
+      window.clearTimeout(retryTimer)
+      controller?.abort()
+    }
+  }, [enabled, fetcher, path, token])
+}
+
 function useUnreadNotificationCount(
   path: string,
   token: string,
@@ -1203,11 +1294,174 @@ function useUnreadNotificationCount(
       return false
     }
   }, [fetcher, path, token])
+  useLiveNotificationUpdates(`${path}/stream`, token, fetcher, () => { void loadUnreadCount() }, enabled)
   useRetryingPolling(loadUnreadCount, enabled)
   return { unreadCount, error }
 }
 
+const nativePushDeviceStorageKey = 'pharma-plus-push-device-instance'
+
+function getNativePushDeviceInstanceId() {
+  const saved = localStorage.getItem(nativePushDeviceStorageKey)
+  if (saved && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(saved)) {
+    return saved
+  }
+  const created = crypto.randomUUID()
+  localStorage.setItem(nativePushDeviceStorageKey, created)
+  return created
+}
+
+function useNativePushNotifications(
+  session: AccountSession | null,
+  navigate: ReturnType<typeof useNavigate>,
+) {
+  const isNative = Capacitor.isNativePlatform()
+  const [status, setStatus] = useState<'unavailable' | 'disabled' | 'requesting' | 'enabled' | 'denied'>(
+    isNative ? 'disabled' : 'unavailable',
+  )
+  const [error, setError] = useState('')
+  const listenerSetup = useRef<Promise<void> | null>(null)
+
+  useEffect(() => {
+    if (!isNative || !session || session.user.role === 'admin') {
+      listenerSetup.current = null
+      return
+    }
+    let active = true
+    const owner = session.user.role !== 'customer'
+    const endpoint = owner ? '/api/owner/notifications' : '/api/me/notifications'
+    const fetcher = owner ? ownerApiFetch : authenticatedApiFetch
+    const handles: PluginListenerHandle[] = []
+    setStatus('disabled')
+    setError('')
+    const setup = Promise.all([
+      PushNotifications.addListener('registration', ({ value }) => {
+        if (!active) return
+        void (async () => {
+          try {
+            const pushEndpoint = owner ? '/api/owner/push-devices' : '/api/me/push-devices'
+            const response = await authenticatedApiFetch(pushEndpoint, session.token, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                platform: Capacitor.getPlatform(),
+                token: value,
+                deviceInstanceId: getNativePushDeviceInstanceId(),
+              }),
+            })
+            const result = await response.json() as { error?: string }
+            if (!response.ok) throw new Error(result.error || 'Could not register this device for push notifications.')
+            if (active) {
+              setStatus('enabled')
+              setError('')
+            }
+          } catch (requestError) {
+            if (active) {
+              setStatus('disabled')
+              setError(requestError instanceof Error
+                ? requestError.message
+                : 'Could not register this device for push notifications.')
+            }
+          }
+        })()
+      }),
+      PushNotifications.addListener('registrationError', () => {
+        if (active) {
+          setStatus('disabled')
+          setError('Native push registration failed. Check the platform push configuration and try again.')
+        }
+      }),
+      PushNotifications.addListener('pushNotificationReceived', () => {
+        if (active) window.dispatchEvent(new Event('pharma:push-notification'))
+      }),
+      PushNotifications.addListener('pushNotificationActionPerformed', ({ notification }) => {
+        if (!active) return
+        void (async () => {
+          const fallback = owner ? '/dashboard/notifications' : '/notifications'
+          const notificationId = Number(notification.data?.notificationId)
+          if (!Number.isSafeInteger(notificationId) || notificationId < 1) {
+            navigate(fallback)
+            return
+          }
+          try {
+            const listResponse = await fetcher(endpoint, session.token)
+            const result = await listResponse.json() as { notifications?: OrderNotification[] }
+            if (!listResponse.ok || !Array.isArray(result.notifications)) throw new Error('Notification could not be opened.')
+            const item = result.notifications.find((entry) => entry.id === notificationId)
+            if (!item) {
+              navigate(fallback)
+              return
+            }
+            await fetcher(`${endpoint}/${item.id}`, session.token, {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ isRead: true }),
+            })
+            const target = item.referenceType === 'sales_order'
+              ? owner ? `/dashboard/orders/${item.referenceId}` : `/orders/${item.referenceId}/progress`
+              : item.referenceType === 'medicine_enquiry'
+                ? owner ? `/dashboard/medicine-enquiries/${item.referenceId}` : `/medicine-enquiries/${item.referenceId}`
+                : !owner && item.referenceType === 'medicine' ? `/product/${item.referenceId}` : fallback
+            if (active) navigate(target)
+          } catch {
+            if (active) navigate(fallback)
+          }
+        })()
+      }),
+    ]).then((registered) => {
+      if (!active) {
+        registered.forEach((handle) => void handle.remove())
+        return
+      }
+      handles.push(...registered)
+    }).catch(() => {
+      if (active) setError('Native push listeners could not be initialized.')
+    })
+    listenerSetup.current = setup
+    void setup.then(async () => {
+      if (!active) return
+      const permission = await PushNotifications.checkPermissions()
+      if (active && permission.receive === 'granted') {
+        setStatus('requesting')
+        await PushNotifications.register()
+      }
+    }).catch(() => {
+      if (active) setError('Push permission or registration status could not be checked.')
+    })
+    return () => {
+      active = false
+      void setup.finally(() => handles.forEach((handle) => void handle.remove()))
+      listenerSetup.current = null
+    }
+  }, [isNative, navigate, session])
+
+  const enablePush = useCallback(async () => {
+    if (!isNative || !session || session.user.role === 'admin') return
+    setStatus('requesting')
+    setError('')
+    try {
+      await listenerSetup.current
+      const current = await PushNotifications.checkPermissions()
+      const permission = current.receive === 'granted' ? current : await PushNotifications.requestPermissions()
+      if (permission.receive !== 'granted') {
+        setStatus('denied')
+        setError('Notification permission was not granted. Change it in your device settings to enable push.')
+        return
+      }
+      await PushNotifications.register()
+    } catch (requestError) {
+      setStatus('disabled')
+      setError(requestError instanceof Error
+        ? requestError.message
+        : 'Could not enable push notifications.')
+    }
+  }, [isNative, session])
+
+  return { isNative, status, error, enablePush }
+}
+
 const emptyMedicineForm = (): MedicineForm => ({
+  catalogueProductId: null,
   name: '',
   brandName: '',
   category: '',
@@ -1222,7 +1476,12 @@ const emptyMedicineForm = (): MedicineForm => ({
   expiry: '',
   sku: '',
   genericName: '',
+  composition: '',
   manufacturer: '',
+  barcode: '',
+  mrp: '',
+  purchasePrice: '',
+  manufacturingDate: '',
   batchNumber: '',
   gstRate: '0',
   hsnCode: '',
@@ -1232,6 +1491,7 @@ const emptyMedicineForm = (): MedicineForm => ({
 })
 
 const medicineFormFromInventory = (item: InventoryRecord): MedicineForm => ({
+  catalogueProductId: item.catalogueProductId ?? null,
   name: item.name,
   brandName: item.brandName ?? '',
   category: item.category,
@@ -1246,7 +1506,12 @@ const medicineFormFromInventory = (item: InventoryRecord): MedicineForm => ({
   expiry: item.expiry?.slice(0, 10) ?? '',
   sku: item.sku ?? '',
   genericName: item.genericName ?? '',
+  composition: item.composition ?? '',
   manufacturer: item.manufacturer ?? '',
+  barcode: item.barcode ?? '',
+  mrp: item.mrp === null || item.mrp === undefined ? '' : String(item.mrp),
+  purchasePrice: '',
+  manufacturingDate: '',
   batchNumber: item.batchNumber ?? '',
   gstRate: String(item.gstRate),
   hsnCode: item.hsnCode ?? '',
@@ -1254,6 +1519,243 @@ const medicineFormFromInventory = (item: InventoryRecord): MedicineForm => ({
   description: item.description ?? '',
   imageUrl: item.imageUrl ?? '',
 })
+
+type CatalogueProductOption = {
+  id: number
+  name: string
+  brandName: string | null
+  genericName: string
+  composition: string
+  strength: string
+  manufacturer: string
+  barcode: string | null
+  referenceImageUrl: string | null
+  packQuantity: number
+  packUnit: string
+  prescriptionRequired: boolean
+  categoryId: number
+  category: string
+  dosageFormId: number
+  dosageForm: string
+}
+
+type CatalogueTaxonomyItem = { id: number; name: string; parentId: number | null }
+
+function MedicineCataloguePicker({
+  token,
+  onSelect,
+  onManual,
+}: {
+  token: string
+  onSelect: (product: CatalogueProductOption) => void
+  onManual: () => void
+}) {
+  const [categories, setCategories] = useState<CatalogueTaxonomyItem[]>([])
+  const [dosageForms, setDosageForms] = useState<CatalogueTaxonomyItem[]>([])
+  const [categoryRootId, setCategoryRootId] = useState('')
+  const [categoryLeafId, setCategoryLeafId] = useState('')
+  const [formRootId, setFormRootId] = useState('')
+  const [formLeafId, setFormLeafId] = useState('')
+  const [query, setQuery] = useState('')
+  const [mode, setMode] = useState<'catalogue' | 'manual'>('catalogue')
+  const [page, setPage] = useState(1)
+  const [retry, setRetry] = useState(0)
+  const [results, setResults] = useState<CatalogueProductOption[]>([])
+  const [total, setTotal] = useState(0)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const [requestOpen, setRequestOpen] = useState(false)
+  const [requestSaving, setRequestSaving] = useState(false)
+  const [requestMessage, setRequestMessage] = useState('')
+  const [requestForm, setRequestForm] = useState({
+    name: '',
+    brandName: '',
+    genericName: '',
+    composition: '',
+    strength: '',
+    dosageForm: '',
+    manufacturer: '',
+    packDescription: '',
+    note: '',
+  })
+
+  const categoryRoots = categories.filter((item) => item.parentId === null)
+  const categoryChildren = categories.filter((item) => item.parentId === Number(categoryRootId))
+  const formRoots = dosageForms.filter((item) => item.parentId === null)
+  const formChildren = dosageForms.filter((item) => item.parentId === Number(formRootId))
+  const activeCategoryId = categoryLeafId || (
+    categoryRootId && categoryChildren.length === 0 ? categoryRootId : ''
+  )
+  const activeDosageFormId = formLeafId || (
+    formRootId && formChildren.length === 0 ? formRootId : ''
+  )
+  const hasSearchCriteria = Boolean(query.trim() || activeCategoryId || activeDosageFormId)
+  const submitRequest = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setRequestSaving(true)
+    setRequestMessage('')
+    try {
+      const response = await ownerApiFetch('/api/owner/medicine-catalogue-requests', token, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(requestForm),
+      })
+      const result = await response.json() as { error?: string; id?: number }
+      if (!response.ok) throw new Error(result.error || 'Could not submit the missing-product request.')
+      setRequestMessage(`Request #${result.id} submitted to Super Admin review.`)
+      setRequestForm({ name: '', brandName: '', genericName: '', composition: '', strength: '', dosageForm: '', manufacturer: '', packDescription: '', note: '' })
+      setRequestOpen(false)
+    } catch (reason) {
+      setRequestMessage(reason instanceof Error ? reason.message : 'Could not submit the missing-product request.')
+    } finally {
+      setRequestSaving(false)
+    }
+  }
+
+  useEffect(() => {
+    let cancelled = false
+    void ownerApiFetch('/api/owner/medicine-catalogue/categories', token)
+      .then(async (response) => {
+        const result = await response.json() as { categories?: CatalogueTaxonomyItem[]; dosageForms?: CatalogueTaxonomyItem[]; error?: string }
+        if (!response.ok) throw new Error(result.error || 'Could not load catalogue filters.')
+        if (!cancelled) {
+          setCategories(result.categories ?? [])
+          setDosageForms(result.dosageForms ?? [])
+        }
+      })
+      .catch((reason) => {
+        if (!cancelled) setError(reason instanceof Error ? reason.message : 'Could not load catalogue filters.')
+      })
+    return () => { cancelled = true }
+  }, [token])
+
+  useEffect(() => {
+    const categoryId = activeCategoryId
+    const dosageFormId = activeDosageFormId
+    if (!hasSearchCriteria) return
+    let cancelled = false
+    const timer = window.setTimeout(() => {
+      setLoading(true)
+      const params = new URLSearchParams({ page: String(page), pageSize: '20' })
+      if (query.trim()) params.set('q', query.trim())
+      if (categoryId) params.set('categoryId', categoryId)
+      if (dosageFormId) params.set('dosageFormId', dosageFormId)
+      void ownerApiFetch(`/api/owner/medicine-catalogue/search?${params}`, token)
+        .then(async (response) => {
+          const result = await response.json() as { items?: CatalogueProductOption[]; total?: number; error?: string }
+          if (!response.ok) throw new Error(result.error || 'Could not search the approved catalogue.')
+          if (!cancelled) {
+            setResults(result.items ?? [])
+            setTotal(result.total ?? 0)
+            setError('')
+          }
+        })
+        .catch((reason) => {
+          if (!cancelled) setError(reason instanceof Error ? reason.message : 'Could not search the approved catalogue.')
+        })
+        .finally(() => {
+          if (!cancelled) setLoading(false)
+        })
+    }, 250)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [activeCategoryId, activeDosageFormId, hasSearchCriteria, page, query, retry, token])
+
+  const pages = Math.max(1, Math.ceil(total / 20))
+
+  return (
+    <section className="medicine-catalogue-picker" aria-label="Approved medicine catalogue">
+      <div>
+        <strong>Medicine entry</strong>
+        <p>Choose an approved product or add a pharmacy-only manual listing. Manual entries are not published to the shared catalogue.</p>
+      </div>
+      <div className="medicine-entry-tabs" role="tablist" aria-label="Medicine entry method">
+        <button type="button" role="tab" aria-selected={mode === 'catalogue'} className={mode === 'catalogue' ? 'active' : ''} onClick={() => { setMode('catalogue'); setPage(1) }}>From Catalogue</button>
+        <button type="button" role="tab" aria-selected={mode === 'manual'} className={mode === 'manual' ? 'active' : ''} onClick={() => { setMode('manual'); setPage(1); onManual() }}>Add Manually</button>
+      </div>
+      {mode === 'catalogue' ? (
+        <>
+          <label>Product category
+            <select value={categoryRootId} onChange={(event) => { setCategoryRootId(event.target.value); setCategoryLeafId(''); setPage(1) }}>
+              <option value="">All categories</option>
+              {categoryRoots.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+            </select>
+          </label>
+          {categoryChildren.length > 0 && <label>Category
+            <select value={categoryLeafId} onChange={(event) => { setCategoryLeafId(event.target.value); setPage(1) }}>
+              <option value="">Choose category</option>
+              {categoryChildren.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+            </select>
+          </label>}
+          <label>Dosage family
+            <select value={formRootId} onChange={(event) => { setFormRootId(event.target.value); setFormLeafId(''); setPage(1) }}>
+              <option value="">All dosage forms</option>
+              {formRoots.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+            </select>
+          </label>
+          {formChildren.length > 0 && <label>Dosage form
+            <select value={formLeafId} onChange={(event) => { setFormLeafId(event.target.value); setPage(1) }}>
+              <option value="">Choose dosage form</option>
+              {formChildren.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+            </select>
+          </label>}
+          <label className="medicine-catalogue-search">Search name, brand, generic, composition, strength, manufacturer, or barcode
+            <input value={query} onChange={(event) => { setQuery(event.target.value); setPage(1) }} maxLength={200} placeholder="Search approved medicine variants" />
+          </label>
+          {error && <div className="owner-form-error" role="alert">{error}<button type="button" className="quiet-action" onClick={() => setRetry((current) => current + 1)}>Retry</button></div>}
+          {loading && <p className="medicine-enquiry-hint" role="status">Searching approved catalogue…</p>}
+          {!loading && results.length > 0 && (
+            <div className="medicine-catalogue-results" role="list" aria-label={`${total} approved catalogue products`}>
+              {results.map((item) => (
+                <button type="button" role="listitem" key={item.id} onClick={() => onSelect(item)}>
+                  <span className="medicine-catalogue-thumb">
+                    {item.referenceImageUrl
+                      ? <img src={item.referenceImageUrl} alt="" loading="lazy" />
+                      : <Pill className="icon" aria-hidden="true" />}
+                  </span>
+                  <span><strong>{item.name}</strong>
+                    <span>{[item.brandName, item.genericName, item.strength, item.dosageForm].filter(Boolean).join(' · ')}</span>
+                    <small>{item.composition} · {item.manufacturer} · {item.packQuantity} {item.packUnit}{item.barcode ? ` · Barcode ${item.barcode}` : ''}</small>
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+          {!loading && hasSearchCriteria && results.length === 0 && !error && (
+            <p className="medicine-enquiry-hint">No approved variants match these filters. Use the missing-product request form below.</p>
+          )}
+          {!loading && total > 20 && (
+            <nav className="medicine-catalogue-pagination" aria-label="Catalogue results pages">
+              <button type="button" className="quiet-action" disabled={page <= 1} onClick={() => setPage((current) => current - 1)}>Previous</button>
+              <span>Page {page} of {pages}</span>
+              <button type="button" className="quiet-action" disabled={page >= pages} onClick={() => setPage((current) => current + 1)}>Next</button>
+            </nav>
+          )}
+        </>
+      ) : <p className="medicine-enquiry-hint">Manual medicines stay in this pharmacy only until reviewed and approved by Super Admin.</p>}
+      <button type="button" className="quiet-action medicine-catalogue-request-toggle" onClick={() => setRequestOpen((open) => !open)}>
+        {requestOpen ? 'Close missing-product request' : 'Request a missing product'}
+      </button>
+      {requestMessage && <p className="medicine-enquiry-hint" role={requestMessage.startsWith('Request #') ? 'status' : 'alert'}>{requestMessage}</p>}
+      {requestOpen && (
+        <form className="medicine-catalogue-request-form" onSubmit={(event) => void submitRequest(event)}>
+          <label>Product name<input required maxLength={200} value={requestForm.name} onChange={(event) => setRequestForm((current) => ({ ...current, name: event.target.value }))} /></label>
+          <label>Generic name<input required maxLength={200} value={requestForm.genericName} onChange={(event) => setRequestForm((current) => ({ ...current, genericName: event.target.value }))} /></label>
+          <label>Brand<input maxLength={200} value={requestForm.brandName} onChange={(event) => setRequestForm((current) => ({ ...current, brandName: event.target.value }))} /></label>
+          <label>Composition<input maxLength={500} value={requestForm.composition} onChange={(event) => setRequestForm((current) => ({ ...current, composition: event.target.value }))} /></label>
+          <label>Strength<input maxLength={100} value={requestForm.strength} onChange={(event) => setRequestForm((current) => ({ ...current, strength: event.target.value }))} /></label>
+          <label>Dosage form<input maxLength={100} value={requestForm.dosageForm} onChange={(event) => setRequestForm((current) => ({ ...current, dosageForm: event.target.value }))} /></label>
+          <label>Manufacturer<input maxLength={200} value={requestForm.manufacturer} onChange={(event) => setRequestForm((current) => ({ ...current, manufacturer: event.target.value }))} /></label>
+          <label>Pack description<input maxLength={200} value={requestForm.packDescription} onChange={(event) => setRequestForm((current) => ({ ...current, packDescription: event.target.value }))} /></label>
+          <label className="medicine-catalogue-request-wide">Note<textarea maxLength={1000} value={requestForm.note} onChange={(event) => setRequestForm((current) => ({ ...current, note: event.target.value }))} /></label>
+          <button type="submit" className="accept-action" disabled={requestSaving}>{requestSaving ? 'Submitting…' : 'Submit request'}</button>
+        </form>
+      )}
+    </section>
+  )
+}
 
 function isValidOwnerImageUrl(imageUrl: string) {
   if (imageUrl.startsWith('/') && !imageUrl.startsWith('//') && !imageUrl.includes('\\')) {
@@ -1277,6 +1779,22 @@ const categories = [
   { name: 'Sprays', icon: '🧪' },
   { name: 'Vitamins', icon: '🌿' },
   { name: 'Medical Devices', icon: '🩺' },
+]
+
+const ownerMedicineCategoryOptions = [
+  'Tablets', 'Capsules', 'Syrups', 'ORS', 'Sprays', 'Vitamins',
+  'Pain relief', 'Fever and inflammation', 'Cold and cough', 'Antibiotics',
+  'Diabetes care', 'Cardiac care', 'Blood pressure', 'Respiratory care',
+  'Allergy care', 'Digestive health', 'Vitamins and supplements', 'Skin care',
+  'Eye care', 'Ear care', "Women's health", 'Other medicines', 'First Aid',
+  'Medical Devices', 'Syringes', 'Personal care', 'Baby care',
+  'Surgical Products', 'Other',
+]
+const ownerMedicineDosageOptions = [
+  'Tablet', 'Capsule', 'Syrup', 'Suspension', 'Injection', 'Cream', 'Ointment',
+  'Gel', 'Eye drops', 'Ear drops', 'Nasal drops and sprays', 'Inhaler', 'Powder',
+  'Sachets', 'Solution', 'Suppositories', 'Patches', 'Medical devices',
+  'Surgical products', 'Other',
 ]
 
 type OwnerNavigationItem = {
@@ -1505,6 +2023,7 @@ function ApplicationRoutes({
   const favoritesRequestId = useRef(0)
   const [customerSettings, setCustomerSettings] = useState<CustomerSettings>(defaultCustomerSettings)
   const [customerSettingsError, setCustomerSettingsError] = useState('')
+  const nativePush = useNativePushNotifications(accountSession, navigate)
 
   useEffect(() => {
     const enteredCustomerCatalog = previousPathname.current !== location.pathname &&
@@ -1695,8 +2214,20 @@ function ApplicationRoutes({
   const signOut = async () => {
     if (accountSession) {
       try {
-        const response = await authenticatedApiFetch('/api/auth/logout', accountSession.token, { method: 'POST' })
+        const canRegisterPush = accountSession.user.role === 'customer' ||
+          accountSession.user.role === 'pharmacy_owner' ||
+          accountSession.user.role === 'pharmacy_staff'
+        const response = await authenticatedApiFetch('/api/auth/logout', accountSession.token, {
+          method: 'POST',
+          ...(nativePush.isNative && canRegisterPush
+            ? {
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ deviceInstanceId: getNativePushDeviceInstanceId() }),
+              }
+            : {}),
+        })
         if (!response.ok) throw new Error('The server could not end this session.')
+        if (nativePush.isNative && canRegisterPush) await PushNotifications.unregister()
       } catch (requestError) {
         setAuthError(requestError instanceof Error ? requestError.message : 'Could not end this session.')
       }
@@ -1765,14 +2296,14 @@ function ApplicationRoutes({
       <div className="app-shell owner-app-shell">
         <div className="app-frame owner-app-frame">
           <Routes>
-            <Route path="/dashboard/orders/:orderId/:orderView?" element={<DashboardPage ownerSession={accountSession} onCatalogChange={onCatalogChange} onPharmacyNameChange={handlePharmacyNameChange} onSignOut={() => void signOut()} />} />
+            <Route path="/dashboard/orders/:orderId/:orderView?" element={<DashboardPage ownerSession={accountSession} onCatalogChange={onCatalogChange} onPharmacyNameChange={handlePharmacyNameChange} onSignOut={() => void signOut()} nativePush={nativePush} />} />
             <Route
               path="/dashboard/medicine-enquiries/:enquiryId"
-              element={<DashboardPage ownerSession={accountSession} onCatalogChange={onCatalogChange} onPharmacyNameChange={handlePharmacyNameChange} onSignOut={() => void signOut()} />}
+              element={<DashboardPage ownerSession={accountSession} onCatalogChange={onCatalogChange} onPharmacyNameChange={handlePharmacyNameChange} onSignOut={() => void signOut()} nativePush={nativePush} />}
             />
             <Route
               path="/dashboard/:section?"
-              element={<DashboardPage ownerSession={accountSession} onCatalogChange={onCatalogChange} onPharmacyNameChange={handlePharmacyNameChange} onSignOut={() => void signOut()} />}
+              element={<DashboardPage ownerSession={accountSession} onCatalogChange={onCatalogChange} onPharmacyNameChange={handlePharmacyNameChange} onSignOut={() => void signOut()} nativePush={nativePush} />}
             />
             <Route path="*" element={<Navigate to="/dashboard" replace />} />
           </Routes>
@@ -1914,7 +2445,7 @@ function ApplicationRoutes({
           <Route path="/orders/:orderId/progress" element={<CustomerOrderTrackingPage session={accountSession} />} />
           <Route path="/orders/history" element={<CustomerOrderHistoryPage session={accountSession} />} />
           <Route path="/orders/:orderId" element={<CustomerOrderTrackingPage session={accountSession} />} />
-          <Route path="/notifications" element={<OrderNotificationsPage session={accountSession} isOwner={false} />} />
+          <Route path="/notifications" element={<OrderNotificationsPage session={accountSession} isOwner={false} nativePush={nativePush} />} />
           <Route path="/orders" element={<CustomerOrdersPage session={accountSession} />} />
           <Route
             path="/profile"
@@ -2129,6 +2660,8 @@ function CustomerHomePage({
             {categories.map((category) => (
             <button
               key={category.name}
+              type="button"
+              aria-pressed={selectedCategory === category.name}
               className={selectedCategory === category.name ? 'c01-category-card active' : 'c01-category-card'}
               onClick={() => onSelectCategory(category.name)}
             >
@@ -3038,12 +3571,11 @@ function CustomerCatalogFiltersPage({
 function CustomerBottomNav() {
   const navigate = useNavigate()
   const location = useLocation()
-  const isAccountHub = location.pathname === '/profile'
   const navIcons = [Home, Search, ClipboardList, MessageCircle, User]
   const navPaths = ['/', '/catalog', '/orders', '/medicine-enquiries', '/profile']
 
   return createPortal(
-    <nav className={isAccountHub ? 'bottom-nav c26-bottom-nav' : 'bottom-nav'} aria-label="Customer navigation">
+    <nav className="bottom-nav" aria-label="Customer navigation">
       {customerTabs.map((tab, index) => {
         const Icon = navIcons[index]
         const active = tab === 'Home'
@@ -3721,7 +4253,7 @@ function PharmacyMedicineEnquiriesScreen({
   const threadView = Boolean(enquiryId)
 
   return (
-    <section className={`owner-medicine-enquiries${threadView ? ' o22-reply-screen' : ''}`}>
+    <section className={`owner-medicine-enquiries${threadView ? ' o22-reply-screen' : ''}`} aria-labelledby={threadView ? undefined : 'owner-enquiries-title'}>
       {threadView ? (
         <>
           <header className="o22-reply-header">
@@ -3738,17 +4270,26 @@ function PharmacyMedicineEnquiriesScreen({
           ) : !enquiry ? (
             <div className="medicine-enquiry-hint" role="alert">
               <p>{threadError || 'This enquiry could not be opened.'}</p>
+              {Number.isSafeInteger(Number(enquiryId)) && Number(enquiryId) > 0 && (
+                <button type="button" className="quiet-action" onClick={() => void loadThread(enquiryId!)}>
+                  Try again
+                </button>
+              )}
               <button type="button" className="quiet-action" onClick={() => navigate(basePath)}>Return to enquiries</button>
             </div>
           ) : (
             <>
               {threadError && <p className="owner-form-error" role="alert">{threadError}</p>}
-              <MedicineEnquiryMessages
-                messages={enquiry.messages}
-                token={token}
-                endpoint="/api/owner/medicine-enquiries/attachments"
-                compact
-              />
+              {enquiry.messages.length ? (
+                <MedicineEnquiryMessages
+                  messages={enquiry.messages}
+                  token={token}
+                  endpoint="/api/owner/medicine-enquiries/attachments"
+                  compact
+                />
+              ) : (
+                <p className="c23-no-messages">This conversation has no messages yet.</p>
+              )}
             </>
           )}
           {enquiry && !threadLoading && (
@@ -3773,7 +4314,8 @@ function PharmacyMedicineEnquiriesScreen({
         <>
           <div className="owner-medicine-enquiries-heading">
             <div>
-              <h3>Customer medicine enquiries</h3>
+              <span className="owner-enquiries-eyebrow">CUSTOMER SUPPORT</span>
+              <h1 id="owner-enquiries-title">Customer enquiries</h1>
               <p>Respond to customers who selected this pharmacy.</p>
             </div>
             <button type="button" className="quiet-action" disabled={loading} onClick={() => void loadEnquiries()}>Refresh</button>
@@ -3783,32 +4325,59 @@ function PharmacyMedicineEnquiriesScreen({
       )}
       {!threadView && (
         <>
-          {error && <p className="owner-form-error" role="alert">{error}</p>}
+          {error && (
+            <div className="owner-enquiry-load-error" role="alert">
+              <p>{error}</p>
+              <button type="button" className="quiet-action" disabled={loading} onClick={() => void loadEnquiries()}>
+                {loading ? 'Retrying…' : 'Retry'}
+              </button>
+            </div>
+          )}
           <div className="owner-medicine-enquiries-layout">
             <section className="medicine-enquiry-list-panel" aria-label="Customer enquiries">
-            <div className="owner-enquiry-filter-tabs" role="group" aria-label="Filter customer enquiries">
-              <button type="button" className={filter === 'open' ? 'active' : ''} aria-pressed={filter === 'open'} onClick={() => setFilter('open')}>Awaiting reply <span>{openCount}</span></button>
-              <button type="button" className={filter === 'answered' ? 'active' : ''} aria-pressed={filter === 'answered'} onClick={() => setFilter('answered')}>Replied <span>{answeredCount}</span></button>
-              <button type="button" className={filter === 'all' ? 'active' : ''} aria-pressed={filter === 'all'} onClick={() => setFilter('all')}>All <span>{enquiries.length}</span></button>
-            </div>
-            {loading ? <p className="medicine-enquiry-hint">Loading enquiries…</p> : error && enquiries.length === 0 ? (
-              <p className="medicine-enquiry-hint">Could not load enquiries. Use Refresh to try again.</p>
-            ) : visibleEnquiries.length ? (
-              <div className="medicine-enquiry-list">
-                {visibleEnquiries.map((item) => (
-                  <button
-                    type="button"
-                    key={item.id}
-                    className="medicine-enquiry-list-item"
-                    onClick={() => navigate(previewMode ? `${basePath}?enquiryId=${item.id}` : `${basePath}/${item.id}`)}
-                  >
-                    <span className="medicine-enquiry-list-icon"><MessageCircle className="icon" /></span>
-                    <span className="medicine-enquiry-list-copy"><strong>{item.lastSenderRole === 'customer' ? 'Customer follow-up' : 'Customer enquiry'} · #{item.id}</strong><small>{item.lastMessage}</small><time>{new Date(item.updatedAt).toLocaleString()}</time></span>
-                    <span className={`medicine-enquiry-status ${item.status}`}>{item.status === 'answered' ? 'Replied' : 'Awaiting reply'}</span>
-                  </button>
-                ))}
+              <div className="owner-enquiry-filter-tabs" role="group" aria-label="Filter customer enquiries">
+                <button type="button" className={filter === 'open' ? 'active' : ''} aria-pressed={filter === 'open'} onClick={() => setFilter('open')}>Awaiting reply <span>{openCount}</span></button>
+                <button type="button" className={filter === 'answered' ? 'active' : ''} aria-pressed={filter === 'answered'} onClick={() => setFilter('answered')}>Replied <span>{answeredCount}</span></button>
+                <button type="button" className={filter === 'all' ? 'active' : ''} aria-pressed={filter === 'all'} onClick={() => setFilter('all')}>All <span>{enquiries.length}</span></button>
               </div>
-            ) : <p className="medicine-enquiry-hint">{filter === 'all' ? 'No customer enquiries yet.' : `No ${filter === 'open' ? 'awaiting reply' : 'replied'} enquiries.`}</p>}
+              {loading && enquiries.length === 0 ? (
+                <p className="medicine-enquiry-hint" role="status">Loading enquiries…</p>
+              ) : visibleEnquiries.length ? (
+                <div className="medicine-enquiry-list">
+                  {visibleEnquiries.map((item) => {
+                    const updatedAt = new Date(item.updatedAt)
+                    const updatedAtLabel = Number.isNaN(updatedAt.getTime())
+                      ? 'Time unavailable'
+                      : updatedAt.toLocaleString()
+                    const preview = item.lastMessage?.trim().replace(/\s+/g, ' ') || 'No message preview available.'
+                    return (
+                      <button
+                        type="button"
+                        key={item.id}
+                        className="medicine-enquiry-list-item owner-enquiry-card"
+                        aria-label={`Open ${item.status === 'answered' ? 'replied' : 'awaiting reply'} customer enquiry ${item.id}`}
+                        onClick={() => navigate(previewMode ? `${basePath}?enquiryId=${item.id}` : `${basePath}/${item.id}`)}
+                      >
+                        <span className="medicine-enquiry-list-icon"><MessageCircle className="icon" aria-hidden="true" /></span>
+                        <span className="medicine-enquiry-list-copy">
+                          <strong>{item.lastSenderRole === 'customer' ? 'Customer follow-up' : 'Customer enquiry'} · #{item.id}</strong>
+                          <small className="owner-enquiry-preview">{preview}</small>
+                          <time dateTime={Number.isNaN(updatedAt.getTime()) ? undefined : updatedAt.toISOString()}>{updatedAtLabel}</time>
+                        </span>
+                        <span className={`medicine-enquiry-status ${item.status}`}>{item.status === 'answered' ? 'Replied' : 'Awaiting reply'}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+              ) : loading ? (
+                <p className="medicine-enquiry-hint" role="status">Refreshing enquiries…</p>
+              ) : (
+                <div className="owner-enquiry-empty">
+                  <span className="medicine-enquiry-list-icon"><MessageCircle className="icon" aria-hidden="true" /></span>
+                  <strong>{filter === 'all' ? 'No customer enquiries yet' : `No ${filter === 'open' ? 'awaiting reply' : 'replied'} enquiries`}</strong>
+                  <p>{filter === 'all' ? 'New customer questions for this pharmacy will appear here.' : 'Try another filter to see more conversations.'}</p>
+                </div>
+              )}
             </section>
           </div>
         </>
@@ -4783,9 +5352,11 @@ function OwnerOrderDeliveredScreen({
 function OrderNotificationsPage({
   session,
   isOwner,
+  nativePush,
 }: {
   session: AccountSession
   isOwner: boolean
+  nativePush: ReturnType<typeof useNativePushNotifications>
 }) {
   const navigate = useNavigate()
   const [notifications, setNotifications] = useState<OrderNotification[]>([])
@@ -4815,7 +5386,13 @@ function OrderNotificationsPage({
     }
   }, [endpoint, fetcher, session.token])
 
+  useLiveNotificationUpdates(`${endpoint}/stream`, session.token, fetcher, () => { void loadNotifications() })
   useRetryingPolling(loadNotifications)
+  useEffect(() => {
+    const refresh = () => { void loadNotifications() }
+    window.addEventListener('pharma:push-notification', refresh)
+    return () => window.removeEventListener('pharma:push-notification', refresh)
+  }, [loadNotifications])
 
   const visibleNotifications = filter === 'unread'
     ? notifications.filter((notification) => !notification.isRead)
@@ -4828,10 +5405,52 @@ function OrderNotificationsPage({
         ? `/dashboard/orders/${notification.referenceId}`
         : `/orders/${notification.referenceId}/progress`
     }
+    if (isOwner && notification.referenceType === 'medicine_enquiry') {
+      return `/dashboard/medicine-enquiries/${notification.referenceId}`
+    }
     if (isOwner) return null
     if (notification.referenceType === 'medicine_enquiry') return `/medicine-enquiries/${notification.referenceId}`
     if (notification.referenceType === 'medicine') return `/product/${notification.referenceId}`
     return null
+  }
+
+  const setNotificationReadState = async (notification: OrderNotification, isRead: boolean) => {
+    if (notification.isRead === isRead) return true
+    try {
+      const response = await fetcher(
+        `${endpoint}/${notification.id}`,
+        session.token,
+        { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ isRead }) },
+      )
+      const result = await response.json() as { error?: string }
+      if (!response.ok) throw new Error(result.error || 'Could not update this notification.')
+      setNotifications((current) => current.map((item) =>
+        item.id === notification.id ? { ...item, isRead } : item,
+      ))
+      setUnreadCount((current) => Math.max(0, current + (isRead ? -1 : 1)))
+      setError('')
+      return true
+    } catch (requestError) {
+      setError(requestError instanceof Error
+        ? requestError.message
+        : 'Could not update this notification. Check your connection and try again.')
+      return false
+    }
+  }
+
+  const markAllRead = async () => {
+    try {
+      const response = await fetcher(`${endpoint}/read-all`, session.token, { method: 'PATCH' })
+      const result = await response.json() as { error?: string }
+      if (!response.ok) throw new Error(result.error || 'Could not mark notifications as read.')
+      setNotifications((current) => current.map((notification) => ({ ...notification, isRead: true })))
+      setUnreadCount(0)
+      setError('')
+    } catch (requestError) {
+      setError(requestError instanceof Error
+        ? requestError.message
+        : 'Could not mark notifications as read. Check your connection and try again.')
+    }
   }
 
   const openNotification = async (notification: OrderNotification) => {
@@ -4841,28 +5460,7 @@ function OrderNotificationsPage({
       return
     }
     setError('')
-    if (!notification.isRead) {
-      try {
-        const response = await fetcher(
-          `${endpoint}/${notification.id}`,
-          session.token,
-          { method: 'PATCH' },
-        )
-        if (!response.ok) {
-          const result = await response.json()
-          throw new Error(result.error || 'Could not mark this notification as read.')
-        }
-        setNotifications((current) => current.map((item) =>
-          item.id === notification.id ? { ...item, isRead: true } : item,
-        ))
-        setUnreadCount((current) => Math.max(0, current - 1))
-      } catch (requestError) {
-        setError(requestError instanceof Error
-          ? requestError.message
-          : 'Could not update this notification. Check your connection and try again.')
-        return
-      }
-    }
+    if (!await setNotificationReadState(notification, true)) return
     navigate(target)
   }
 
@@ -4884,7 +5482,14 @@ function OrderNotificationsPage({
           </div>
         </header>
       )}
-      {error && <p className="owner-form-error" role="status">{error}</p>}
+      <div className="notification-toolbar">
+        <span>{unreadCount} unread</span>
+        <button type="button" className="quiet-action" disabled={unreadCount === 0} onClick={() => void markAllRead()}>
+          Mark all as read
+        </button>
+        {error && <button type="button" className="quiet-action" onClick={() => void loadNotifications()}>Retry</button>}
+      </div>
+      {error && <p className="owner-form-error" role="alert">{error}</p>}
       {!isOwner && (
         <div className="c25-notification-filters" role="group" aria-label="Notification filter">
           <button
@@ -4905,33 +5510,61 @@ function OrderNotificationsPage({
           </button>
         </div>
       )}
+      {nativePush.isNative && (
+        <aside className="c25-push-notice" aria-live="polite">
+          <BellRing className="icon" aria-hidden="true" />
+          <div>
+            <p>
+              {nativePush.status === 'enabled'
+                ? 'Push notifications are enabled for this device.'
+                : nativePush.status === 'denied'
+                  ? 'Push permission is off for this device.'
+                  : 'Enable push notifications on this device.'}
+            </p>
+            {nativePush.status !== 'enabled' && (
+              <button type="button" className="quiet-action" disabled={nativePush.status === 'requesting'} onClick={() => void nativePush.enablePush()}>
+                {nativePush.status === 'requesting' ? 'Enabling…' : nativePush.status === 'denied' ? 'Try again' : 'Enable push'}
+              </button>
+            )}
+            {nativePush.error && <p role="alert">{nativePush.error}</p>}
+          </div>
+        </aside>
+      )}
       {isOwner ? (
         loading && !notifications.length ? (
           <p className="inventory-note" role="status">Loading notifications…</p>
         ) : notifications.length ? (
           <div className="notification-inbox-list">
             {notifications.map((notification) => (
-              <button
-                type="button"
-                className={`notification-card ${notification.isRead ? 'read' : 'unread'}`}
-                key={notification.id}
-                onClick={() => void openNotification(notification)}
-              >
-                <span className="notification-card-icon"><BellRing className="icon" /></span>
-                <span className="notification-card-content">
-                  <strong>{notification.title}</strong>
-                  <span>{notification.message}</span>
-                  {notification.referenceType === 'sales_order' ? (
-                    <small>
-                      {notification.orderNumber} · Current status: {orderStatusLabel[notification.currentStatus ?? ''] ?? notification.currentStatus}
-                    </small>
-                  ) : (
-                    <small>{notification.medicineName ?? 'Medicine'} · Open the current catalog</small>
-                  )}
-                  <small>{new Date(notification.eventTime ?? notification.createdAt).toLocaleString()}</small>
-                </span>
-                {!notification.isRead && <span className="notification-unread-dot" aria-label="Unread" />}
-              </button>
+              <article className="notification-entry" key={notification.id}>
+                <button
+                  type="button"
+                  className={`notification-card ${notification.isRead ? 'read' : 'unread'}`}
+                  onClick={() => void openNotification(notification)}
+                >
+                  <span className="notification-card-icon"><BellRing className="icon" /></span>
+                  <span className="notification-card-content">
+                    <strong>{notification.title}</strong>
+                    <span>{notification.message}</span>
+                    {notification.referenceType === 'sales_order' ? (
+                      <small>
+                        {notification.orderNumber} · Current status: {orderStatusLabel[notification.currentStatus ?? ''] ?? notification.currentStatus}
+                      </small>
+                    ) : (
+                      <small>{notification.referenceType === 'medicine_enquiry' ? 'Customer medicine enquiry' : `${notification.medicineName ?? 'Medicine'} · Open the current catalog`}</small>
+                    )}
+                    <small>{new Date(notification.eventTime ?? notification.createdAt).toLocaleString()}</small>
+                  </span>
+                  {!notification.isRead && <span className="notification-unread-dot" aria-label="Unread" />}
+                </button>
+                <button
+                  type="button"
+                  className="notification-read-action"
+                  onClick={() => void setNotificationReadState(notification, !notification.isRead)}
+                >
+                  Mark as {notification.isRead ? 'unread' : 'read'}
+                </button>
+              </article>
             ))}
           </div>
         ) : (
@@ -4966,25 +5599,33 @@ function OrderNotificationsPage({
                     ? `${notification.pharmacyName ?? 'Pharmacy name unavailable'} · Medicine enquiry`
                     : `${notification.medicineName ?? 'Medicine name unavailable'} · ${notification.type === 'stock_available' ? 'Stock available' : 'Refill reminder'}`
                 return (
-                  <button
-                    type="button"
-                    className={`notification-card c25-notification-card ${notification.isRead ? 'read' : 'unread'}`}
-                    data-event-type={notification.type}
-                    data-event-status={notification.eventStatus}
-                    key={notification.id}
-                    onClick={() => void openNotification(notification)}
-                  >
-                    <span className="notification-card-icon"><NotificationIcon className="icon" aria-hidden="true" /></span>
-                    <span className="notification-card-content">
-                      <strong>{notification.title}</strong>
-                      <span>{notification.message}</span>
-                      <small>{context}</small>
-                      <small>{formatNotificationTime(notification.eventTime ?? notification.createdAt)}</small>
-                    </span>
-                    {notification.isRead
-                      ? <ChevronRight className="c25-notification-chevron icon" aria-hidden="true" />
-                      : <span className="c25-notification-new">New</span>}
-                  </button>
+                  <article className="notification-entry" key={notification.id}>
+                    <button
+                      type="button"
+                      className={`notification-card c25-notification-card ${notification.isRead ? 'read' : 'unread'}`}
+                      data-event-type={notification.type}
+                      data-event-status={notification.eventStatus}
+                      onClick={() => void openNotification(notification)}
+                    >
+                      <span className="notification-card-icon"><NotificationIcon className="icon" aria-hidden="true" /></span>
+                      <span className="notification-card-content">
+                        <strong>{notification.title}</strong>
+                        <span>{notification.message}</span>
+                        <small>{context}</small>
+                        <small>{formatNotificationTime(notification.eventTime ?? notification.createdAt)}</small>
+                      </span>
+                      {notification.isRead
+                        ? <ChevronRight className="c25-notification-chevron icon" aria-hidden="true" />
+                        : <span className="c25-notification-new">New</span>}
+                    </button>
+                    <button
+                      type="button"
+                      className="notification-read-action"
+                      onClick={() => void setNotificationReadState(notification, !notification.isRead)}
+                    >
+                      Mark as {notification.isRead ? 'unread' : 'read'}
+                    </button>
+                  </article>
                 )
               })}
             </div>
@@ -4997,10 +5638,6 @@ function OrderNotificationsPage({
                 : 'Order, enquiry and stock updates will appear here when recorded.'}</p>
             </div>
           )}
-          <aside className="c25-push-notice">
-            <BellRing className="icon" aria-hidden="true" />
-            <p>In-app notifications only. Native push is not configured.</p>
-          </aside>
           <CustomerBottomNav />
         </>
       )}
@@ -6756,7 +7393,14 @@ function CustomerProfilePage({
       const response = await authenticatedApiFetch('/api/me/settings', session.token, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(settingsForm),
+        body: JSON.stringify({
+          language: settingsForm.language,
+          theme: settingsForm.theme,
+          textScale: settingsForm.textScale,
+          orderNotificationsEnabled: settingsForm.orderNotificationsEnabled,
+          refillRemindersEnabled: settingsForm.refillRemindersEnabled,
+          stockAlertsEnabled: settingsForm.stockAlertsEnabled,
+        }),
       })
       const result = await response.json() as { settings?: CustomerSettings; error?: string }
       if (!response.ok || !result.settings) throw new Error(result.error || 'Could not save your preferences.')
@@ -8456,10 +9100,12 @@ function ProductDetailPage({
               </div>
             </section>
             <button type="button" className="c07-compare-button" onClick={() => navigate(`/compare/${product.id}`)}>
-              Compare exact listings
+              <ArrowLeftRight className="icon" aria-hidden="true" />
+              <span>Compare exact listings</span>
             </button>
             <button type="button" className="c07-buy-now-button" disabled={!product.available || product.stock < 1} onClick={() => addProductToCart(true)}>
-              Buy now
+              <ShoppingBag className="icon" aria-hidden="true" />
+              <span>Buy now</span>
             </button>
             {!product.available && (
               <>
@@ -8490,9 +9136,14 @@ function ProductDetailPage({
           </div>
           <div className="profile-input-grid">
             <label>First reminder date<input type="date" value={refillReminderDate} min={today} onChange={(event) => setRefillReminderDate(event.target.value)} /></label>
-            <label>Repeat every<select value={refillIntervalDays} onChange={(event) => setRefillIntervalDays(Number(event.target.value))}>
-              {[7, 14, 30, 60, 90, 180, 365].map((days) => <option key={days} value={days}>{days} day(s)</option>)}
-            </select></label>
+            <label>
+              Repeat every
+              <span className="refill-interval-select">
+                <select value={refillIntervalDays} onChange={(event) => setRefillIntervalDays(Number(event.target.value))}>
+                  {[7, 14, 30, 60, 90, 180, 365].map((days) => <option key={days} value={days}>{days} days</option>)}
+                </select>
+              </span>
+            </label>
           </div>
           <button type="button" className="primary-cta secondary-cta" disabled={refillSaving} onClick={() => void saveRefillReminder()}>
             {refillSaving ? 'Saving reminder…' : 'Save refill reminder'}
@@ -10221,12 +10872,15 @@ const DEVELOPMENT_PREVIEW_INVENTORY: InventoryRecord[] = [
     category: 'Vitamins',
     pack: '10 tablets',
     price: 85,
+    mrp: null,
     stock: 18,
     availableQuantity: 18,
     reorderLevel: 30,
     expiry: '2027-10-31',
     sku: 'GL-VITC-500',
     genericName: 'Ascorbic acid',
+    composition: null,
+    barcode: null,
     manufacturer: 'Sample Healthcare Ltd.',
     batchNumber: 'GL-C-2611',
     gstRate: 5,
@@ -10249,12 +10903,15 @@ const DEVELOPMENT_PREVIEW_INVENTORY: InventoryRecord[] = [
     category: 'ORS',
     pack: '1 sachet',
     price: 22,
+    mrp: null,
     stock: 12,
     availableQuantity: 12,
     reorderLevel: 24,
     expiry: '2027-06-30',
     sku: 'GL-ORS-001',
     genericName: 'Oral rehydration salts',
+    composition: null,
+    barcode: null,
     manufacturer: 'Sample Healthcare Ltd.',
     batchNumber: 'GL-ORS-2610',
     gstRate: 5,
@@ -10848,7 +11505,7 @@ type AdminAuditEvent = {
   actorName: string
   createdAt: string
 }
-type AdminScreen = 'overview' | 'queue' | 'review' | 'directory' | 'audit'
+type AdminScreen = 'overview' | 'queue' | 'review' | 'directory' | 'audit' | 'catalogue'
 
 function AdminPage({ session, onSignOut }: { session: AccountSession; onSignOut: () => void }) {
   const [screen, setScreen] = useState<AdminScreen>('overview')
@@ -10971,6 +11628,7 @@ function AdminPage({ session, onSignOut }: { session: AccountSession; onSignOut:
     { id: 'overview', label: 'Dashboard', icon: Home },
     { id: 'queue', label: 'Review queue', icon: ClipboardList },
     { id: 'directory', label: 'Pharmacies', icon: Store },
+    { id: 'catalogue', label: 'Medicine catalogue', icon: Pill },
     { id: 'audit', label: 'Audit history', icon: ShieldCheck },
   ]
   return (
@@ -11060,7 +11718,715 @@ function AdminPage({ session, onSignOut }: { session: AccountSession; onSignOut:
           <div className="admin-audit-list">{auditEvents.map((event) => <article className="admin-audit-event" key={event.id}><span className="admin-audit-icon"><ShieldCheck className="icon" /></span><div><h3>{event.action.replaceAll('_', ' ')}</h3><p>{event.pharmacyName || (event.entityType === 'admin' ? 'Administrator access' : 'Platform event')} · {event.actorName}</p></div><time dateTime={event.createdAt}>{new Date(event.createdAt).toLocaleString()}</time></article>)}{!auditEvents.length && !loading && <p className="admin-empty">No recorded events for this filter.</p>}</div>
         </section>
       )}
+      {screen === 'catalogue' && <AdminMedicineCatalogueScreen session={session} />}
     </main>
+  )
+}
+
+type CatalogueProductAdmin = {
+  id: number
+  name: string
+  brandName: string | null
+  genericName: string
+  composition: string
+  strength: string
+  manufacturer: string
+  barcode: string | null
+  referenceImageUrl: string | null
+  packQuantity: number
+  packUnit: string
+  prescriptionRequired: boolean
+  status: 'pending' | 'approved' | 'rejected' | 'inactive'
+  dataSource: string
+  licenseReference: string
+  categoryId: number
+  category: string
+  dosageFormId: number
+  dosageForm: string
+  rejectionReason: string | null
+  createdAt: string
+  reviewedAt: string | null
+}
+
+type CatalogueTaxonomyEntry = {
+  id: number
+  name: string
+  parentId: number | null
+  isActive: boolean
+  sortOrder: number
+}
+
+type CatalogueRequestAdmin = {
+  id: number
+  name: string
+  brandName: string | null
+  genericName: string
+  composition: string | null
+  strength: string | null
+  dosageForm: string | null
+  manufacturer: string | null
+  packDescription: string | null
+  note: string | null
+  status: string
+  pharmacyId: number
+  pharmacyName: string
+  linkedProductId: number | null
+  reviewReason: string | null
+  createdAt: string
+}
+
+type CatalogueImportRowAdmin = {
+  rowNumber: number
+  rowData: Record<string, string | number | boolean | null>
+  errors: string[]
+  status: string
+  duplicateProductId: number | null
+  productId: number | null
+}
+
+type CatalogueImportAdmin = {
+  id: number
+  fileName: string
+  dataSource: string
+  licenseReference: string
+  licenseConfirmed: boolean
+  status: string
+  totalRows: number
+  validRows: number
+  invalidRows: number
+  duplicateRows: number
+  createdAt: string
+  committedAt: string | null
+  rows?: CatalogueImportRowAdmin[]
+}
+
+type CatalogueAdminForm = {
+  categoryId: string
+  dosageFormId: string
+  name: string
+  brandName: string
+  genericName: string
+  composition: string
+  strength: string
+  manufacturer: string
+  barcode: string
+  referenceImageUrl: string
+  packQuantity: string
+  packUnit: string
+  prescriptionRequired: boolean
+  dataSource: string
+  licenseReference: string
+}
+
+const emptyCatalogueAdminForm: CatalogueAdminForm = {
+  categoryId: '',
+  dosageFormId: '',
+  name: '',
+  brandName: '',
+  genericName: '',
+  composition: '',
+  strength: '',
+  manufacturer: '',
+  barcode: '',
+  referenceImageUrl: '',
+  packQuantity: '',
+  packUnit: '',
+  prescriptionRequired: false,
+  dataSource: '',
+  licenseReference: '',
+}
+
+async function adminCatalogueRequest<T>(
+  session: AccountSession,
+  path: string,
+  init: RequestInit = {},
+): Promise<T> {
+  const response = await authenticatedApiFetch(path, session.token, init)
+  const result = await response.json() as T & { error?: string }
+  if (!response.ok) throw new Error(result.error || 'The medicine catalogue request failed.')
+  return result
+}
+
+function AdminMedicineCatalogueScreen({ session }: { session: AccountSession }) {
+  const [tab, setTab] = useState<'products' | 'requests' | 'imports' | 'taxonomy' | 'audit'>('products')
+  const [status, setStatus] = useState<'all' | 'pending' | 'approved' | 'rejected' | 'inactive'>('all')
+  const [requestStatus, setRequestStatus] = useState<'all' | 'pending' | 'approved' | 'rejected'>('pending')
+  const [query, setQuery] = useState('')
+  const [page, setPage] = useState(1)
+  const [products, setProducts] = useState<CatalogueProductAdmin[]>([])
+  const [approvedProducts, setApprovedProducts] = useState<CatalogueProductAdmin[]>([])
+  const [total, setTotal] = useState(0)
+  const [categories, setCategories] = useState<CatalogueTaxonomyEntry[]>([])
+  const [dosageForms, setDosageForms] = useState<CatalogueTaxonomyEntry[]>([])
+  const [requests, setRequests] = useState<CatalogueRequestAdmin[]>([])
+  const [imports, setImports] = useState<CatalogueImportAdmin[]>([])
+  const [audit, setAudit] = useState<Array<{ id: number; action: string; entityType: string; entityId: number | null; details: unknown; actorName: string; createdAt: string }>>([])
+  const [sourceStatus, setSourceStatus] = useState<{ configured: boolean; sources: Array<{ name: string; licenseReference: string }> } | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const [message, setMessage] = useState('')
+  const [form, setForm] = useState<CatalogueAdminForm>(emptyCatalogueAdminForm)
+  const [editingProductId, setEditingProductId] = useState<number | null>(null)
+  const [reviewRequest, setReviewRequest] = useState<CatalogueRequestAdmin | null>(null)
+  const [requestProductId, setRequestProductId] = useState('')
+  const [requestReason, setRequestReason] = useState('')
+  const [importFile, setImportFile] = useState<File | null>(null)
+  const [importDataSource, setImportDataSource] = useState('')
+  const [importLicenseReference, setImportLicenseReference] = useState('')
+  const [importLicenseConfirmed, setImportLicenseConfirmed] = useState(false)
+  const [selectedImport, setSelectedImport] = useState<CatalogueImportAdmin | null>(null)
+  const [categoryName, setCategoryName] = useState('')
+  const [categoryParentId, setCategoryParentId] = useState('')
+  const [dosageFormName, setDosageFormName] = useState('')
+  const [dosageFormParentId, setDosageFormParentId] = useState('')
+
+  const loadProducts = useCallback(async () => {
+    const params = new URLSearchParams({ status, page: String(page), pageSize: '30', ...(query.trim() ? { q: query.trim() } : {}) })
+    const result = await adminCatalogueRequest<{ items: CatalogueProductAdmin[]; total: number }>(
+      session,
+      `/api/admin/medicine-catalogue?${params}`,
+    )
+    setProducts(result.items)
+    setTotal(result.total)
+  }, [page, query, session, status])
+  const loadTaxonomy = useCallback(async () => {
+    const result = await adminCatalogueRequest<{ categories: CatalogueTaxonomyEntry[]; dosageForms: CatalogueTaxonomyEntry[] }>(
+      session,
+      '/api/admin/medicine-catalogue/categories',
+    )
+    setCategories(result.categories)
+    setDosageForms(result.dosageForms)
+  }, [session])
+  const loadSourceStatus = useCallback(async () => {
+    const result = await adminCatalogueRequest<{ configured: boolean; sources: Array<{ name: string; licenseReference: string }> }>(
+      session,
+      '/api/admin/medicine-catalogue/source-status',
+    )
+    setSourceStatus(result)
+  }, [session])
+  const reload = useCallback(async () => {
+    setLoading(true)
+    setError('')
+    try {
+      await Promise.all([loadSourceStatus(), loadTaxonomy()])
+      if (tab === 'products') await loadProducts()
+      if (tab === 'requests') {
+        const [requestResult, approvedResult] = await Promise.all([
+          adminCatalogueRequest<{ items: CatalogueRequestAdmin[] }>(
+            session,
+            `/api/admin/medicine-catalogue/requests?status=${requestStatus}&pageSize=100`,
+          ),
+          adminCatalogueRequest<{ items: CatalogueProductAdmin[] }>(
+            session,
+            '/api/admin/medicine-catalogue?status=approved&pageSize=100',
+          ),
+        ])
+        setRequests(requestResult.items)
+        setApprovedProducts(approvedResult.items)
+      }
+      if (tab === 'imports') {
+        const result = await adminCatalogueRequest<{ items: CatalogueImportAdmin[] }>(
+          session,
+          '/api/admin/medicine-catalogue/imports?pageSize=50',
+        )
+        setImports(result.items)
+      }
+      if (tab === 'audit') {
+        const result = await adminCatalogueRequest<{ items: typeof audit }>(
+          session,
+          '/api/admin/medicine-catalogue/audit?pageSize=100',
+        )
+        setAudit(result.items)
+      }
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not load catalogue administration.')
+    } finally {
+      setLoading(false)
+    }
+  }, [loadProducts, loadSourceStatus, loadTaxonomy, requestStatus, session, tab])
+
+  useEffect(() => { void reload() }, [reload])
+
+  const updateProductField = (field: keyof CatalogueAdminForm, value: string | boolean) => {
+    setForm((current) => ({ ...current, [field]: value }))
+  }
+  const chooseSource = (name: string) => {
+    const source = sourceStatus?.sources.find((item) => item.name === name)
+    setForm((current) => ({
+      ...current,
+      dataSource: name,
+      licenseReference: source?.licenseReference ?? current.licenseReference,
+    }))
+  }
+  const saveProduct = async (event: FormEvent) => {
+    event.preventDefault()
+    setSaving(true)
+    setError('')
+    setMessage('')
+    try {
+      await adminCatalogueRequest(
+        session,
+        editingProductId
+          ? `/api/admin/medicine-catalogue/${editingProductId}`
+          : '/api/admin/medicine-catalogue',
+        {
+          method: editingProductId ? 'PATCH' : 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ...form,
+            categoryId: Number(form.categoryId),
+            dosageFormId: Number(form.dosageFormId),
+            packQuantity: Number(form.packQuantity),
+          }),
+        },
+      )
+      setMessage(editingProductId ? 'Catalogue product updated.' : 'Product created in pending review.')
+      setForm(emptyCatalogueAdminForm)
+      setEditingProductId(null)
+      await loadProducts()
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not save this catalogue product.')
+    } finally {
+      setSaving(false)
+    }
+  }
+  const editProduct = (product: CatalogueProductAdmin) => {
+    setEditingProductId(product.id)
+    setForm({
+      categoryId: String(product.categoryId),
+      dosageFormId: String(product.dosageFormId),
+      name: product.name,
+      brandName: product.brandName ?? '',
+      genericName: product.genericName,
+      composition: product.composition,
+      strength: product.strength,
+      manufacturer: product.manufacturer,
+      barcode: product.barcode ?? '',
+      referenceImageUrl: product.referenceImageUrl ?? '',
+      packQuantity: String(product.packQuantity),
+      packUnit: product.packUnit,
+      prescriptionRequired: product.prescriptionRequired,
+      dataSource: product.dataSource,
+      licenseReference: product.licenseReference,
+    })
+  }
+  const decideProduct = async (product: CatalogueProductAdmin, decision: 'approved' | 'rejected' | 'inactive') => {
+    const reason = decision === 'rejected' ? window.prompt('Enter a rejection reason (3–500 characters).') ?? '' : ''
+    if (decision === 'rejected' && reason.trim().length < 3) {
+      setError('A rejection reason of at least 3 characters is required.')
+      return
+    }
+    setSaving(true)
+    setError('')
+    try {
+      await adminCatalogueRequest(session, `/api/admin/medicine-catalogue/${product.id}/decision`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ decision, ...(reason ? { reason: reason.trim() } : {}) }),
+      })
+      setMessage(`Product ${decision}.`)
+      await loadProducts()
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not record the product decision.')
+    } finally {
+      setSaving(false)
+    }
+  }
+  const decideRequest = async (decision: 'approved' | 'rejected') => {
+    if (!reviewRequest) return
+    if (decision === 'approved' && !requestProductId) {
+      setError('Select an approved catalogue product to link to this request.')
+      return
+    }
+    if (decision === 'rejected' && requestReason.trim().length < 3) {
+      setError('A rejection reason of at least 3 characters is required.')
+      return
+    }
+    setSaving(true)
+    setError('')
+    try {
+      await adminCatalogueRequest(session, `/api/admin/medicine-catalogue/requests/${reviewRequest.id}/decision`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          decision,
+          ...(decision === 'approved' ? { catalogueProductId: Number(requestProductId) } : { reason: requestReason.trim() }),
+        }),
+      })
+      setMessage(`Medicine request ${decision}.`)
+      setReviewRequest(null)
+      setRequestProductId('')
+      setRequestReason('')
+      await reload()
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not record the medicine request decision.')
+    } finally {
+      setSaving(false)
+    }
+  }
+  const downloadTemplate = async (extension: 'csv' | 'xlsx') => {
+    setError('')
+    try {
+      const response = await authenticatedApiFetch(
+        `/api/admin/medicine-catalogue/imports/template.${extension}`,
+        session.token,
+      )
+      if (!response.ok) {
+        const result = await response.json() as { error?: string }
+        throw new Error(result.error || 'Could not download the template.')
+      }
+      const objectUrl = URL.createObjectURL(await response.blob())
+      const link = document.createElement('a')
+      link.href = objectUrl
+      link.download = `pharma-plus-medicine-catalogue-template.${extension}`
+      link.click()
+      URL.revokeObjectURL(objectUrl)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not download the template.')
+    }
+  }
+  const previewImport = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!importFile) {
+      setError('Choose a CSV or XLSX file to preview.')
+      return
+    }
+    setSaving(true)
+    setError('')
+    setMessage('')
+    try {
+      const body = new FormData()
+      body.append('file', importFile)
+      body.append('dataSource', importDataSource)
+      body.append('licenseReference', importLicenseReference)
+      body.append('licenseConfirmed', String(importLicenseConfirmed))
+      const result = await adminCatalogueRequest<{ id: number }>(
+        session,
+        '/api/admin/medicine-catalogue/imports',
+        { method: 'POST', body },
+      )
+      const preview = await adminCatalogueRequest<CatalogueImportAdmin>(
+        session,
+        `/api/admin/medicine-catalogue/imports/${result.id}`,
+      )
+      setSelectedImport(preview)
+      setMessage('Import preview created. No medicine products have been added.')
+      await reload()
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not create an import preview.')
+    } finally {
+      setSaving(false)
+    }
+  }
+  const openImport = async (id: number) => {
+    setError('')
+    try {
+      const result = await adminCatalogueRequest<CatalogueImportAdmin>(
+        session,
+        `/api/admin/medicine-catalogue/imports/${id}`,
+      )
+      setSelectedImport(result)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not load this import preview.')
+    }
+  }
+  const commitImport = async () => {
+    if (!selectedImport) return
+    setSaving(true)
+    setError('')
+    try {
+      const result = await adminCatalogueRequest<{ imported: number; duplicates: number }>(
+        session,
+        `/api/admin/medicine-catalogue/imports/${selectedImport.id}/commit`,
+        { method: 'POST' },
+      )
+      setMessage(`Import completed: ${result.imported} pending products, ${result.duplicates} duplicates skipped.`)
+      setSelectedImport(null)
+      await reload()
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not commit this import.')
+    } finally {
+      setSaving(false)
+    }
+  }
+  const addTaxonomyEntry = async (kind: 'categories' | 'dosage-forms') => {
+    const name = kind === 'categories' ? categoryName.trim() : dosageFormName.trim()
+    const parentId = kind === 'categories' ? categoryParentId : dosageFormParentId
+    if (!name) {
+      setError('Enter a name before adding a taxonomy entry.')
+      return
+    }
+    setSaving(true)
+    setError('')
+    try {
+      await adminCatalogueRequest(session, `/api/admin/medicine-catalogue/${kind}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, parentId: parentId ? Number(parentId) : null }),
+      })
+      if (kind === 'categories') {
+        setCategoryName('')
+        setCategoryParentId('')
+      } else {
+        setDosageFormName('')
+        setDosageFormParentId('')
+      }
+      setMessage('Catalogue taxonomy updated.')
+      await loadTaxonomy()
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not add the taxonomy entry.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const editTaxonomyEntry = async (
+    kind: 'categories' | 'dosage-forms',
+    entry: CatalogueTaxonomyEntry,
+  ) => {
+    const name = window.prompt(`Edit ${kind === 'categories' ? 'category' : 'dosage form'} name`, entry.name)
+    if (name === null || !name.trim()) return
+    setSaving(true)
+    setError('')
+    try {
+      await adminCatalogueRequest(session, `/api/admin/medicine-catalogue/${kind}/${entry.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: name.trim() }),
+      })
+      setMessage('Catalogue taxonomy updated.')
+      await loadTaxonomy()
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not edit this taxonomy entry.')
+    } finally {
+      setSaving(false)
+    }
+  }
+  const setTaxonomyActive = async (
+    kind: 'categories' | 'dosage-forms',
+    entry: CatalogueTaxonomyEntry,
+  ) => {
+    const action = entry.isActive ? 'deactivate' : 'reactivate'
+    if (!window.confirm(`${action === 'deactivate' ? 'Deactivate' : 'Reactivate'} ${entry.name}?`)) return
+    setSaving(true)
+    setError('')
+    try {
+      await adminCatalogueRequest(session, `/api/admin/medicine-catalogue/${kind}/${entry.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ isActive: !entry.isActive }),
+      })
+      setMessage(`Catalogue entry ${action}d.`)
+      await loadTaxonomy()
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not update this taxonomy entry.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const leafCategories = categories.filter((entry) => entry.isActive && !categories.some((child) => child.parentId === entry.id && child.isActive))
+  const leafDosageForms = dosageForms.filter((entry) => entry.isActive && !dosageForms.some((child) => child.parentId === entry.id && child.isActive))
+  const sourceIsApproved = sourceStatus?.sources.some((source) =>
+    source.name === importDataSource.trim() && source.licenseReference === importLicenseReference.trim(),
+  ) ?? false
+  const pageCount = Math.max(1, Math.ceil(total / 30))
+  const tabs: Array<{ id: typeof tab; label: string }> = [
+    { id: 'products', label: 'Products' },
+    { id: 'requests', label: 'Pharmacy requests' },
+    { id: 'imports', label: 'Bulk import' },
+    { id: 'taxonomy', label: 'Categories & forms' },
+    { id: 'audit', label: 'Audit log' },
+  ]
+
+  return (
+    <section className="admin-content catalogue-admin" aria-labelledby="admin-catalogue-title">
+      <div className="admin-title-row">
+        <div>
+          <span className="admin-eyebrow">A06 · Master data</span>
+          <h2 id="admin-catalogue-title">Medicine catalogue</h2>
+          <p>Verified product variants only. Existing pharmacy-entered products remain separate and unchanged.</p>
+        </div>
+        <button type="button" className="quiet-action" onClick={() => void reload()} disabled={loading}>
+          <RefreshCw className="icon" /> Refresh
+        </button>
+      </div>
+      <p className={sourceStatus?.configured ? 'catalogue-source-status ready' : 'catalogue-source-status'}>
+        {sourceStatus?.configured
+          ? `Approved source configured: ${sourceStatus.sources.map((source) => source.name).join(', ')}.`
+          : 'No approved licensed medicine source is configured. Product approval and import commit remain disabled; no production medicine data is present.'}
+      </p>
+      <nav className="catalogue-subnav" aria-label="Medicine catalogue management">
+        {tabs.map(({ id, label }) => (
+          <button type="button" className={tab === id ? 'active' : ''} key={id} onClick={() => { setTab(id); setError(''); setMessage('') }}>
+            {label}
+          </button>
+        ))}
+      </nav>
+      {message && <p className="admin-notice" role="status">{message}</p>}
+      {error && <div className="catalogue-error" role="alert"><span>{error}</span><button type="button" className="quiet-action" onClick={() => void reload()}>Retry</button></div>}
+      {loading && <p className="admin-loading" role="status">Loading catalogue data…</p>}
+
+      {tab === 'products' && (
+        <div className="catalogue-layout">
+          <article className="catalogue-panel">
+            <div className="catalogue-panel-heading">
+              <h3>{editingProductId ? `Edit product #${editingProductId}` : 'Add catalogue product'}</h3>
+              {editingProductId && <button type="button" className="quiet-action" onClick={() => { setEditingProductId(null); setForm(emptyCatalogueAdminForm) }}>Cancel edit</button>}
+            </div>
+            <p className="catalogue-help">New entries start in pending review. Use only a source and license explicitly approved in deployment configuration.</p>
+            <form className="catalogue-form-grid" onSubmit={(event) => void saveProduct(event)}>
+              <label>Category<select required value={form.categoryId} onChange={(event) => updateProductField('categoryId', event.target.value)}><option value="">Select a leaf category</option>{leafCategories.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select></label>
+              <label>Dosage form<select required value={form.dosageFormId} onChange={(event) => updateProductField('dosageFormId', event.target.value)}><option value="">Select a leaf dosage form</option>{leafDosageForms.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select></label>
+              <label>Product name<input required maxLength={200} value={form.name} onChange={(event) => updateProductField('name', event.target.value)} /></label>
+              <label>Brand name<input maxLength={200} value={form.brandName} onChange={(event) => updateProductField('brandName', event.target.value)} /></label>
+              <label>Generic name<input required maxLength={200} value={form.genericName} onChange={(event) => updateProductField('genericName', event.target.value)} /></label>
+              <label>Composition<input required maxLength={500} value={form.composition} onChange={(event) => updateProductField('composition', event.target.value)} /></label>
+              <label>Strength<input required maxLength={100} value={form.strength} onChange={(event) => updateProductField('strength', event.target.value)} /></label>
+              <label>Manufacturer<input required maxLength={200} value={form.manufacturer} onChange={(event) => updateProductField('manufacturer', event.target.value)} /></label>
+              <label>Barcode<input maxLength={100} value={form.barcode} onChange={(event) => updateProductField('barcode', event.target.value)} /></label>
+              <label>Verified reference image URL<input type="url" maxLength={2048} value={form.referenceImageUrl} onChange={(event) => updateProductField('referenceImageUrl', event.target.value)} /></label>
+              <label>Pack quantity<input required type="number" min="1" max="1000000" step="1" value={form.packQuantity} onChange={(event) => updateProductField('packQuantity', event.target.value)} /></label>
+              <label>Pack unit<input required maxLength={50} placeholder="tablet, mL, sachet" value={form.packUnit} onChange={(event) => updateProductField('packUnit', event.target.value)} /></label>
+              <label>Data source<input required list="catalogue-approved-sources" maxLength={200} value={form.dataSource} onChange={(event) => chooseSource(event.target.value)} /><datalist id="catalogue-approved-sources">{sourceStatus?.sources.map((source) => <option key={source.name} value={source.name} />)}</datalist></label>
+              <label>License reference<input required maxLength={300} value={form.licenseReference} onChange={(event) => updateProductField('licenseReference', event.target.value)} /></label>
+              <label className="catalogue-checkbox"><input type="checkbox" checked={form.prescriptionRequired} onChange={(event) => updateProductField('prescriptionRequired', event.target.checked)} /> Prescription required</label>
+              <button type="submit" className="primary-cta dark" disabled={saving || !sourceStatus?.configured}>{saving ? 'Saving…' : editingProductId ? 'Save changes' : 'Add pending product'}</button>
+            </form>
+          </article>
+          <article className="catalogue-panel">
+            <div className="catalogue-panel-heading"><h3>Catalogue products</h3><span>{total} total</span></div>
+            <div className="catalogue-filter-row">
+              <label>Status<select value={status} onChange={(event) => { setPage(1); setStatus(event.target.value as typeof status) }}><option value="all">All products</option><option value="pending">Pending</option><option value="approved">Approved</option><option value="rejected">Rejected</option><option value="inactive">Inactive</option></select></label>
+              <label className="admin-search"><Search className="icon" /><input value={query} onChange={(event) => { setPage(1); setQuery(event.target.value) }} placeholder="Name, generic, strength, maker" /></label>
+            </div>
+            <div className="catalogue-record-list">
+              {products.map((product) => (
+                <article className="catalogue-record" key={product.id}>
+                  <div className="admin-record-heading"><h4>{product.name}</h4><span className={`admin-status-pill ${product.status}`}>{product.status}</span></div>
+                  <p>{product.genericName} · {product.strength} · {product.dosageForm} · {product.packQuantity} {product.packUnit}</p>
+                  <p>{product.manufacturer} · {product.dataSource} · {product.licenseReference}</p>
+                  {product.rejectionReason && <p className="catalogue-rejection">{product.rejectionReason}</p>}
+                  <div className="catalogue-record-actions">
+                    <button type="button" className="quiet-action" onClick={() => editProduct(product)}>Edit</button>
+                    {product.status !== 'approved' && <button type="button" className="quiet-action" disabled={saving || !sourceStatus?.configured} onClick={() => void decideProduct(product, 'approved')}>Approve</button>}
+                    {product.status !== 'rejected' && <button type="button" className="quiet-action danger-action" disabled={saving} onClick={() => void decideProduct(product, 'rejected')}>Reject</button>}
+                    {product.status !== 'inactive' && <button type="button" className="quiet-action" disabled={saving} onClick={() => void decideProduct(product, 'inactive')}>Deactivate</button>}
+                  </div>
+                </article>
+              ))}
+              {!products.length && !loading && <p className="admin-empty">No catalogue products match this filter.</p>}
+            </div>
+            <div className="catalogue-pagination"><button type="button" className="quiet-action" disabled={page <= 1} onClick={() => setPage((current) => current - 1)}>Previous</button><span>Page {page} of {pageCount}</span><button type="button" className="quiet-action" disabled={page >= pageCount} onClick={() => setPage((current) => current + 1)}>Next</button></div>
+          </article>
+        </div>
+      )}
+
+      {tab === 'requests' && (
+        <div className="catalogue-panel">
+          <div className="catalogue-panel-heading"><div><h3>Pharmacy product requests</h3><p className="catalogue-help">Requests are scoped to their pharmacy; approval links only to an existing approved catalogue product.</p></div><label>Status<select value={requestStatus} onChange={(event) => setRequestStatus(event.target.value as typeof requestStatus)}><option value="pending">Pending</option><option value="approved">Approved</option><option value="rejected">Rejected</option><option value="all">All requests</option></select></label></div>
+          <div className="catalogue-record-list">
+            {requests.map((request) => (
+              <article className="catalogue-record" key={request.id}>
+                <div className="admin-record-heading"><h4>{request.name}</h4><span className={`admin-status-pill ${request.status}`}>{request.status}</span></div>
+                <p>{request.genericName} · {request.strength || 'Strength not supplied'} · {request.dosageForm || 'Form not supplied'} · {request.pharmacyName}</p>
+                <p>{request.composition || 'Composition not supplied'} · {request.manufacturer || 'Manufacturer not supplied'} · {request.packDescription || 'Pack not supplied'}</p>
+                {request.note && <p>{request.note}</p>}
+                {request.reviewReason && <p className="catalogue-rejection">{request.reviewReason}</p>}
+                {request.status === 'pending' && <button type="button" className="quiet-action" onClick={() => { setReviewRequest(request); setRequestReason(''); setRequestProductId('') }}>Review request</button>}
+              </article>
+            ))}
+            {!requests.length && !loading && <p className="admin-empty">No medicine requests match this status.</p>}
+          </div>
+          {reviewRequest && (
+            <form className="catalogue-request-review" onSubmit={(event) => { event.preventDefault(); void decideRequest('approved') }}>
+              <h4>Review: {reviewRequest.name}</h4>
+              <label>Link approved catalogue product<select value={requestProductId} onChange={(event) => setRequestProductId(event.target.value)}><option value="">Select an approved exact variant</option>{approvedProducts.map((product) => <option key={product.id} value={product.id}>{product.name} · {product.genericName} · {product.strength} · #{product.id}</option>)}</select></label>
+              <label>Rejection reason<textarea value={requestReason} onChange={(event) => setRequestReason(event.target.value)} maxLength={500} placeholder="Required only when rejecting" /></label>
+              <div className="catalogue-record-actions"><button type="submit" className="primary-cta dark" disabled={saving || !requestProductId}>Approve and link</button><button type="button" className="quiet-action danger-action" disabled={saving || requestReason.trim().length < 3} onClick={() => void decideRequest('rejected')}>Reject request</button><button type="button" className="quiet-action" onClick={() => setReviewRequest(null)}>Cancel</button></div>
+            </form>
+          )}
+        </div>
+      )}
+
+      {tab === 'imports' && (
+        <div className="catalogue-layout">
+          <article className="catalogue-panel">
+            <div className="catalogue-panel-heading"><h3>CSV / Excel import</h3></div>
+            <p className="catalogue-help">Import preview validates rows and duplicates without adding products. Commit creates pending review entries only and requires a configured licensed source.</p>
+            <div className="catalogue-record-actions">
+              <button type="button" className="quiet-action" onClick={() => void downloadTemplate('csv')}>Download CSV template</button>
+              <button type="button" className="quiet-action" onClick={() => void downloadTemplate('xlsx')}>Download Excel template</button>
+            </div>
+            <form className="catalogue-form-grid" onSubmit={(event) => void previewImport(event)}>
+              <label>CSV or XLSX file<input required type="file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onChange={(event) => setImportFile(event.target.files?.[0] ?? null)} /></label>
+              <label>Data source<input required list="catalogue-approved-sources" value={importDataSource} onChange={(event) => setImportDataSource(event.target.value)} /></label>
+              <label>License reference<input required value={importLicenseReference} onChange={(event) => setImportLicenseReference(event.target.value)} /></label>
+              <label className="catalogue-checkbox"><input type="checkbox" checked={importLicenseConfirmed} onChange={(event) => setImportLicenseConfirmed(event.target.checked)} /> I confirm this file may be used under the stated license.</label>
+              <button type="submit" className="primary-cta dark" disabled={saving}>{saving ? 'Checking file…' : 'Validate and preview'}</button>
+            </form>
+            {selectedImport && (
+              <div className="catalogue-import-preview">
+                <h4>Preview #{selectedImport.id} · {selectedImport.fileName}</h4>
+                <p>{selectedImport.totalRows} rows · {selectedImport.validRows} valid · {selectedImport.invalidRows} invalid · {selectedImport.duplicateRows} duplicates</p>
+                <p>Source: {selectedImport.dataSource} · License: {selectedImport.licenseReference} · {selectedImport.licenseConfirmed ? 'confirmed' : 'not confirmed'}</p>
+                <div className="catalogue-import-rows">
+                  {(selectedImport.rows ?? []).map((row) => (
+                    <article key={row.rowNumber}><strong>Row {row.rowNumber} · {row.status}</strong><span>{String(row.rowData.name ?? 'Unnamed row')} · {String(row.rowData.genericName ?? '')}</span>{row.errors.map((rowError) => <small key={rowError}>{rowError}</small>)}</article>
+                  ))}
+                </div>
+                {selectedImport.status === 'preview' && (
+                  <button type="button" className="primary-cta dark" disabled={saving || !sourceIsApproved || !selectedImport.licenseConfirmed || selectedImport.validRows < 1} onClick={() => void commitImport()}>
+                    {saving ? 'Committing…' : 'Commit valid rows as pending'}
+                  </button>
+                )}
+              </div>
+            )}
+          </article>
+          <article className="catalogue-panel">
+            <h3>Import history</h3>
+            <div className="catalogue-record-list">
+              {imports.map((item) => <article className="catalogue-record" key={item.id}><div className="admin-record-heading"><h4>{item.fileName}</h4><span className={`admin-status-pill ${item.status}`}>{item.status}</span></div><p>{item.dataSource} · {item.licenseReference}</p><p>{item.totalRows} rows · {item.validRows} valid · {item.invalidRows} invalid · {item.duplicateRows} duplicates</p><button type="button" className="quiet-action" onClick={() => void openImport(item.id)}>Open preview and errors</button></article>)}
+              {!imports.length && !loading && <p className="admin-empty">No imports have been recorded.</p>}
+            </div>
+          </article>
+        </div>
+      )}
+
+      {tab === 'taxonomy' && (
+        <div className="catalogue-layout">
+          <article className="catalogue-panel">
+            <h3>Product categories</h3>
+            <form className="catalogue-taxonomy-form" onSubmit={(event) => { event.preventDefault(); void addTaxonomyEntry('categories') }}>
+              <label>Category name<input required maxLength={100} value={categoryName} onChange={(event) => setCategoryName(event.target.value)} /></label>
+              <label>Parent category<select value={categoryParentId} onChange={(event) => setCategoryParentId(event.target.value)}><option value="">Top-level category</option>{categories.filter((entry) => entry.isActive && !entry.parentId).map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select></label>
+              <button type="submit" className="primary-cta dark" disabled={saving}>Add category</button>
+            </form>
+            <div className="catalogue-taxonomy-list">{categories.map((entry) => <div key={entry.id}><span>{entry.parentId ? '↳ ' : ''}{entry.name}</span><small>{entry.isActive ? 'Active' : 'Inactive'} · #{entry.id}</small><span className="catalogue-taxonomy-actions"><button type="button" className="quiet-action" disabled={saving} onClick={() => void editTaxonomyEntry('categories', entry)}>Edit</button><button type="button" className="quiet-action" disabled={saving} onClick={() => void setTaxonomyActive('categories', entry)}>{entry.isActive ? 'Deactivate' : 'Reactivate'}</button></span></div>)}</div>
+          </article>
+          <article className="catalogue-panel">
+            <h3>Dosage forms</h3>
+            <form className="catalogue-taxonomy-form" onSubmit={(event) => { event.preventDefault(); void addTaxonomyEntry('dosage-forms') }}>
+              <label>Dosage-form name<input required maxLength={100} value={dosageFormName} onChange={(event) => setDosageFormName(event.target.value)} /></label>
+              <label>Parent form<select value={dosageFormParentId} onChange={(event) => setDosageFormParentId(event.target.value)}><option value="">Top-level dosage form</option>{dosageForms.filter((entry) => entry.isActive && !entry.parentId).map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select></label>
+              <button type="submit" className="primary-cta dark" disabled={saving}>Add dosage form</button>
+            </form>
+            <div className="catalogue-taxonomy-list">{dosageForms.map((entry) => <div key={entry.id}><span>{entry.parentId ? '↳ ' : ''}{entry.name}</span><small>{entry.isActive ? 'Active' : 'Inactive'} · #{entry.id}</small><span className="catalogue-taxonomy-actions"><button type="button" className="quiet-action" disabled={saving} onClick={() => void editTaxonomyEntry('dosage-forms', entry)}>Edit</button><button type="button" className="quiet-action" disabled={saving} onClick={() => void setTaxonomyActive('dosage-forms', entry)}>{entry.isActive ? 'Deactivate' : 'Reactivate'}</button></span></div>)}</div>
+          </article>
+        </div>
+      )}
+
+      {tab === 'audit' && (
+        <article className="catalogue-panel">
+          <h3>Catalogue audit history</h3>
+          <div className="catalogue-record-list">
+            {audit.map((entry) => <article className="catalogue-record" key={entry.id}><div className="admin-record-heading"><h4>{entry.action.replaceAll('_', ' ')}</h4><time>{new Date(entry.createdAt).toLocaleString()}</time></div><p>{entry.entityType} #{entry.entityId ?? '—'} · {JSON.stringify(entry.details)}</p></article>)}
+            {!audit.length && !loading && <p className="admin-empty">No catalogue audit events have been recorded.</p>}
+          </div>
+        </article>
+      )}
+    </section>
   )
 }
 
@@ -11190,11 +12556,13 @@ function DashboardPage({
   onCatalogChange,
   onPharmacyNameChange,
   onSignOut,
+  nativePush,
 }: {
   ownerSession: OwnerSession
   onCatalogChange: () => void
   onPharmacyNameChange: (name: string) => void
   onSignOut: () => void
+  nativePush: ReturnType<typeof useNativePushNotifications>
 }) {
   const { section, orderId, orderView, enquiryId } = useParams()
   const navigate = useNavigate()
@@ -11284,9 +12652,40 @@ function DashboardPage({
     isOwner,
   )
   const [fontScale, setFontScale] = useState(() => {
-    const saved = Number(localStorage.getItem(`pharma-plus-owner-font-${ownerSession.user.id}`))
-    return Number.isFinite(saved) && saved >= 0.9 && saved <= 1.2 ? saved : 1
+    const stored = localStorage.getItem(`pharma-plus-owner-font-${ownerSession.user.id}`)
+    if (stored === null) return 1
+    const saved = Number(stored)
+    if (!Number.isFinite(saved) || saved < 0.9 || saved > 1.2) return 1
+    return saved < 0.95 ? 0.9 : saved < 1.05 ? 1 : 1.1
   })
+  const [appearance, setAppearance] = useState<OwnerAppearance>(() => {
+    const saved = localStorage.getItem(`pharma-plus-owner-appearance-${ownerSession.user.id}`)
+    return saved === 'light' || saved === 'dark' || saved === 'system' ? saved : 'system'
+  })
+  const updateOwnerTextScale = (nextScale: number) => {
+    setFontScale(nextScale)
+    localStorage.setItem(`pharma-plus-owner-font-${ownerSession.user.id}`, String(nextScale))
+  }
+  const updateOwnerAppearance = (nextAppearance: OwnerAppearance) => {
+    setAppearance(nextAppearance)
+    localStorage.setItem(`pharma-plus-owner-appearance-${ownerSession.user.id}`, nextAppearance)
+  }
+
+  useEffect(() => {
+    const root = document.documentElement
+    const media = window.matchMedia('(prefers-color-scheme: dark)')
+    const updateTheme = () => {
+      root.dataset.ownerTheme = appearance === 'system'
+        ? media.matches ? 'dark' : 'light'
+        : appearance
+    }
+    updateTheme()
+    media.addEventListener('change', updateTheme)
+    return () => {
+      media.removeEventListener('change', updateTheme)
+      delete root.dataset.ownerTheme
+    }
+  }, [appearance])
   const sectionTitles: Record<string, string> = {
     home: `Welcome, ${ownerSession.user.fullName}`,
     orders: 'Orders',
@@ -11424,7 +12823,7 @@ function DashboardPage({
 
   return (
     <>
-    <motion.div initial={shouldReduceMotion ? false : { opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={shouldReduceMotion ? undefined : { opacity: 0, y: -12 }} transition={{ duration: shouldReduceMotion ? 0 : 0.22, ease: 'easeOut' }} className={`screen dashboard-screen${activeSection === 'medicine-enquiries' && enquiryId ? ' o22-screen' : activeSection === 'more' ? ' o23-screen' : ''}`} style={{ zoom: fontScale }}>
+    <motion.div initial={shouldReduceMotion ? false : { opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={shouldReduceMotion ? undefined : { opacity: 0, y: -12 }} transition={{ duration: shouldReduceMotion ? 0 : 0.22, ease: 'easeOut' }} className={`screen dashboard-screen${activeSection === 'medicine-enquiries' && enquiryId ? ' o22-screen' : activeSection === 'more' ? ' o23-screen' : ''}${keyboardOpen ? ' keyboard-open' : ''}`} style={{ zoom: fontScale }}>
       <div className="dashboard-shell">
         <aside className="sidebar">
           <div className="brand-block">
@@ -11467,11 +12866,6 @@ function DashboardPage({
               <small>{dashboardHeaderSubtitle}</small>
             </div>
             <div className="header-actions">
-              <label className="owner-font-control"><span>Text size</span><input aria-label="Owner dashboard text size" type="range" min="0.9" max="1.2" step="0.05" value={fontScale} onChange={(event) => {
-                const nextScale = Number(event.target.value)
-                setFontScale(nextScale)
-                localStorage.setItem(`pharma-plus-owner-font-${ownerSession.user.id}`, String(nextScale))
-              }} /><strong>{Math.round(fontScale * 100)}%</strong></label>
               {isOwner && <button className="icon-button light notification-button" aria-label={`View notifications${notificationCount ? `, ${notificationCount} unread` : ''}`} onClick={() => navigate('/dashboard/notifications')}>
                 <BellRing className="icon" />
                 {notificationCount > 0 && <span className="notification-badge">{notificationCount > 9 ? '9+' : notificationCount}</span>}
@@ -11517,7 +12911,7 @@ function DashboardPage({
               <PharmacyOrdersScreen token={ownerSession.token} orderId={orderId} orderView={orderView} />
             </>
           )}
-          {isOwner && activeSection === 'notifications' && <OrderNotificationsPage session={ownerSession} isOwner />}
+          {isOwner && activeSection === 'notifications' && <OrderNotificationsPage session={ownerSession} isOwner nativePush={nativePush} />}
           {activeSection === 'medicines' && <PharmacyMedicinesScreen onCatalogChange={onCatalogChange} token={ownerSession.token} />}
           {(isOwner || ownerSession.user.staffRole === 'inventory') && activeSection === 'suppliers' && <PharmacySuppliersScreen token={ownerSession.token} />}
           {(isOwner || ownerSession.user.staffRole === 'inventory') && activeSection === 'purchases' && (
@@ -11539,8 +12933,13 @@ function DashboardPage({
           {activeSection === 'more' && (
             <OwnerMoreWorkspace
               pharmacyName={ownerSession.user.pharmacyName ?? 'Pharmacy'}
+              fullName={ownerSession.user.fullName}
               accountLabel={isOwner ? 'Owner account' : `${ownerSession.user.staffRole ?? 'Pharmacy'} staff`}
               entries={moreWorkspaceItems}
+              fontScale={fontScale}
+              onTextScaleChange={updateOwnerTextScale}
+              appearance={appearance}
+              onAppearanceChange={updateOwnerAppearance}
               onSignOut={onSignOut}
             />
           )}
@@ -11548,20 +12947,30 @@ function DashboardPage({
         </motion.main>
       </div>
     </motion.div>
-    {typeof document !== 'undefined' && activeSection !== 'medicine-enquiries' && !enquiryId && createPortal(mobileNavigation, document.body)}
+    {typeof document !== 'undefined' && createPortal(mobileNavigation, document.body)}
     </>
   )
 }
 
 function OwnerMoreWorkspace({
   pharmacyName,
+  fullName,
   accountLabel,
   entries,
+  fontScale,
+  onTextScaleChange,
+  appearance,
+  onAppearanceChange,
   onSignOut,
 }: {
   pharmacyName: string
+  fullName: string
   accountLabel: string
   entries: OwnerMoreEntry[]
+  fontScale: number
+  onTextScaleChange: (value: number) => void
+  appearance: OwnerAppearance
+  onAppearanceChange: (value: OwnerAppearance) => void
   onSignOut: () => void
 }) {
   return (
@@ -11575,21 +12984,59 @@ function OwnerMoreWorkspace({
         <span className="o23-pharmacy-icon"><Store aria-hidden="true" /></span>
         <span className="o23-pharmacy-copy"><strong>{pharmacyName}</strong><small>{accountLabel}</small></span>
       </section>
+      <section className="o23-profile-preferences" aria-labelledby="o23-profile-heading">
+        <div className="o23-profile-heading">
+          <span className="o23-profile-icon"><User aria-hidden="true" /></span>
+          <span><h2 id="o23-profile-heading">Profile & preferences</h2><small>{fullName}</small></span>
+        </div>
+        <fieldset className="o23-text-scale">
+          <legend>Appearance</legend>
+          <div className="o23-text-scale-options">
+            {ownerAppearanceOptions.map(({ label, value }) => (
+              <button
+                type="button"
+                key={value}
+                className={appearance === value ? 'selected' : ''}
+                aria-pressed={appearance === value}
+                onClick={() => onAppearanceChange(value)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </fieldset>
+        <fieldset className="o23-text-scale">
+          <legend>Text size</legend>
+          <div className="o23-text-scale-options">
+            {ownerTextScaleOptions.map(({ label, value }) => (
+              <button
+                type="button"
+                key={label}
+                className={fontScale === value ? 'selected' : ''}
+                aria-pressed={fontScale === value}
+                onClick={() => onTextScaleChange(value)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <small>Medium is the default size (100%).</small>
+        </fieldset>
+      </section>
       <nav className="o23-tools-list" aria-label="Pharmacy business tools">
         {entries.map(({ label, description, icon: Icon, links }) => (
           <article className="o23-tool-item" key={label}>
-            <span className="o23-tool-icon"><Icon aria-hidden="true" /></span>
-            <div className="o23-tool-copy">
-              <strong>{label}</strong>
-              <small>{description}</small>
-            </div>
-            {links.length === 1 ? (
-              <NavLink to={`/dashboard/${links[0].section}`} aria-label={links[0].label} className="o23-tool-open">
-                <ChevronRight aria-hidden="true" />
-              </NavLink>
-            ) : (
+            <NavLink to={`/dashboard/${links[0].section}`} className="o23-tool-main-link">
+              <span className="o23-tool-icon"><Icon aria-hidden="true" /></span>
+              <span className="o23-tool-copy">
+                <strong>{label}</strong>
+                <small>{description}</small>
+              </span>
+              {links.length === 1 && <ChevronRight className="o23-tool-open-icon" aria-hidden="true" />}
+            </NavLink>
+            {links.length > 1 && (
               <div className="o23-tool-links">
-                {links.map((link) => (
+                {links.slice(1).map((link) => (
                   <NavLink key={link.section} to={`/dashboard/${link.section}`}>{link.label}</NavLink>
                 ))}
               </div>
@@ -13293,6 +14740,8 @@ function MarketplaceSettingsScreen({
     deliveryAvailable: false,
     pickupAvailable: true,
   })
+  const [savedForm, setSavedForm] = useState<typeof form | null>(null)
+  const [editing, setEditing] = useState(false)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [upiQrFile, setUpiQrFile] = useState<File | null>(null)
@@ -13312,7 +14761,7 @@ function MarketplaceSettingsScreen({
         const response = await ownerApiFetch('/api/owner/marketplace-settings', token)
         const result = await response.json()
         if (!response.ok) throw new Error(result.error || 'Could not load marketplace settings.')
-        if (!cancelled) setForm({
+        const loadedForm = {
           name: result.name,
           latitude: result.latitude === null ? '' : String(result.latitude),
           longitude: result.longitude === null ? '' : String(result.longitude),
@@ -13321,7 +14770,10 @@ function MarketplaceSettingsScreen({
             ? result.deliveryAvailable
             : result.deliveryFee !== '' && result.deliveryFee !== null,
           pickupAvailable: result.pickupAvailable,
-        })
+        }
+        if (!cancelled) setForm(loadedForm)
+        if (!cancelled) setSavedForm(loadedForm)
+        if (!cancelled) setEditing(false)
         if (!cancelled) setUpiQrAvailable(result.upiQrAvailable === true)
         if (!cancelled) setUpiQrUploadsEnabled(result.upiQrUploadsEnabled === true)
       } catch (requestError) {
@@ -13350,6 +14802,7 @@ function MarketplaceSettingsScreen({
       return
     }
     try {
+      const submittedForm = { ...form, name: form.name.trim() }
       const response = await ownerApiFetch('/api/owner/marketplace-settings', token, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
@@ -13365,9 +14818,12 @@ function MarketplaceSettingsScreen({
       const result = await response.json()
       if (!response.ok) throw new Error(result.error || 'Could not save marketplace settings.')
       if (typeof result.name === 'string') {
-        setForm((current) => ({ ...current, name: result.name }))
+        submittedForm.name = result.name
         onPharmacyNameChange(result.name)
       }
+      setForm(submittedForm)
+      setSavedForm(submittedForm)
+      setEditing(false)
       setMessage('Settings saved. The customer catalog and checkout will use these fulfillment options.')
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : 'Could not save marketplace settings.')
@@ -13425,15 +14881,35 @@ function MarketplaceSettingsScreen({
     }
   }
 
+  const cancelEditing = () => {
+    if (savedForm) setForm(savedForm)
+    setEditing(false)
+    setError('')
+    setMessage('')
+  }
+
   return (
     <section className="marketplace-settings-panel">
       <div className="pharmacy-page-heading">
-      <div><h3>Pharmacy settings</h3><p>Configure fulfillment, optional location, and payment details for your pharmacy.</p></div>
+        <div><h3>Pharmacy settings</h3><p>Configure fulfillment, optional location, and payment details for your pharmacy.</p></div>
+        {!loading && savedForm && !editing && (
+          <button type="button" className="quiet-action" onClick={() => { setEditing(true); setMessage('') }}>
+            Edit settings
+          </button>
+        )}
       </div>
       {error && <p className="owner-form-error" role="alert">{error}</p>}
       {message && <p className="verification-success" role="status">{message}</p>}
       {loading ? <p className="inventory-note">Loading marketplace settings…</p> : (
         <>
+          {!editing && savedForm ? (
+            <dl className="marketplace-settings-summary">
+              <div><dt>Pharmacy display name</dt><dd>{savedForm.name}</dd></div>
+              <div><dt>Delivery</dt><dd>{savedForm.deliveryAvailable ? `Enabled · ₹${savedForm.deliveryFee || '0.00'} fee` : 'Disabled'}</dd></div>
+              <div><dt>Pickup</dt><dd>{savedForm.pickupAvailable ? 'Enabled' : 'Disabled'}</dd></div>
+              <div><dt>Coordinates</dt><dd>{savedForm.latitude && savedForm.longitude ? `${savedForm.latitude}, ${savedForm.longitude}` : 'Not set'}</dd></div>
+            </dl>
+          ) : (
           <form className="marketplace-settings-form" onSubmit={(event) => void saveSettings(event)}>
             <label>Pharmacy display name
               <input required minLength={2} maxLength={120} value={form.name} onChange={(event) => setForm((current) => ({ ...current, name: event.target.value }))} />
@@ -13456,8 +14932,12 @@ function MarketplaceSettingsScreen({
             <label>Longitude
               <input type="number" min="-180" max="180" step="any" placeholder="Optional" value={form.longitude} onChange={(event) => setForm((current) => ({ ...current, longitude: event.target.value }))} />
             </label>
-            <button type="submit" className="accept-action" disabled={saving}>{saving ? 'Saving…' : 'Save settings'}</button>
+            <div className="marketplace-settings-actions">
+              <button type="submit" className="accept-action" disabled={saving}>{saving ? 'Saving…' : 'Save settings'}</button>
+              {savedForm && <button type="button" className="quiet-action" disabled={saving} onClick={cancelEditing}>Cancel</button>}
+            </div>
           </form>
+          )}
           <section className="marketplace-upi-settings">
             <div>
               <h4>UPI QR code</h4>
@@ -15536,6 +17016,7 @@ function PharmacyMedicinesScreen({ onCatalogChange, token }: { onCatalogChange: 
     batchNumber: '',
     quantityReceived: '',
     purchasePrice: '',
+    manufacturingDate: '',
     expiryDate: '',
   })
   const [receiptError, setReceiptError] = useState('')
@@ -15693,6 +17174,7 @@ function PharmacyMedicinesScreen({ onCatalogChange, token }: { onCatalogChange: 
       batchNumber: '',
       quantityReceived: '',
       purchasePrice: '',
+      manufacturingDate: '',
       expiryDate: '',
     })
     setReceiptError('')
@@ -15835,6 +17317,7 @@ function PharmacyMedicinesScreen({ onCatalogChange, token }: { onCatalogChange: 
           batchNumber: receiptForm.batchNumber,
           quantityReceived: Number(receiptForm.quantityReceived),
           purchasePrice: Number(receiptForm.purchasePrice),
+          manufacturingDate: receiptForm.manufacturingDate || null,
           expiryDate: receiptForm.expiryDate,
         }),
       })
@@ -15843,7 +17326,7 @@ function PharmacyMedicinesScreen({ onCatalogChange, token }: { onCatalogChange: 
 
       const receivedMedicineId = receiptMedicine.id
       setReceiptMedicine(null)
-      setReceiptForm({ supplierName: '', batchNumber: '', quantityReceived: '', purchasePrice: '', expiryDate: '' })
+      setReceiptForm({ supplierName: '', batchNumber: '', quantityReceived: '', purchasePrice: '', manufacturingDate: '', expiryDate: '' })
       setBatchRecords((current) => {
         const next = { ...current }
         delete next[receivedMedicineId]
@@ -15876,6 +17359,8 @@ function PharmacyMedicinesScreen({ onCatalogChange, token }: { onCatalogChange: 
     const stock = Number(form.stock)
     const reorderLevel = Number(form.reorderLevel)
     const gstRate = Number(form.gstRate)
+    const mrp = form.mrp.trim() ? Number(form.mrp) : null
+    const purchasePrice = form.purchasePrice.trim() ? Number(form.purchasePrice) : null
     if (!Number.isFinite(price) || price < 0 || price > 9999999999.99
       || Math.abs(price * 100 - Math.round(price * 100)) > 0.000001) {
       setStepError('Enter a non-negative sale price with no more than two decimal places.')
@@ -15889,6 +17374,17 @@ function PharmacyMedicinesScreen({ onCatalogChange, token }: { onCatalogChange: 
     if (!Number.isFinite(gstRate) || gstRate < 0 || gstRate > 100
       || Math.abs(gstRate * 100 - Math.round(gstRate * 100)) > 0.000001) {
       setStepError('GST rate must be between 0 and 100 with no more than two decimal places.')
+      return
+    }
+    if (mrp !== null && (!Number.isFinite(mrp) || mrp < price || mrp > 9999999999.99
+      || Math.abs(mrp * 100 - Math.round(mrp * 100)) > 0.000001)) {
+      setStepError('MRP must be at least the sale price and have no more than two decimal places.')
+      return
+    }
+    if (purchasePrice !== null && (!Number.isFinite(purchasePrice) || purchasePrice < 0
+      || purchasePrice > 9999999999.99
+      || Math.abs(purchasePrice * 100 - Math.round(purchasePrice * 100)) > 0.000001)) {
+      setStepError('Purchase cost must be non-negative with no more than two decimal places.')
       return
     }
     if (form.sku.trim() && !/^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$/.test(form.sku.trim())) {
@@ -15927,16 +17423,20 @@ function PharmacyMedicinesScreen({ onCatalogChange, token }: { onCatalogChange: 
         method: editingId ? 'PATCH' : 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(editingId ? {
+          catalogueProductId: form.catalogueProductId,
           name: form.name,
           category: form.category,
           pack: form.pack,
           brandName: form.brandName,
           genericName: form.genericName,
+          composition: form.composition,
+          barcode: form.barcode,
           strength: form.strength,
           dosageForm: form.dosageForm,
           packQuantity: Number(form.packQuantity),
           packUnit: form.packUnit,
           price,
+          mrp,
           sku: form.sku,
           manufacturer: form.manufacturer,
           gstRate,
@@ -15950,13 +17450,34 @@ function PharmacyMedicinesScreen({ onCatalogChange, token }: { onCatalogChange: 
           packQuantity: Number(form.packQuantity),
           imageUrl,
           price,
+          mrp,
+          purchasePrice,
           stock,
           reorderLevel,
           gstRate,
+          manufacturingDate: form.manufacturingDate || null,
           expiry: form.expiry || null,
         }),
       })
-      const result = await response.json()
+      const result = await response.json() as {
+        error?: string
+        code?: string
+        existingMedicineId?: number
+        existingMedicineName?: string
+      } & Partial<InventoryRecord>
+      const duplicateId = result.existingMedicineId
+      if (!response.ok && response.status === 409 &&
+          result.code === 'DUPLICATE_MEDICINE_LISTING' &&
+          typeof duplicateId === 'number' && Number.isSafeInteger(duplicateId) &&
+          editingId === null) {
+        const existingMedicine = inventory.find((item) => item.id === duplicateId)
+        setForm(null)
+        setSelectedImage(null)
+        setSelectedInventoryItemId(duplicateId)
+        setInventoryAuditNotice(`${result.existingMedicineName || 'This medicine'} is already listed. Use its batch tools to receive more stock.`)
+        if (existingMedicine) openBatchScreen(existingMedicine)
+        return
+      }
       if (!response.ok) throw new Error(result.error || 'Could not save medicine.')
       const saved = result as InventoryRecord
       setInventory((current) => editingId
@@ -16087,6 +17608,9 @@ function PharmacyMedicinesScreen({ onCatalogChange, token }: { onCatalogChange: 
           <label>Product identity
             <input maxLength={200} required value={form.genericName} onChange={(event) => setForm({ ...form, genericName: event.target.value })} />
           </label>
+          <label>Composition
+            <input maxLength={500} value={form.composition} onChange={(event) => setForm({ ...form, composition: event.target.value })} />
+          </label>
           <label>Brand
             <input maxLength={200} required value={form.brandName} onChange={(event) => setForm({ ...form, brandName: event.target.value })} />
           </label>
@@ -16102,12 +17626,18 @@ function PharmacyMedicinesScreen({ onCatalogChange, token }: { onCatalogChange: 
             <label>Selling price (₹)
               <input type="number" min="0" max="9999999999.99" step="0.01" required value={form.price} onChange={(event) => setForm({ ...form, price: event.target.value })} />
             </label>
+            <label>MRP (₹)
+              <input type="number" min="0" max="9999999999.99" step="0.01" value={form.mrp} onChange={(event) => setForm({ ...form, mrp: event.target.value })} />
+            </label>
             <label>Category
               <select required value={form.category} onChange={(event) => setForm({ ...form, category: event.target.value })}>
-                {inventoryCategories.filter((category) => category !== 'All categories').map((category) => <option key={category} value={category}>{category}</option>)}
+                {ownerMedicineCategoryOptions.map((category) => <option key={category} value={category}>{category}</option>)}
               </select>
             </label>
           </div>
+          <label>Barcode
+            <input maxLength={100} value={form.barcode} onChange={(event) => setForm({ ...form, barcode: event.target.value })} />
+          </label>
           <section className="o31-edit-toggles" aria-label="Medicine listing options">
             <label>
               <span><strong>Active listing</strong><small>Visible only if the pharmacy is approved and stock is sellable.</small></span>
@@ -16210,22 +17740,76 @@ function PharmacyMedicinesScreen({ onCatalogChange, token }: { onCatalogChange: 
               <div className="medicine-editor-step-heading"><span>PRODUCT CATALOG</span><h4>Medicine information</h4></div>
               {stepError && <p className="medicine-editor-error" role="alert">{stepError}</p>}
               <p className="inventory-note">Exact-match listings require the same brand, generic ingredient, strength, dosage form, and pack dimensions. Enter these from the product packaging.</p>
+              {editingId === null && (
+                <MedicineCataloguePicker
+                  token={token}
+                  onManual={() => {
+                    setSelectedImage(null)
+                    setForm((current) => current ? {
+                      ...current,
+                      catalogueProductId: null,
+                      name: '',
+                      brandName: '',
+                      genericName: '',
+                      composition: '',
+                      strength: '',
+                      dosageForm: '',
+                      packQuantity: '',
+                      packUnit: '',
+                      category: '',
+                      manufacturer: '',
+                      barcode: '',
+                      imageUrl: '',
+                      prescriptionRequired: false,
+                    } : current)
+                  }}
+                  onSelect={(product) => setForm((current) => current ? {
+                    ...current,
+                    catalogueProductId: product.id,
+                    name: product.name,
+                    brandName: product.brandName ?? product.name,
+                    genericName: product.genericName,
+                    composition: product.composition,
+                    strength: product.strength,
+                    dosageForm: product.dosageForm,
+                    packQuantity: String(product.packQuantity),
+                    packUnit: product.packUnit,
+                    pack: `${product.packQuantity} ${product.packUnit}`,
+                    category: product.category,
+                    manufacturer: product.manufacturer,
+                    barcode: product.barcode ?? '',
+                    imageUrl: product.referenceImageUrl ?? '',
+                    prescriptionRequired: product.prescriptionRequired,
+                  } : current)}
+                />
+              )}
+              {form.catalogueProductId !== null && (
+                <div className="medicine-catalogue-selected" role="status">
+                  <span><Check className="icon" /> Verified catalogue variant selected; identity fields are locked.</span>
+                  {editingId === null && <button type="button" className="quiet-action" onClick={() => setForm((current) => current ? { ...current, catalogueProductId: null } : current)}>Use manual product instead</button>}
+                </div>
+              )}
               <div className="medicine-editor-fields">
-                <label className="medicine-field-wide">Medicine name<input autoFocus required placeholder="e.g. Paracetamol 500 mg" value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} /></label>
-                <label>Brand<input required placeholder="Brand as printed on pack" value={form.brandName} onChange={(event) => setForm({ ...form, brandName: event.target.value })} /></label>
-                <label>Generic ingredient<input required placeholder="Active ingredient(s)" value={form.genericName} onChange={(event) => setForm({ ...form, genericName: event.target.value })} /></label>
-                <label>Strength<input required placeholder="e.g. 500 mg" value={form.strength} onChange={(event) => setForm({ ...form, strength: event.target.value })} /></label>
-                <label>Dosage form<input required placeholder="e.g. tablet, capsule, syrup" value={form.dosageForm} onChange={(event) => setForm({ ...form, dosageForm: event.target.value })} /></label>
-                <label>Pack quantity<input required type="number" min="1" step="1" placeholder="e.g. 10" value={form.packQuantity} onChange={(event) => setForm({ ...form, packQuantity: event.target.value })} /></label>
-                <label>Pack unit<input required placeholder="e.g. tablets, capsules, mL" value={form.packUnit} onChange={(event) => setForm({ ...form, packUnit: event.target.value })} /></label>
-                <label>Category<input required list="medicine-category-options" placeholder="Choose or type a category" value={form.category} onChange={(event) => setForm({ ...form, category: event.target.value })} /><datalist id="medicine-category-options">{categories.map((category) => <option key={category.name} value={category.name} />)}</datalist></label>
-                <label>Pack size<input required placeholder="e.g. 10 tablets" value={form.pack} onChange={(event) => setForm({ ...form, pack: event.target.value })} /></label>
+                <label className="medicine-field-wide">Medicine name<input autoFocus required readOnly={form.catalogueProductId !== null} placeholder="e.g. Paracetamol 500 mg" value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} /></label>
+                <label>Brand<input required readOnly={form.catalogueProductId !== null} placeholder="Brand as printed on pack" value={form.brandName} onChange={(event) => setForm({ ...form, brandName: event.target.value })} /></label>
+                <label>Generic ingredient<input required readOnly={form.catalogueProductId !== null} placeholder="Active ingredient(s)" value={form.genericName} onChange={(event) => setForm({ ...form, genericName: event.target.value })} /></label>
+                <label className="medicine-field-wide">Composition<input readOnly={form.catalogueProductId !== null} maxLength={500} placeholder="Active ingredients and amounts" value={form.composition} onChange={(event) => setForm({ ...form, composition: event.target.value })} /></label>
+                <label>Strength<input required readOnly={form.catalogueProductId !== null} placeholder="e.g. 500 mg" value={form.strength} onChange={(event) => setForm({ ...form, strength: event.target.value })} /></label>
+                <label>Dosage form<select required disabled={form.catalogueProductId !== null} value={form.dosageForm} onChange={(event) => setForm({ ...form, dosageForm: event.target.value })}><option value="">Choose dosage form</option>{ownerMedicineDosageOptions.map((dosageForm) => <option key={dosageForm} value={dosageForm}>{dosageForm}</option>)}</select></label>
+                <label>Pack quantity<input required readOnly={form.catalogueProductId !== null} type="number" min="1" step="1" placeholder="e.g. 10" value={form.packQuantity} onChange={(event) => setForm({ ...form, packQuantity: event.target.value })} /></label>
+                <label>Pack unit<input required readOnly={form.catalogueProductId !== null} placeholder="e.g. tablets, capsules, mL" value={form.packUnit} onChange={(event) => setForm({ ...form, packUnit: event.target.value })} /></label>
+                <label>Category<select required disabled={form.catalogueProductId !== null} value={form.category} onChange={(event) => setForm({ ...form, category: event.target.value })}><option value="">Choose category</option>{ownerMedicineCategoryOptions.map((category) => <option key={category} value={category}>{category}</option>)}</select></label>
+                <label>Pack size<input required readOnly={form.catalogueProductId !== null} placeholder="e.g. 10 tablets" value={form.pack} onChange={(event) => setForm({ ...form, pack: event.target.value })} /></label>
+                <label>MRP (₹)<input type="number" min="0" max="9999999999.99" step="0.01" placeholder="Optional" value={form.mrp} onChange={(event) => setForm({ ...form, mrp: event.target.value })} /></label>
                 <label>Sale price (₹)<input required type="number" min="0" max="9999999999.99" step="0.01" placeholder="0.00" value={form.price} onChange={(event) => setForm({ ...form, price: event.target.value })} /></label>
+                <label>Purchase cost / unit (₹)<input type="number" min="0" max="9999999999.99" step="0.01" placeholder="Optional" value={form.purchasePrice} onChange={(event) => setForm({ ...form, purchasePrice: event.target.value })} /></label>
                 <label>Stock quantity<input required type="number" min="0" max="2147483647" step="1" placeholder="0" value={form.stock} onChange={(event) => setForm({ ...form, stock: event.target.value })} /></label>
                 <label>Low-stock alert<input required type="number" min="0" max="2147483647" step="1" placeholder="0" value={form.reorderLevel} onChange={(event) => setForm({ ...form, reorderLevel: event.target.value })} /></label>
+                <label>Manufacturing date<input type="date" value={form.manufacturingDate} onChange={(event) => setForm({ ...form, manufacturingDate: event.target.value })} /></label>
                 <label>Expiry date<input type="date" value={form.expiry} onChange={(event) => setForm({ ...form, expiry: event.target.value })} /></label>
-                <label>SKU / barcode<input maxLength={100} pattern="[A-Za-z0-9][A-Za-z0-9._/-]*" title="Use letters, numbers, dots, underscores, slashes, or hyphens." placeholder="Optional" value={form.sku} onChange={(event) => setForm({ ...form, sku: event.target.value })} /></label>
-                <label>Manufacturer<input placeholder="Optional" value={form.manufacturer} onChange={(event) => setForm({ ...form, manufacturer: event.target.value })} /></label>
+                <label>SKU<input maxLength={100} pattern="[A-Za-z0-9][A-Za-z0-9._/-]*" title="Use letters, numbers, dots, underscores, slashes, or hyphens." placeholder="Optional" value={form.sku} onChange={(event) => setForm({ ...form, sku: event.target.value })} /></label>
+                <label>Barcode<input maxLength={100} pattern="[A-Za-z0-9][A-Za-z0-9._/-]*" title="Use letters, numbers, dots, underscores, slashes, or hyphens." placeholder="Optional" value={form.barcode} onChange={(event) => setForm({ ...form, barcode: event.target.value })} /></label>
+                <label>Manufacturer<input readOnly={form.catalogueProductId !== null} placeholder="Optional" value={form.manufacturer} onChange={(event) => setForm({ ...form, manufacturer: event.target.value })} /></label>
                 <label>Batch number<input maxLength={100} pattern="[A-Za-z0-9][A-Za-z0-9._/-]*" title="Use letters, numbers, dots, underscores, slashes, or hyphens." placeholder="Optional" value={form.batchNumber} onChange={(event) => setForm({ ...form, batchNumber: event.target.value })} /></label>
                 <label>GST rate (%)<input type="number" min="0" max="100" step="0.01" value={form.gstRate} onChange={(event) => setForm({ ...form, gstRate: event.target.value })} /></label>
                 <label>HSN code<input maxLength={8} inputMode="numeric" pattern="(?:[0-9]{4}|[0-9]{6}|[0-9]{8})" title="Enter a 4, 6, or 8 digit HSN code." placeholder="Optional" value={form.hsnCode} onChange={(event) => setForm({ ...form, hsnCode: event.target.value })} /></label>
@@ -16298,6 +17882,7 @@ function PharmacyMedicinesScreen({ onCatalogChange, token }: { onCatalogChange: 
                 <label>Lot / batch number<input required maxLength={100} pattern="[A-Za-z0-9][A-Za-z0-9._/-]*" title="Use letters, numbers, dots, underscores, slashes, or hyphens." value={receiptForm.batchNumber} onChange={(event) => setReceiptForm({ ...receiptForm, batchNumber: event.target.value })} /></label>
                 <label>Received quantity<input required type="number" min="1" max="2147483647" step="1" value={receiptForm.quantityReceived} onChange={(event) => setReceiptForm({ ...receiptForm, quantityReceived: event.target.value })} /></label>
                 <label>Purchase cost per unit (₹)<input required type="number" min="0" max="9999999999.99" step="0.01" value={receiptForm.purchasePrice} onChange={(event) => setReceiptForm({ ...receiptForm, purchasePrice: event.target.value })} /></label>
+                <label>Manufacturing date<input type="date" value={receiptForm.manufacturingDate} onChange={(event) => setReceiptForm({ ...receiptForm, manufacturingDate: event.target.value })} /></label>
                 <label>Expiry date<input required type="date" value={receiptForm.expiryDate} onChange={(event) => setReceiptForm({ ...receiptForm, expiryDate: event.target.value })} /></label>
               </div>
               <footer className="medicine-editor-actions">
@@ -16498,6 +18083,7 @@ function PharmacyMedicinesScreen({ onCatalogChange, token }: { onCatalogChange: 
                             <strong>Batch {batch.batchNumber}</strong>
                             <small>
                               Expiry: {batch.expiryDate ? new Date(`${batch.expiryDate}T00:00:00`).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : 'Not recorded'}
+                              {' · '}Mfg: {batch.manufacturingDate ? new Date(`${batch.manufacturingDate}T00:00:00`).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : 'Not recorded'}
                               {' · '}Cost ₹{batch.purchasePrice.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                             </small>
                             <small>{status}</small>

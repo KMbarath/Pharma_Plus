@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
+  assertApprovedMigrationTarget,
   assertRuntimeDatabaseIdentity,
   getApiBindHost,
   getApiPort,
@@ -127,9 +128,55 @@ test('production database identity must match the configured database and role',
   )
 })
 
+test('database migrations require explicit approval and an exact direct database target', async () => {
+  const expected = {
+    DATABASE_MIGRATIONS_APPROVED: 'true',
+    DATABASE_EXPECTED_HOST: 'localhost',
+    DATABASE_EXPECTED_NAME: 'pharma_test',
+    DATABASE_EXPECTED_ROLE: 'test_owner',
+    DATABASE_URL: 'postgresql://test_owner:secret@localhost/pharma_test',
+  }
+  const pool = {
+    query: async () => ({ rows: [{ database_name: 'pharma_test', role_name: 'test_owner' }] }),
+  }
+  await assert.rejects(
+    assertApprovedMigrationTarget(pool, { ...expected, DATABASE_MIGRATIONS_APPROVED: 'false' }),
+    /DATABASE_MIGRATIONS_APPROVED=true/,
+  )
+  await assert.rejects(
+    assertApprovedMigrationTarget(pool, { ...expected, DATABASE_EXPECTED_HOST: 'other-host' }),
+    /does not match DATABASE_EXPECTED_HOST/,
+  )
+  await assert.rejects(
+    assertApprovedMigrationTarget(pool, {
+      ...expected,
+      DATABASE_URL: 'postgresql://test_owner:secret@localhost-pooler.example/pharma_test',
+    }),
+    /direct, unpooled/,
+  )
+  await assert.rejects(
+    assertApprovedMigrationTarget({
+      query: async () => ({ rows: [{ database_name: 'wrong_db', role_name: 'test_owner' }] }),
+    }, expected),
+    /explicitly approved identity/,
+  )
+  await assert.doesNotReject(assertApprovedMigrationTarget(pool, expected))
+})
+
 test('safe error details omit messages and arbitrary error properties', () => {
   assert.deepEqual(safeErrorDetails(Object.assign(new Error('secret-bearing message'), {
     code: 'ECONNRESET',
+    migrationVersion: '2026-12-06-owner-catalogue-push',
+    schema: 'public',
+    table: 'customer_settings',
+    column: 'stock_alerts_enabled',
     password: 'should-not-be-logged',
-  })), { name: 'Error', code: 'ECONNRESET' })
+  })), {
+    name: 'Error',
+    code: 'ECONNRESET',
+    migrationVersion: '2026-12-06-owner-catalogue-push',
+    schema: 'public',
+    table: 'customer_settings',
+    column: 'stock_alerts_enabled',
+  })
 })

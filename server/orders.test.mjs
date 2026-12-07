@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { randomBytes, randomUUID, scryptSync } from 'node:crypto'
+import { createHash, randomBytes, randomUUID, scryptSync } from 'node:crypto'
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { after, before, test } from 'node:test'
@@ -9,18 +9,26 @@ import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import pg from 'pg'
 import {
+  applyVersionedMigrations,
+  assertDatabaseSchemaReady,
+  databaseMigrations,
+} from './database-migrations.mjs'
+import {
   assertTestDatabaseIdentity,
   createTestApiEnvironment,
   getLocalTestDatabaseConfig,
 } from './order-test-isolation.mjs'
+import { createMedicineCatalogueCsvTemplate } from './medicine-catalogue.mjs'
+import { processMedicineAlerts } from './medicine-alerts.mjs'
 
 const projectRoot = fileURLToPath(new URL('../', import.meta.url))
-const schema = await readFile(new URL('../database/schema.sql', import.meta.url), 'utf8')
 const testRunId = randomUUID()
 const databaseName = `pharma_order_test_${process.pid}_${testRunId.replaceAll('-', '')}`
 const testDeliverySecret = 'order-test-delivery-secret-at-least-32-bytes'
 const uploadIntegrationEnabled = process.env.PHARMA_TEST_UPLOADS === '1'
 const uploadScannerPath = process.env.PHARMA_TEST_CLAMSCAN_PATH || 'clamscan'
+const testPushEncryptionKey = randomBytes(32).toString('hex')
+const testCatalogueSource = { name: 'Isolated Test Source', licenseReference: 'TEST-ONLY-NOT-LICENSED' }
 const testDatabaseConfig = getLocalTestDatabaseConfig()
 const adminPool = new pg.Pool({
   ...testDatabaseConfig,
@@ -29,6 +37,7 @@ const adminPool = new pg.Pool({
 })
 let testPool
 let testPoolRawQuery
+let migrationPool
 let apiProcess
 let apiSpawnError
 let apiBaseUrl
@@ -186,6 +195,25 @@ function orderBody(medicine, quantity = 1, unitPrice = medicine.price) {
     paymentMethod: 'Cash on Delivery',
   }
 }
+
+test('serves SPA routes without caching HTML and caches fingerprinted assets immutably', async () => {
+  const response = await fetch(`${apiBaseUrl}/auth?mode=signin`)
+  assert.equal(response.status, 200)
+  assert.equal(response.headers.get('cache-control'), 'no-store')
+
+  const html = await response.text()
+  const assetPaths = Array.from(
+    html.matchAll(/(?:src|href)="(\/assets\/[^"]+-[A-Za-z0-9_-]{8,}\.(?:js|css))"/g),
+    (match) => match[1],
+  )
+  assert.ok(assetPaths.length >= 2, 'Expected versioned JavaScript and CSS assets in the SPA entry point.')
+
+  for (const assetPath of assetPaths) {
+    const assetResponse = await fetch(`${apiBaseUrl}${assetPath}`)
+    assert.equal(assetResponse.status, 200, `Could not load ${assetPath}.`)
+    assert.equal(assetResponse.headers.get('cache-control'), 'public, max-age=31536000, immutable')
+  }
+})
 
 test('pharmacy verification is owner-scoped and blocks incomplete or unscanned submissions', async () => {
   const verification = await apiRequest('/api/owner/pharmacy/verification', {
@@ -1258,7 +1286,8 @@ test('pharmacy discounts are scoped and finance reports withhold incomplete COGS
     [paidKnownSale.body.id],
   )
   assert.deepEqual(knownAllocation.rows, [{ cost: 12.3 }])
-  const today = new Date().toISOString().slice(0, 10)
+  const todayResult = await testPool.query('SELECT CURRENT_DATE::text AS today')
+  const today = todayResult.rows[0].today
   const knownAnalytics = await apiRequest(
     `/api/owner/analytics?period=day&channel=POS&from=${today}&to=${today}`,
     { token: ownerSession.token },
@@ -1396,7 +1425,7 @@ async function stopApiServer() {
   apiProcess = undefined
 }
 
-async function waitForApi() {
+async function waitForApi({ expectUnready = false } = {}) {
   const timeoutMs = 30_000
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
@@ -1409,7 +1438,8 @@ async function waitForApi() {
       )
     }
     try {
-      const response = await fetch(`${apiBaseUrl}/api/health`, { signal: AbortSignal.timeout(1000) })
+      const healthPath = expectUnready ? '/api/health/live' : '/api/health'
+      const response = await fetch(`${apiBaseUrl}${healthPath}`, { signal: AbortSignal.timeout(1000) })
       if (response.ok) {
         const body = await response.json()
         if (body.status === 'ok') return
@@ -1426,7 +1456,7 @@ async function waitForApi() {
   )
 }
 
-async function startApiServer(deliveryCodeEnv = {}) {
+async function startApiServer(deliveryCodeEnv = {}, options = {}) {
   const port = await findAvailablePort()
   apiBaseUrl = `http://127.0.0.1:${port}`
   apiOutput = ''
@@ -1449,6 +1479,8 @@ async function startApiServer(deliveryCodeEnv = {}) {
       delete apiEnvironment[key]
     }
   }
+  apiEnvironment.PUSH_TOKEN_ENCRYPTION_KEY = testPushEncryptionKey
+  apiEnvironment.MEDICINE_CATALOGUE_APPROVED_SOURCES = JSON.stringify([testCatalogueSource])
   apiEnvironment.CLAMAV_ENABLED = uploadIntegrationEnabled ? 'true' : 'false'
   apiEnvironment.CLAMSCAN_PATH = uploadIntegrationEnabled
     ? uploadScannerPath
@@ -1467,7 +1499,7 @@ async function startApiServer(deliveryCodeEnv = {}) {
   apiProcess.stderr.on('data', captureApiOutput)
   apiProcess.once('error', (error) => { apiSpawnError = error })
   try {
-    await waitForApi()
+    await waitForApi(options)
     if (process.env.PHARMA_TEST_CAPTURE_STARTUP_LOGS === '1') {
       console.log(`[order-test-api] captured startup output:\n${sanitizedApiOutput()}`)
     }
@@ -1513,8 +1545,81 @@ before(async () => {
     await assertTestDatabaseIdentity({ query: testPoolRawQuery }, databaseName, testRunId)
     return testPoolRawQuery(...args)
   }
-  await testPool.query(schema)
-  await testPool.query(schema)
+  migrationPool = {
+    async connect() {
+      await assertTestDatabaseIdentity({ query: testPoolRawQuery }, databaseName, testRunId)
+      return testPool.connect()
+    },
+  }
+  const migrationRuns = await Promise.all([
+    applyVersionedMigrations(migrationPool),
+    applyVersionedMigrations(migrationPool),
+  ])
+  assert.equal(migrationRuns.filter((run) => run.applied.length > 0).length, 1)
+  assert.deepEqual(await assertDatabaseSchemaReady(testPool), {
+    ready: true,
+    currentVersion: databaseMigrations.at(-1).version,
+    pendingMigrations: [],
+    historyError: null,
+    missingRelations: [],
+    missingColumns: [],
+    missingTriggers: [],
+  })
+
+  await testPool.query(
+    `CREATE TABLE pharma_test_migration_preserved (value TEXT NOT NULL);
+     INSERT INTO pharma_test_migration_preserved (value) VALUES ('preserve-existing-data')`,
+  )
+  await testPool.query('DROP TABLE pharma_schema_migrations')
+  const adoptedMigrationRun = await applyVersionedMigrations(migrationPool)
+  assert.deepEqual(adoptedMigrationRun.applied, databaseMigrations.slice(1).map(({ version }) => version))
+  const baselineHistory = await testPool.query(
+    `SELECT execution_kind FROM pharma_schema_migrations WHERE version = $1`,
+    [databaseMigrations[0].version],
+  )
+  assert.deepEqual(baselineHistory.rows, [{ execution_kind: 'adopted' }])
+  const preservedData = await testPool.query('SELECT value FROM pharma_test_migration_preserved')
+  assert.deepEqual(preservedData.rows, [{ value: 'preserve-existing-data' }])
+  await assertDatabaseSchemaReady(testPool)
+
+  const checksumMismatch = databaseMigrations.map((migration, index) => (
+    index === 1 ? { ...migration, checksum: 'a'.repeat(64) } : migration
+  ))
+  await assert.rejects(
+    applyVersionedMigrations(migrationPool, checksumMismatch),
+    (error) => error.code === 'DATABASE_MIGRATION_CHECKSUM_MISMATCH',
+  )
+  await assert.rejects(
+    applyVersionedMigrations(migrationPool, [...databaseMigrations].reverse()),
+    /strictly ordered versions and checksums/,
+  )
+
+  const rollbackVersion = '2026-12-08-test-rollback'
+  const rollbackSql = `CREATE TABLE pharma_test_migration_rollback_probe (value INTEGER);
+    INSERT INTO pharma_test_migration_rollback_probe VALUES (1);
+    SELECT 1 / 0;`
+  const rollbackMigration = {
+    version: rollbackVersion,
+    sql: rollbackSql,
+    checksum: createHash('sha256').update(rollbackSql).digest('hex'),
+  }
+  await assert.rejects(
+    applyVersionedMigrations(migrationPool, [...databaseMigrations, rollbackMigration]),
+    (error) => {
+      assert.equal(error.code, '22012')
+      assert.equal(error.migrationVersion, rollbackVersion)
+      return true
+    },
+  )
+  const rollbackProbe = await testPool.query(
+    `SELECT to_regclass('public.pharma_test_migration_rollback_probe') AS relation`,
+  )
+  const failedMigrationHistory = await testPool.query(
+    'SELECT version FROM pharma_schema_migrations WHERE version = $1',
+    [rollbackVersion],
+  )
+  assert.equal(rollbackProbe.rows[0].relation, null)
+  assert.deepEqual(failedMigrationHistory.rows, [])
 
   await startApiServer()
 
@@ -1567,6 +1672,42 @@ after(async () => {
     await adminPool.end()
   }
   if (cleanupError) throw cleanupError
+})
+
+test('versioned migrations preserve legacy data and record an ordered checksum ledger', async () => {
+  const history = await testPool.query(
+    `SELECT version, ordinal, checksum, execution_kind
+     FROM pharma_schema_migrations ORDER BY ordinal`,
+  )
+  assert.deepEqual(history.rows.map(({ version, ordinal, checksum, execution_kind }) => ({
+    version,
+    ordinal,
+    checksum,
+    execution_kind,
+  })), databaseMigrations.map((migration, index) => ({
+    version: migration.version,
+    ordinal: index,
+    checksum: migration.checksum,
+    execution_kind: index === 0 ? 'adopted' : 'applied',
+  })))
+  const preservedData = await testPool.query('SELECT value FROM pharma_test_migration_preserved')
+  assert.deepEqual(preservedData.rows, [{ value: 'preserve-existing-data' }])
+})
+
+test('health endpoints report schema readiness and correlate requests', async () => {
+  const liveResponse = await fetch(`${apiBaseUrl}/api/health/live`)
+  assert.equal(liveResponse.status, 200)
+  assert.match(liveResponse.headers.get('x-request-id'), /^[0-9a-f-]{36}$/i)
+  assert.deepEqual(await liveResponse.json(), { status: 'ok' })
+
+  const readyResponse = await fetch(`${apiBaseUrl}/api/health/ready`)
+  assert.equal(readyResponse.status, 200)
+  assert.match(readyResponse.headers.get('x-request-id'), /^[0-9a-f-]{36}$/i)
+  assert.deepEqual(await readyResponse.json(), {
+    status: 'ok',
+    database: 'ok',
+    objectStorage: 'not-configured',
+  })
 })
 
 test('scanner-disabled mode permits text enquiries but blocks every image submission', {
@@ -2092,6 +2233,78 @@ test('order notifications are role-scoped, deduplicated, timestamped, and mark a
   assert.equal(declineNotifications.length, 1)
   assert.equal(declineNotifications[0].eventStatus, 'declined')
   assert.match(declineNotifications[0].message, /temporarily unavailable/)
+})
+
+test('notification event streams are authenticated, private, and contain no message details', async () => {
+  const ownerStreamDenied = await apiRequest('/api/owner/notifications/stream', { token: customerSession.token })
+  assert.equal(ownerStreamDenied.response.status, 403)
+
+  const targetController = new AbortController()
+  const otherController = new AbortController()
+  let targetReader
+  let otherReader
+  try {
+    const [targetResponse, otherResponse] = await Promise.all([
+      fetch(`${apiBaseUrl}/api/me/notifications/stream`, {
+        headers: { Authorization: `Bearer ${customerSession.token}`, Accept: 'text/event-stream' },
+        signal: targetController.signal,
+      }),
+      fetch(`${apiBaseUrl}/api/me/notifications/stream`, {
+        headers: { Authorization: `Bearer ${secondCustomerSession.token}`, Accept: 'text/event-stream' },
+        signal: otherController.signal,
+      }),
+    ])
+    assert.equal(targetResponse.status, 200)
+    assert.match(targetResponse.headers.get('content-type'), /text\/event-stream/)
+    assert.equal(otherResponse.status, 200)
+    targetReader = targetResponse.body.getReader()
+    otherReader = otherResponse.body.getReader()
+    const targetDecoder = new TextDecoder()
+    const otherDecoder = new TextDecoder()
+
+    const readUntil = async (reader, decoder, expected, timeoutMs = 3000) => {
+      let received = ''
+      const deadline = Date.now() + timeoutMs
+      while (!received.includes(expected)) {
+        const remaining = deadline - Date.now()
+        if (remaining <= 0) throw new Error(`Timed out waiting for ${expected}.`)
+        const result = await new Promise((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error(`Timed out waiting for ${expected}.`)), remaining)
+          reader.read().then(
+            (value) => { clearTimeout(timer); resolve(value) },
+            (error) => { clearTimeout(timer); reject(error) },
+          )
+        })
+        assert.equal(result.done, false)
+        received += decoder.decode(result.value)
+      }
+      return received
+    }
+
+    await Promise.all([
+      readUntil(targetReader, targetDecoder, 'event: ready'),
+      readUntil(otherReader, otherDecoder, 'event: ready'),
+    ])
+    const inserted = await testPool.query(
+      `INSERT INTO notifications
+         (recipient_user_id, recipient_role, pharmacy_id, type, reference_type, reference_id, title, message)
+       VALUES ($1, 'customer', $2, 'enquiry_reply', 'medicine_enquiry', 1, 'Pharmacy replied', 'A new reply is ready.')
+       RETURNING id::int AS id`,
+      [customerSession.user.id, ownerSession.user.pharmacyId],
+    )
+    const targetEvent = await readUntil(targetReader, targetDecoder, 'event: notifications_changed')
+    assert.match(targetEvent, new RegExp(`data: \\{"id":${inserted.rows[0].id}\\}`))
+    assert.equal(targetEvent.includes('A new reply is ready.'), false)
+    const otherEvent = await Promise.race([
+      otherReader.read().then(() => 'received'),
+      new Promise((resolve) => setTimeout(() => resolve('quiet'), 150)),
+    ])
+    assert.equal(otherEvent, 'quiet')
+  } finally {
+    targetController.abort()
+    otherController.abort()
+    await Promise.allSettled([targetReader?.cancel(), otherReader?.cancel()])
+  }
 })
 
 test('order creation rejects changed prices, expired batches and Rx-only products', async () => {
@@ -2890,7 +3103,7 @@ test('orders allocate FEFO across valid batches and decline restores those same 
   await testPool.query(
     `INSERT INTO inventory_batches
       (medicine_id, batch_number, quantity_received, quantity_remaining, expiry_date)
-     VALUES ($1, 'FEFO-EXPIRED', 2, 2, CURRENT_DATE - 1),
+      VALUES ($1, 'FEFO-EXPIRED', 2, 2, (now() AT TIME ZONE 'UTC')::date - 1),
             ($1, 'FEFO-EARLY', 2, 2, '2030-01-01'),
             ($1, 'FEFO-LATE', 2, 2, '2032-01-01')`,
     [medicine.id],
@@ -3481,6 +3694,61 @@ test('owner medicine routes scope edits, audit price changes, and deactivate wit
     `/api/catalog/medicines?pharmacyId=${medicine.pharmacyId}&q=${encodeURIComponent(inactiveEdit.body.name)}`,
   )
   assert.equal(catalogAfterReactivate.body.some((item) => item.id === medicine.id), true)
+})
+
+test('owner medicine creation validates price and identity and preserves listing state', async () => {
+  const listingBody = {
+    name: `Listing state ${process.pid}`,
+    category: 'Tablets',
+    pack: '10 tablets',
+    genericName: 'Paracetamol',
+    strength: '500 mg',
+    dosageForm: 'Tablet',
+    packQuantity: 10,
+    packUnit: 'tablets',
+    price: 85,
+    stock: 0,
+    reorderLevel: 10,
+    prescriptionRequired: false,
+  }
+
+  const invalidPrice = await apiRequest('/api/owner/medicines', {
+    token: ownerSession.token,
+    method: 'POST',
+    body: { ...listingBody, price: 0 },
+  })
+  assert.equal(invalidPrice.response.status, 400)
+
+  const invalidIdentity = await apiRequest('/api/owner/medicines', {
+    token: ownerSession.token,
+    method: 'POST',
+    body: { ...listingBody, genericName: '   ' },
+  })
+  assert.equal(invalidIdentity.response.status, 400)
+
+  const active = await apiRequest('/api/owner/medicines', {
+    token: ownerSession.token,
+    method: 'POST',
+    body: listingBody,
+  })
+  assert.equal(active.response.status, 201, active.body?.error)
+  assert.equal(active.body.pharmacyId, ownerSession.user.pharmacyId)
+  assert.equal(active.body.isActive, true)
+  assert.equal(active.body.available, true)
+
+  const inactive = await apiRequest('/api/owner/medicines', {
+    token: ownerSession.token,
+    method: 'POST',
+    body: { ...listingBody, name: `${listingBody.name} inactive`, isActive: false },
+  })
+  assert.equal(inactive.response.status, 201, inactive.body?.error)
+  assert.equal(inactive.body.isActive, false)
+  assert.equal(inactive.body.available, false)
+
+  const ownerListings = await apiRequest('/api/owner/medicines', { token: ownerSession.token })
+  assert.equal(ownerListings.body.some((item) => item.id === inactive.body.id), true)
+  const catalog = await apiRequest(`/api/catalog/medicines?q=${encodeURIComponent(inactive.body.name)}`)
+  assert.equal(catalog.body.some((item) => item.id === inactive.body.id), false)
 })
 
 test('catalog comparison separates listings with different product identity fields', async () => {
@@ -4690,7 +4958,6 @@ test('customer settings persist per account and notification preferences are hon
   assert.equal(otherDefaults.body.settings.orderNotificationsEnabled, true)
   assert.equal(otherDefaults.body.settings.refillRemindersEnabled, true)
   assert.equal(otherDefaults.body.settings.stockAlertsEnabled, true)
-
   const medicine = await createMedicine({ name: 'Customer Notifications Disabled', stock: 1 })
   const order = await apiRequest('/api/orders', {
     token: customerSession.token,
@@ -4701,6 +4968,60 @@ test('customer settings persist per account and notification preferences are hon
   assert.equal(order.response.status, 201, `${order.body?.error ?? ''}\n${apiOutput}`)
   const notifications = await apiRequest('/api/me/notifications', { token: customerSession.token })
   assert.equal(notifications.body.notifications.some((item) => item.referenceId === order.body.id), false)
+})
+
+test('medicine alert processing sends opted-in reminders and stock alerts only once', async () => {
+  await testPool.query(
+    `UPDATE pharmacies SET approval_status = 'approved' WHERE id = $1`,
+    [ownerSession.user.pharmacyId],
+  )
+  const medicine = await createMedicine({ name: 'Alert Scheduler Demo', stock: 4 })
+  await testPool.query(
+    `INSERT INTO customer_settings
+       (user_account_id, refill_reminders_enabled, stock_alerts_enabled)
+     VALUES ($1, true, true)
+     ON CONFLICT (user_account_id) DO UPDATE SET
+       refill_reminders_enabled = true, stock_alerts_enabled = true`,
+    [customerSession.user.id],
+  )
+  await testPool.query(
+    `INSERT INTO medicine_reminders
+       (customer_account_id, medicine_id, pharmacy_id, next_reminder_date, interval_days)
+     VALUES ($1, $2, $3, CURRENT_DATE, 7)`,
+    [customerSession.user.id, medicine.id, medicine.pharmacyId],
+  )
+  await testPool.query(
+    `INSERT INTO stock_alert_subscriptions
+       (customer_account_id, medicine_id, pharmacy_id, active)
+     VALUES ($1, $2, $3, true)`,
+    [customerSession.user.id, medicine.id, medicine.pharmacyId],
+  )
+
+  await processMedicineAlerts(testPool, 'm.stock')
+  await processMedicineAlerts(testPool, 'm.stock')
+
+  const generated = await testPool.query(
+    `SELECT alert_type, count(*)::int AS count
+     FROM medicine_alert_events
+     WHERE customer_account_id = $1 AND medicine_id = $2
+     GROUP BY alert_type ORDER BY alert_type`,
+    [customerSession.user.id, medicine.id],
+  )
+  assert.deepEqual(generated.rows, [
+    { alert_type: 'refill_reminder', count: 1 },
+    { alert_type: 'stock_available', count: 1 },
+  ])
+  const notifications = await testPool.query(
+    `SELECT type, count(*)::int AS count
+     FROM notifications
+     WHERE recipient_user_id = $1 AND reference_id = $2
+     GROUP BY type ORDER BY type`,
+    [customerSession.user.id, medicine.id],
+  )
+  assert.deepEqual(notifications.rows, [
+    { type: 'refill_reminder', count: 1 },
+    { type: 'stock_available', count: 1 },
+  ])
 })
 
 test('pharmacy-owned suppliers and purchase receipts isolate access and reconcile partial stock', async () => {
@@ -5024,4 +5345,433 @@ test('customer favorites survive re-login, stay account-scoped, and handle unava
   assert.equal(removed.response.status, 200, removed.body?.error)
   const favoritesAfterRemoval = await apiRequest('/api/me/favorites', { token: relogin.body.token })
   assert.deepEqual(favoritesAfterRemoval.body.medicineIds, [outOfStockMedicine.id])
+})
+
+test('catalogue APIs enforce admin approval, exact licensed source, search isolation, and pharmacy request scope', async () => {
+  const adminOnly = await apiRequest('/api/admin/medicine-catalogue', { token: ownerSession.token })
+  assert.equal(adminOnly.response.status, 403)
+
+  const taxonomy = await apiRequest('/api/admin/medicine-catalogue/categories', { token: adminSession.token })
+  assert.equal(taxonomy.response.status, 200, taxonomy.body?.error)
+  const category = await testPool.query(
+    `SELECT id, name FROM categories c
+     WHERE c.is_active AND NOT EXISTS (
+       SELECT 1 FROM categories child WHERE child.parent_id = c.id AND child.is_active
+     )
+     ORDER BY c.id LIMIT 1`,
+  )
+  const dosageForm = await testPool.query(
+    `SELECT id, name FROM medicine_dosage_forms f
+     WHERE f.is_active AND NOT EXISTS (
+       SELECT 1 FROM medicine_dosage_forms child WHERE child.parent_id = f.id AND child.is_active
+     )
+     ORDER BY f.id LIMIT 1`,
+  )
+  assert.equal(category.rowCount, 1)
+  assert.equal(dosageForm.rowCount, 1)
+
+  const invalidSource = await apiRequest('/api/admin/medicine-catalogue', {
+    token: adminSession.token,
+    method: 'POST',
+    body: {
+      categoryId: category.rows[0].id,
+      dosageFormId: dosageForm.rows[0].id,
+      name: 'Isolated Invalid Source Product',
+      brandName: 'Test',
+      genericName: 'Test generic',
+      composition: 'Test compound',
+      strength: '5 mg',
+      manufacturer: 'Test manufacturer',
+      packQuantity: 10,
+      packUnit: 'tablets',
+      prescriptionRequired: false,
+      dataSource: 'Unapproved test source',
+      licenseReference: 'Not licensed',
+    },
+  })
+  assert.equal(invalidSource.response.status, 503)
+
+  const product = await apiRequest('/api/admin/medicine-catalogue', {
+    token: adminSession.token,
+    method: 'POST',
+    body: {
+      categoryId: category.rows[0].id,
+      dosageFormId: dosageForm.rows[0].id,
+      name: 'Isolated Test Catalogue Medicine',
+      brandName: 'Test Brand',
+      genericName: 'Isolated generic medicine',
+      composition: 'Isolated test compound',
+      strength: '5 mg',
+      manufacturer: 'Isolated test manufacturer',
+      barcode: `CAT-${testRunId.slice(0, 8)}`,
+      referenceImageUrl: 'https://catalogue.example.test/isolated-test.png',
+      packQuantity: 10,
+      packUnit: 'tablets',
+      prescriptionRequired: false,
+      dataSource: testCatalogueSource.name,
+      licenseReference: testCatalogueSource.licenseReference,
+    },
+  })
+  assert.equal(product.response.status, 201, product.body?.error)
+  assert.equal(product.body.status, 'pending')
+  assert.equal(product.body.barcode, `CAT-${testRunId.slice(0, 8)}`)
+  assert.equal(product.body.referenceImageUrl, 'https://catalogue.example.test/isolated-test.png')
+
+  const pendingSearch = await apiRequest('/api/owner/medicine-catalogue/search?q=Isolated%20Test%20Catalogue', {
+    token: ownerSession.token,
+  })
+  assert.equal(pendingSearch.response.status, 200)
+  assert.equal(pendingSearch.body.total, 0)
+  const approved = await apiRequest(`/api/admin/medicine-catalogue/${product.body.id}/decision`, {
+    token: adminSession.token,
+    method: 'POST',
+    body: { decision: 'approved' },
+  })
+  assert.equal(approved.response.status, 200, approved.body?.error)
+
+  const visibleToOwner = await apiRequest('/api/owner/medicine-catalogue/search?q=Isolated%20Test%20Catalogue', {
+    token: ownerSession.token,
+  })
+  assert.equal(visibleToOwner.response.status, 200)
+  assert.equal(visibleToOwner.body.total, 1)
+  assert.equal(visibleToOwner.body.items[0].id, product.body.id)
+  assert.equal(visibleToOwner.body.items[0].barcode, product.body.barcode)
+
+  const selectedProductBody = {
+    catalogueProductId: product.body.id,
+    name: 'Owner submitted name must not override verified catalogue data',
+    brandName: 'Owner submitted brand',
+    genericName: 'Owner submitted generic',
+    composition: 'Owner submitted composition',
+    strength: '999 mg',
+    dosageForm: 'Not a verified form',
+    packQuantity: 10,
+    packUnit: 'tablets',
+    category: category.rows[0].name,
+    pack: '10 tablets',
+    price: 2,
+    mrp: 3,
+    stock: 0,
+    reorderLevel: 5,
+    sku: `CAT-SKU-${testRunId.slice(0, 8)}`,
+    prescriptionRequired: false,
+  }
+  const ownerListing = await apiRequest('/api/owner/medicines', {
+    token: ownerSession.token,
+    method: 'POST',
+    body: selectedProductBody,
+  })
+  assert.equal(ownerListing.response.status, 201, ownerListing.body?.error)
+  assert.equal(ownerListing.body.composition, 'Isolated test compound')
+  assert.equal(ownerListing.body.barcode, product.body.barcode)
+  assert.equal(ownerListing.body.strength, '5 mg')
+  assert.equal(ownerListing.body.dosageForm, dosageForm.rows[0].name)
+  assert.equal(ownerListing.body.mrp, 3)
+  assert.equal(ownerListing.body.imageUrl, product.body.referenceImageUrl)
+  const duplicateListing = await apiRequest('/api/owner/medicines', {
+    token: ownerSession.token,
+    method: 'POST',
+    body: { ...selectedProductBody, sku: `CAT-SKU-DUP-${testRunId.slice(0, 8)}` },
+  })
+  assert.equal(duplicateListing.response.status, 409)
+  assert.equal(duplicateListing.body.code, 'DUPLICATE_MEDICINE_LISTING')
+  assert.equal(duplicateListing.body.existingMedicineId, ownerListing.body.id)
+
+  const requested = await apiRequest('/api/owner/medicine-catalogue-requests', {
+    token: ownerSession.token,
+    method: 'POST',
+    body: {
+      name: 'Isolated Missing Medicine Request',
+      genericName: 'Isolated requested generic',
+      composition: 'Synthetic test composition',
+      strength: '2 mg',
+      dosageForm: 'Tablet',
+      note: 'Isolated test fixture; not a real medicine record.',
+    },
+  })
+  assert.equal(requested.response.status, 201, requested.body?.error)
+  const otherOwnerList = await apiRequest('/api/owner/medicine-catalogue-requests', { token: otherOwnerSession.token })
+  assert.equal(otherOwnerList.response.status, 200)
+  assert.equal(otherOwnerList.body.items.some(({ id }) => id === requested.body.id), false)
+  const otherOwnerDetail = await apiRequest(`/api/owner/medicine-catalogue-requests/${requested.body.id}`, {
+    token: otherOwnerSession.token,
+  })
+  assert.equal(otherOwnerDetail.response.status, 404)
+
+  const resolvedRequest = await apiRequest(`/api/admin/medicine-catalogue/requests/${requested.body.id}/decision`, {
+    token: adminSession.token,
+    method: 'POST',
+    body: { decision: 'approved', catalogueProductId: product.body.id },
+  })
+  assert.equal(resolvedRequest.response.status, 200, resolvedRequest.body?.error)
+  assert.equal(resolvedRequest.body.linkedProductId, product.body.id)
+  const audit = await apiRequest('/api/admin/medicine-catalogue/audit?pageSize=100', { token: adminSession.token })
+  assert.equal(audit.response.status, 200, audit.body?.error)
+  assert.ok(audit.body.items.some(({ action }) => action === 'request_approved'))
+})
+
+test('catalogue import previews validate rows, detect duplicates, and keep imports pending', async () => {
+  const category = await testPool.query(
+    `SELECT c.name FROM categories c
+     WHERE c.is_active AND NOT EXISTS (
+       SELECT 1 FROM categories child WHERE child.parent_id = c.id AND child.is_active
+     )
+     ORDER BY c.id LIMIT 1`,
+  )
+  const dosageForm = await testPool.query(
+    `SELECT f.name FROM medicine_dosage_forms f
+     WHERE f.is_active AND NOT EXISTS (
+       SELECT 1 FROM medicine_dosage_forms child WHERE child.parent_id = f.id AND child.is_active
+     )
+     ORDER BY f.id LIMIT 1`,
+  )
+  const csvEscape = (value) => `"${String(value).replaceAll('"', '""')}"`
+  const row = [
+    'Isolated Import Fixture',
+    category.rows[0].name,
+    dosageForm.rows[0].name,
+    'Isolated Import Brand',
+    'Isolated Import Generic',
+    'Isolated Test Compound',
+    '1 mg',
+    'Isolated Test Manufacturer',
+    '',
+    '',
+    '12',
+    'tablets',
+    'false',
+  ].map(csvEscape).join(',')
+  const csv = Buffer.concat([createMedicineCatalogueCsvTemplate(), Buffer.from(`${row}\r\n`)])
+  const fields = {
+    dataSource: testCatalogueSource.name,
+    licenseReference: testCatalogueSource.licenseReference,
+    licenseConfirmed: 'true',
+  }
+  const preview = await apiMultipartRequest('/api/admin/medicine-catalogue/imports', {
+    token: adminSession.token,
+    fields,
+    file: { name: 'isolated-catalogue.csv', type: 'text/csv', bytes: csv },
+  })
+  assert.equal(preview.response.status, 201, preview.body?.error)
+  assert.equal(preview.body.total, 1)
+  assert.equal(preview.body.valid, 1)
+
+  const previewDetails = await apiRequest(`/api/admin/medicine-catalogue/imports/${preview.body.id}`, {
+    token: adminSession.token,
+  })
+  assert.equal(previewDetails.response.status, 200)
+  assert.equal(previewDetails.body.rows[0].status, 'ready')
+
+  const committed = await apiRequest(`/api/admin/medicine-catalogue/imports/${preview.body.id}/commit`, {
+    token: adminSession.token,
+    method: 'POST',
+  })
+  assert.equal(committed.response.status, 200, committed.body?.error)
+  assert.equal(committed.body.imported, 1)
+  const ownerSearch = await apiRequest('/api/owner/medicine-catalogue/search?q=Isolated%20Import%20Fixture', {
+    token: ownerSession.token,
+  })
+  assert.equal(ownerSearch.response.status, 200)
+  assert.equal(ownerSearch.body.total, 0)
+
+  const duplicatePreview = await apiMultipartRequest('/api/admin/medicine-catalogue/imports', {
+    token: adminSession.token,
+    fields,
+    file: { name: 'isolated-catalogue-duplicate.csv', type: 'text/csv', bytes: csv },
+  })
+  assert.equal(duplicatePreview.response.status, 201, duplicatePreview.body?.error)
+  assert.equal(duplicatePreview.body.duplicates, 1)
+
+  const unconfirmed = await apiMultipartRequest('/api/admin/medicine-catalogue/imports', {
+    token: adminSession.token,
+    fields: { ...fields, licenseConfirmed: 'false' },
+    file: { name: 'isolated-catalogue-unconfirmed.csv', type: 'text/csv', bytes: csv },
+  })
+  assert.equal(unconfirmed.response.status, 201, unconfirmed.body?.error)
+  const blockedCommit = await apiRequest(`/api/admin/medicine-catalogue/imports/${unconfirmed.body.id}/commit`, {
+    token: adminSession.token,
+    method: 'POST',
+  })
+  assert.equal(blockedCommit.response.status, 503)
+})
+
+test('catalogue taxonomy edits are admin-only, auditable, and soft-deactivated', async () => {
+  const denied = await apiRequest('/api/admin/medicine-catalogue/categories/1', {
+    token: ownerSession.token,
+    method: 'PATCH',
+    body: { name: 'Owner must not manage global taxonomy' },
+  })
+  assert.equal(denied.response.status, 403)
+
+  const suffix = testRunId.slice(0, 8)
+  const createdCategory = await apiRequest('/api/admin/medicine-catalogue/categories', {
+    token: adminSession.token,
+    method: 'POST',
+    body: { name: `Isolated category ${suffix}` },
+  })
+  assert.equal(createdCategory.response.status, 201, createdCategory.body?.error)
+  const renamedCategory = await apiRequest(`/api/admin/medicine-catalogue/categories/${createdCategory.body.id}`, {
+    token: adminSession.token,
+    method: 'PATCH',
+    body: { name: `Renamed isolated category ${suffix}` },
+  })
+  assert.equal(renamedCategory.response.status, 200, renamedCategory.body?.error)
+  assert.equal(renamedCategory.body.name, `Renamed isolated category ${suffix}`)
+  const inactiveCategory = await apiRequest(`/api/admin/medicine-catalogue/categories/${createdCategory.body.id}`, {
+    token: adminSession.token,
+    method: 'PATCH',
+    body: { isActive: false },
+  })
+  assert.equal(inactiveCategory.response.status, 200, inactiveCategory.body?.error)
+  assert.equal(inactiveCategory.body.isActive, false)
+
+  const createdForm = await apiRequest('/api/admin/medicine-catalogue/dosage-forms', {
+    token: adminSession.token,
+    method: 'POST',
+    body: { name: `Isolated form ${suffix}` },
+  })
+  assert.equal(createdForm.response.status, 201, createdForm.body?.error)
+  const renamedForm = await apiRequest(`/api/admin/medicine-catalogue/dosage-forms/${createdForm.body.id}`, {
+    token: adminSession.token,
+    method: 'PATCH',
+    body: { name: `Renamed isolated form ${suffix}` },
+  })
+  assert.equal(renamedForm.response.status, 200, renamedForm.body?.error)
+  assert.equal(renamedForm.body.name, `Renamed isolated form ${suffix}`)
+  const inactiveForm = await apiRequest(`/api/admin/medicine-catalogue/dosage-forms/${createdForm.body.id}`, {
+    token: adminSession.token,
+    method: 'PATCH',
+    body: { isActive: false },
+  })
+  assert.equal(inactiveForm.response.status, 200, inactiveForm.body?.error)
+  assert.equal(inactiveForm.body.isActive, false)
+
+  const audit = await apiRequest('/api/admin/medicine-catalogue/audit?pageSize=100', {
+    token: adminSession.token,
+  })
+  assert.equal(audit.response.status, 200, audit.body?.error)
+  assert.ok(audit.body.items.some(({ action }) => action === 'category_updated'))
+  assert.ok(audit.body.items.some(({ action }) => action === 'dosage_form_updated'))
+})
+
+test('push devices are encrypted, recipient-scoped, and invalidated by authenticated logout', async () => {
+  const deviceInstanceId = randomUUID()
+  const tokenValue = `isolated-fcm-token-${randomUUID()}`
+  const registration = await apiRequest('/api/me/push-devices', {
+    token: customerSession.token,
+    method: 'POST',
+    body: { platform: 'android', token: tokenValue, deviceInstanceId },
+  })
+  assert.equal(registration.response.status, 200, registration.body?.error)
+  const stored = await testPool.query(
+    `SELECT token_fingerprint, token_ciphertext, token_nonce, token_auth_tag, is_active
+     FROM push_devices WHERE user_account_id = $1 AND device_instance_id = $2`,
+    [customerSession.user.id, deviceInstanceId],
+  )
+  assert.equal(stored.rowCount, 1)
+  assert.notEqual(stored.rows[0].token_ciphertext, tokenValue)
+  assert.equal(stored.rows[0].token_fingerprint.length, 64)
+  assert.equal(stored.rows[0].is_active, true)
+
+  const otherCustomerCannotInvalidate = await apiRequest(`/api/me/push-devices/${deviceInstanceId}`, {
+    token: secondCustomerSession.token,
+    method: 'DELETE',
+  })
+  assert.equal(otherCustomerCannotInvalidate.response.status, 200)
+  assert.equal(otherCustomerCannotInvalidate.body.invalidated, false)
+
+  const logout = await apiRequest('/api/auth/logout', {
+    token: customerSession.token,
+    method: 'POST',
+    body: { deviceInstanceId },
+  })
+  assert.equal(logout.response.status, 204)
+  const invalidated = await testPool.query(
+    'SELECT is_active FROM push_devices WHERE user_account_id = $1 AND device_instance_id = $2',
+    [customerSession.user.id, deviceInstanceId],
+  )
+  assert.equal(invalidated.rows[0].is_active, false)
+})
+
+test('notification trigger queues only for matching recipient devices and rolls back with its transaction', async () => {
+  const customerDeviceId = randomUUID()
+  const ownerDeviceId = randomUUID()
+  const registerDevice = async (token, deviceInstanceId, role, session) => {
+    const path = role === 'customer' ? '/api/me/push-devices' : '/api/owner/push-devices'
+    const result = await apiRequest(path, {
+      token: session.token,
+      method: 'POST',
+      body: { platform: 'android', token, deviceInstanceId },
+    })
+    assert.equal(result.response.status, 200, result.body?.error)
+  }
+  await registerDevice(`customer-token-${randomUUID()}`, customerDeviceId, 'customer', secondCustomerSession)
+  await registerDevice(`owner-token-${randomUUID()}`, ownerDeviceId, 'pharmacy_owner', ownerSession)
+
+  const insertNotification = async (client) => client.query(
+    `INSERT INTO notifications
+       (recipient_user_id, recipient_role, pharmacy_id, type, reference_type,
+        reference_id, title, message)
+     VALUES ($1, 'customer', NULL, 'stock_available', 'medicine', 1,
+       'Stock update', 'Sign in to view your account update.')
+     RETURNING id`,
+    [secondCustomerSession.user.id],
+  )
+  const client = await testPool.connect()
+  let rolledBackNotificationId
+  try {
+    await client.query('BEGIN')
+    const inserted = await insertNotification(client)
+    rolledBackNotificationId = inserted.rows[0].id
+    const queuedWithinTransaction = await client.query(
+      'SELECT COUNT(*)::int AS count FROM push_delivery_queue WHERE notification_id = $1',
+      [rolledBackNotificationId],
+    )
+    assert.equal(queuedWithinTransaction.rows[0].count, 1)
+    await client.query('ROLLBACK')
+  } finally {
+    client.release()
+  }
+  const rolledBackQueue = await testPool.query(
+    'SELECT COUNT(*)::int AS count FROM push_delivery_queue WHERE notification_id = $1',
+    [rolledBackNotificationId],
+  )
+  assert.equal(rolledBackQueue.rows[0].count, 0)
+
+  const committed = await testPool.query(
+    `INSERT INTO notifications
+       (recipient_user_id, recipient_role, pharmacy_id, type, reference_type,
+        reference_id, title, message)
+     VALUES ($1, 'customer', NULL, 'stock_available', 'medicine', 2,
+       'Stock update', 'Sign in to view your account update.')
+     RETURNING id`,
+    [secondCustomerSession.user.id],
+  )
+  const queueRows = await testPool.query(
+    `SELECT q.push_device_id, d.user_account_id
+     FROM push_delivery_queue q
+     JOIN push_devices d ON d.id = q.push_device_id
+     WHERE q.notification_id = $1`,
+    [committed.rows[0].id],
+  )
+  assert.equal(queueRows.rowCount, 1)
+  assert.equal(String(queueRows.rows[0].user_account_id), String(secondCustomerSession.user.id))
+})
+
+test('API readiness detects schema drift and blocks business routes without database retries', async () => {
+  await stopApiServer()
+  await testPool.query('ALTER TABLE customer_settings DROP COLUMN stock_alerts_enabled')
+  await startApiServer({}, { expectUnready: true })
+
+  const live = await fetch(`${apiBaseUrl}/api/health/live`)
+  assert.equal(live.status, 200)
+
+  const readiness = await fetch(`${apiBaseUrl}/api/health/ready`)
+  assert.equal(readiness.status, 503)
+  assert.equal((await readiness.json()).code, 'DATABASE_SCHEMA_NOT_READY')
+
+  const blockedApi = await fetch(`${apiBaseUrl}/api/medicines`)
+  assert.equal(blockedApi.status, 503)
+  assert.match(blockedApi.headers.get('x-request-id'), /^[0-9a-f-]{36}$/i)
+  assert.equal((await blockedApi.json()).code, 'DATABASE_SCHEMA_NOT_READY')
 })

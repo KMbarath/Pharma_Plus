@@ -144,12 +144,77 @@ export async function assertRuntimeDatabaseIdentity(pool, env = process.env) {
   if (result.rows[0]?.database_name !== expectedDatabase || result.rows[0]?.role_name !== expectedRole) {
     throw new Error('The configured database identity does not match the expected production database and role.')
   }
+  if (env.DATABASE_EXPECTED_HOST) {
+    let actualHost
+    try {
+      actualHost = env.DATABASE_URL
+        ? new URL(env.DATABASE_URL).hostname
+        : env.PGHOST || (process.platform === 'win32' ? '127.0.0.1' : '/tmp')
+    } catch {
+      throw new Error('DATABASE_URL must be a valid PostgreSQL connection URL.')
+    }
+    if (actualHost !== env.DATABASE_EXPECTED_HOST) {
+      throw new Error('The configured database host does not match the expected production host.')
+    }
+  }
+}
+
+export async function assertApprovedMigrationTarget(pool, env = process.env, platform = process.platform) {
+  if (env.DATABASE_MIGRATIONS_APPROVED !== 'true') {
+    throw new Error('Set DATABASE_MIGRATIONS_APPROVED=true only after approving this exact database migration target.')
+  }
+  const expectedDatabase = env.DATABASE_EXPECTED_NAME
+  const expectedRole = env.DATABASE_EXPECTED_ROLE
+  const expectedHost = env.DATABASE_EXPECTED_HOST
+  if (!expectedDatabase || !expectedRole || !expectedHost) {
+    throw new Error('DATABASE_EXPECTED_HOST, DATABASE_EXPECTED_NAME, and DATABASE_EXPECTED_ROLE are required for migrations.')
+  }
+
+  const connectionString = env.DATABASE_URL_UNPOOLED || env.DATABASE_URL
+  let actualHost
+  if (connectionString) {
+    try {
+      const connection = new URL(connectionString)
+      if (!['postgres:', 'postgresql:'].includes(connection.protocol) || !connection.hostname) {
+        throw new Error()
+      }
+      actualHost = connection.hostname
+    } catch {
+      throw new Error('The migration database URL must be a valid PostgreSQL connection URL.')
+    }
+    if (actualHost.includes('-pooler.')) {
+      throw new Error('Database migrations require a direct, unpooled PostgreSQL endpoint.')
+    }
+    if (env.NODE_ENV === 'production' && !env.DATABASE_URL_UNPOOLED) {
+      throw new Error('DATABASE_URL_UNPOOLED is required for production schema changes.')
+    }
+  } else {
+    actualHost = env.PGHOST || (platform === 'win32' ? '127.0.0.1' : '/tmp')
+  }
+  if (actualHost !== expectedHost) {
+    throw new Error('The migration database host does not match DATABASE_EXPECTED_HOST.')
+  }
+
+  const identity = await pool.query(
+    'SELECT current_database() AS database_name, current_user AS role_name',
+  )
+  if (identity.rows[0]?.database_name !== expectedDatabase ||
+      identity.rows[0]?.role_name !== expectedRole) {
+    throw new Error('The connected migration database does not match the explicitly approved identity.')
+  }
 }
 
 export function safeErrorDetails(error) {
+  const diagnosticFields = ['schema', 'table', 'column', 'constraint']
   return {
     name: typeof error?.name === 'string' ? error.name : 'Error',
     ...(typeof error?.code === 'string' ? { code: error.code } : {}),
     ...(Number.isInteger(error?.status) ? { status: error.status } : {}),
+    ...(typeof error?.migrationVersion === 'string' && /^[a-z0-9][a-z0-9-]{0,99}$/.test(error.migrationVersion)
+      ? { migrationVersion: error.migrationVersion }
+      : {}),
+    ...Object.fromEntries(diagnosticFields
+      .filter((field) => typeof error?.[field] === 'string')
+      .map((field) => [field, error[field].slice(0, 128)])),
   }
 }

@@ -11,7 +11,7 @@ pgAdmin 4 is the database management client; PostgreSQL Server must also be inst
 
 ## Set up the database
 
-Create a database named `pharma_plus` in pgAdmin, then run `database/schema.sql` in its Query Tool. This creates the pharmacy, medicine, supplier, inventory, customer, staff, sales, payment, discount, settings, and account tables, along with starter categories. It also creates order-status history, persisted order notifications, and verified-purchase product-review tables. Customer accounts are platform-wide. Each pharmacy-owner account creates its own pharmacy, and its products and inventory are isolated from other pharmacies.
+Create a database named `pharma_plus` in pgAdmin. Use the versioned migration runner below rather than executing `database/schema.sql` directly; it records migration history and verifies that the installed schema matches the running API. The baseline creates the pharmacy, medicine, supplier, inventory, customer, staff, sales, payment, discount, settings, and account tables, along with starter categories, order-status history, persisted notifications, and verified-purchase product-review tables.
 
 Alternatively, create a `.env` file from `.env.example`, then set your PostgreSQL password in it. The `.env` file is ignored by Git.
 
@@ -26,10 +26,15 @@ On macOS or Linux, you can instead use the current OS user when it is allowed to
 
 ```sh
 createdb pharma_plus
+DATABASE_MIGRATIONS_APPROVED=true \
+DATABASE_EXPECTED_HOST=/tmp \
+DATABASE_EXPECTED_NAME=pharma_plus \
+DATABASE_EXPECTED_ROLE="$(id -un)" \
 npm run db:setup
 ```
 
 The API uses `127.0.0.1` on Windows and the local PostgreSQL socket at `/tmp` on macOS/Linux. It defaults to port `5432`, database `pharma_plus`, and the current OS username. Override these with `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, and `PGPASSWORD` in `.env` when needed.
+The migration command reads `.env` but intentionally does not load `.env.local`; set the expected host, database, role, and `DATABASE_MIGRATIONS_APPROVED=true` for the exact target before running it. The API never applies migrations automatically.
 
 To connect in pgAdmin, register a server with host `127.0.0.1`, port `5432`, maintenance database `postgres`, and your macOS username. The local Homebrew setup accepts local connections without a password by default. Select the `pharma_plus` database to browse its tables.
 
@@ -37,7 +42,6 @@ To connect in pgAdmin, register a server with host `127.0.0.1`, port `5432`, mai
 
 ```sh
 npm install
-npm run db:setup
 npm run dev
 ```
 
@@ -60,7 +64,25 @@ The owner inventory page reports low/out-of-stock medicines from sellable batch 
 
 ### Order notifications
 
-Order placement creates a pharmacy-owner notification, and each committed fulfillment transition creates a customer notification in the same PostgreSQL transaction as its order-status event. Pharmacy replies to a customer enquiry create a content-free notification in the same transaction as the reply; generated stock-available and opted-in refill reminders also appear in the customer inbox. The C25 customer inbox filters all or unread updates, links orders to C17 progress, enquiry replies to C23, and medicine alerts to C07, and persists read receipts. Customers and owners have separate authenticated inboxes, unread badges, event timestamps, and current order status. The inboxes poll while open; failed refreshes use exponential retry backoff and keep the last successfully loaded updates visible with a connection warning. Native push is not configured or sent. Run `npm run db:setup` after updating to apply the enquiry notification type.
+Order placement creates a pharmacy-owner notification, and each committed fulfillment transition creates a customer notification in the same PostgreSQL transaction as its order-status event. Pharmacy replies to a customer enquiry create a content-free notification in the same transaction as the reply; generated stock-available and opted-in refill reminders also appear in the customer inbox. The C25 customer inbox filters all or unread updates, links orders to C17 progress, enquiry replies to C23, and medicine alerts to C07, and persists read receipts. Customers and owners have separate authenticated inboxes, unread badges, event timestamps, and current order status. Authenticated server-sent events notify only the intended recipient when an inbox item changes; event payloads contain only the notification ID, never message or health details. The client also refreshes on a fallback interval and uses retry backoff while preserving the last successfully loaded updates with a connection warning. Native push registration and queued FCM/APNs delivery are implemented, but delivery remains blocked until provider credentials and an encryption key are configured; no device delivery is claimed without real-device testing. The idempotent schema compatibility migration installs the PostgreSQL notification trigger; run migrations only against an explicitly approved target and direct connection.
+
+### Medicine catalogue
+
+The master catalogue is additive: existing pharmacy-entered medicines and stock are preserved. Catalogue taxonomy separates product categories from dosage forms; approved exact variants can be searched and selected when creating pharmacy inventory, while local price, stock, batch, and expiry stay pharmacy-specific. Owners can request a missing product; Super Admin can manage catalogue products, review requests, and create CSV/XLSX import previews with row-level validation and duplicate results. New and imported records remain pending until reviewed. CSV and Excel templates are available from the Super Admin catalogue screen and authenticated template endpoints.
+
+No real medicine dataset is bundled or seeded. Product approval and import commit require an exact source/license pair in `MEDICINE_CATALOGUE_APPROVED_SOURCES` (a JSON array of `{ "name": "...", "licenseReference": "..." }` objects). The matching source must be legally approved and verified by the operator before it is configured. A preview is non-production staging data; only a validated, license-confirmed import can be committed, and committed products still require approval.
+
+### Native push configuration
+
+Push tokens are stored encrypted with AES-256-GCM; configure `PUSH_TOKEN_ENCRYPTION_KEY` as exactly 64 hexadecimal characters representing a random 32-byte key. Do not put this value in source control or an environment file that may be committed. Configure the API's Android sender with `FCM_SERVICE_ACCOUNT_JSON`, containing the Firebase service-account JSON for the Firebase project matching the Android application ID `com.pharmaplus.app`. On the Android build machine, place the corresponding `google-services.json` at `android/app/google-services.json` and run `npx cap sync android`. Keep both files out of commits.
+
+For iOS, enable the Push Notifications capability for `com.pharmaplus.app` in the Apple developer account and Xcode project, and configure the API with `APNS_TEAM_ID`, `APNS_KEY_ID`, `APNS_BUNDLE_ID`, and `APNS_PRIVATE_KEY` (the APNs Auth Key PEM; newline escapes are accepted). Set `APNS_USE_SANDBOX=true` only for development APNs tokens. The APNs key is private and must remain in the deployment secret manager. Run `npx cap sync ios` after configuring the native project.
+
+The app requests notification permission only after a user enables push, refreshes the registered token, handles foreground receipt and tap navigation, and invalidates its device registration during logout. The server queues generic, content-free alerts after persisted notifications, retries provider failures with backoff, and deactivates invalid tokens. Missing credentials leave deliveries blocked and are not treated as successful delivery. Verify both platforms on physical devices before announcing push availability.
+
+### Catalogue and push migration
+
+`database/migrations/2026-12-06-owner-catalogue-push.sql` adds the catalogue, import/audit, notification deduplication, and push queue/device schema without deleting pharmacy products. Apply it only through the migration runner against an explicitly isolated disposable test database during development, or an approved deployment target after separate authorization. Never point a migration test at the original, staging, or production database.
 
 ### Order cancellation, returns, and refunds
 
@@ -85,6 +107,34 @@ Checkout is a three-step flow: fulfillment, payment, and order review. The fulfi
 After successful order creation, C14 displays the server-returned order reference, current status, pharmacy, payment method, and total. Refreshing its confirmation URL reads the customer-scoped `GET /api/orders/:id` endpoint and does not submit another order. If the placement response is uncertain, the client retries only with the same idempotency key to resolve a possible completed request; if it still cannot confirm the result, it directs the customer to check **My orders** before trying again.
 
 Pharmacy owners can upload a PNG, JPEG, or WebP UPI QR image (maximum 1 MB) from **Delivery → Marketplace listing details**. When the customer selects UPI at checkout, C34 displays only the QR belonging to the pharmacy in their cart and the confirmed order total. If no QR is configured or its image cannot be loaded, UPI cannot proceed and COD remains available.
+
+### Walk-in POS and invoices
+
+The pharmacy-owner and authorized staff **POS** screen supports keyboard barcode scanners (SKU) and manual medicine search. Counter sale quantities use the same sellable-pack units as online inventory; invoices also preserve the converted base-unit quantity when pack dimensions are known. `POST /api/owner/pos/sales` locks the same medicine and FEFO batch rows used by customer checkout, writes order items, stock movements, payment status, a delivered POS event, and an invoice snapshot in one transaction. Retry with the same UUID `Idempotency-Key` to replay the same sale. `GET /api/owner/pos/sales` lists counter sales; `GET /api/owner/pos/sales/:id/invoice` retrieves an invoice owned by that pharmacy. Prescription-only sales require a current approved prescription and remaining approved quantity. Owners retain the pharmacist named on the pharmacy's approved verification; pharmacy staff must have the pharmacist role and an owner-verified registration. Cashiers cannot access prescription lookup or dispense prescription-only items. Cash is recorded as paid when the cashier confirms receipt. UPI and other manual payments remain pending even when a reference is saved; a reference is evidence entered by staff, not payment confirmation. No gateway verification is implied.
+
+### Pharmacy staff and pharmacist permissions
+
+Owners manage team accounts in **Staff**. Creating a staff account requires a unique email, one of the `cashier`, `inventory`, or `pharmacist` roles, and a temporary password of at least 12 characters. Public signup cannot create staff accounts. The staff member must replace the temporary password at first sign-in; there is no email invitation provider configured, so owners must share temporary passwords through a secure channel. Each staff account is linked to exactly one pharmacy. Cashiers can use POS and read the pharmacy catalog; inventory staff can manage medicines, stock, suppliers, and purchase receipts; pharmacist accounts can use POS and pharmacist review only after credential verification. Pharmacy settings, financial reporting, discount controls, and staff administration remain owner-only. Purchase-order approval, rejection, and cancellation remain owner-only.
+
+When adding a pharmacist, the owner records the registration number and must independently check it against the applicable professional register before marking it verified, with an evidence note. This is a recorded owner attestation, not an automated regulator lookup or legal validation by Pharma Plus. Changing the pharmacist's name, role, or registration number returns the credential to pending. A cashier or an unverified pharmacist cannot access prescription review or dispense prescription-only POS items. Deactivating an account or changing its role/credentials increments its session version; old sessions are rejected immediately and do not become valid again after reactivation. Staff changes and pharmacist verification decisions are audited. New inventory movements retain the acting account, and medicine price changes record old and new values. The staff APIs are `GET/POST /api/owner/staff`, `PATCH /api/owner/staff/:id`, and `POST /api/auth/password` for replacing a temporary password. Re-run `npm run db:setup` to apply the additive staff/account schema changes.
+
+The owner **More → Profile & preferences** section stores appearance (`System`, `Light`, or `Dark`) and text size (`Small`, `Medium`, or `Large`) locally for the signed-in owner. System appearance follows the device theme; customer and Super Admin appearance remain independent. Marketplace settings show saved values before editing, support cancel/reset to the last saved values, and retain edits when a save fails.
+
+### Sales analytics, gross margin, invoices, and discounts
+
+The owner **Finance** workspace groups pharmacy sales by day, week, or month and can filter to online or POS channels. `GET /api/owner/analytics?period=day|week|month&from=YYYY-MM-DD&to=YYYY-MM-DD&channel=all|ONLINE|POS` is scoped to the signed-in owner's pharmacy and limits date ranges to 367 days. Paid merchandise revenue is subtotal less discounts, excluding tax and delivery. Pending, failed, and refunded totals are reported separately and are not counted as paid revenue. Gross profit and margin are estimates only: they are withheld unless every item quantity in every paid sale for that report group was allocated from batches with known purchase costs. Opening/manual stock with no recorded cost is intentionally treated as unknown; a known cost is snapshotted on each allocation at sale time. This estimate does not include operating expenses and is not net profit.
+
+Online orders and POS sales each create a pharmacy invoice snapshot in the order transaction. `GET /api/owner/invoices` lists invoices and `GET /api/owner/invoices/:id` returns item, pharmacy, customer, discount, tax, and delivery snapshots. The Finance page can display invoices and use the browser's **Print / Save PDF** action. Existing POS invoice endpoints remain compatible.
+
+Owners can create and activate/deactivate pharmacy-specific discount campaigns through the Finance page (`GET/POST /api/owner/discounts`, `PATCH /api/owner/discounts/:id`). Checkout enforces the owning pharmacy, activation window, minimum cart value, and server-calculated discount. Existing platform discount rows with no pharmacy assignment remain global campaigns; owners cannot edit those platform campaigns. Discount codes are unique across the platform.
+
+### Suppliers and purchase orders
+
+The owner **Suppliers** page manages pharmacy-owned supplier contacts. The schema migration scopes legacy supplier rows to their linked pharmacy and clones shared supplier records where necessary, preserving medicine and batch references while isolating each pharmacy's data. Suppliers with no pharmacy-linked products remain unassigned legacy records and are not exposed through owner APIs. Inactive suppliers remain in history but cannot be selected for new orders.
+
+The owner **Purchases** page creates and edits draft purchase orders with quoted unit costs, submits them for approval, records approval or rejection, and receives partial or complete quantities. Each receipt requires invoice details and a distinct batch number and unexpired date; it creates an inventory batch, increments the medicine aggregate and appends a `purchase` stock movement in one transaction. Partial receipts show outstanding quantities. Invoice item subtotal, other charges, variance, and reconciliation note are retained. Receipt quantity corrections are audited and adjust the original batch and stock ledger; a correction that would reverse already-consumed stock is rejected.
+
+The pharmacy-scoped API includes `GET/POST /api/owner/suppliers`, `PATCH /api/owner/suppliers/:id`, `GET/POST /api/owner/purchase-orders`, `GET/PATCH /api/owner/purchase-orders/:id`, `POST /api/owner/purchase-orders/:id/submit`, `/approve`, `/reject`, `/cancel`, and `/receive`, plus `PATCH /api/owner/purchase-orders/:id/receipts/:receiptId` for auditable receipt corrections. Purchase orders, lines, receipts, supplier links, audit history, medicine ownership, and inventory changes are scoped and verified server-side. Re-run `npm run db:setup` to apply the additive, idempotent schema changes.
 
 ### Walk-in POS and invoices
 
@@ -156,6 +206,8 @@ Family profiles are optional and scoped to the signed-in customer account. They 
 
 `GET/PATCH /api/me/settings` stores the customer's language, theme, text scale, order notifications, refill-reminder opt-in, and stock-alert opt-in. The C29 `/profile/reminders` screen creates and edits account-scoped reminder schedules using current catalog listings, manages saved stock alerts, and shows persisted alert history. Reminder dates must be today or later and repeat intervals are limited to 1–365 days. Opt-outs pause future in-app alerts without deleting subscriptions; native push is not configured, reminders do not place orders, and schedules are not medical or dosing advice. Existing customers' former shared medicine-alert preference is migrated to both new opt-ins. Re-run `npm run db:setup` after updating to apply the additive settings migration. Notification preferences do not erase existing inbox entries or change order status history. English is the only selectable language until complete customer-facing translations are verified. The i18n catalog is structured to add a locale only when its required customer text catalog is complete. Profile photos remain device-local.
 
+The versioned migration runner applies the baseline only to an empty database. For an existing Pharma Plus schema without a migration ledger, it records the baseline as adopted and applies migrations `2026-12-05` through `2026-12-07` in order. Each migration runs transactionally under a PostgreSQL advisory lock; checksums and ordering are checked on every run. Failed migrations roll back without recording success. Migrations are never applied by API startup. The `db:migrate:schema-compatibility` alias now uses this same runner.
+
 ## Product details, recommendations, and favorites
 
 `GET /api/medicines/:id` returns the approved pharmacy's medicine details, persisted review summary, sellable quantity, warnings, and up to six in-stock recommendations from the same category and pharmacy. Pass `?pharmacyId=<id>` to scope recommendations to another explicitly selected approved pharmacy; medicine details remain scoped to the pharmacy listing identified by the medicine ID. Expired medicine and batch quantities are excluded from sellable stock. The detail page reports pack quantity conversion when pack dimensions are recorded and disables ordering when no sellable stock remains.
@@ -208,9 +260,9 @@ npm run mobile:build
 
 The command detects the Mac's LAN address, generates a local development TLS certificate, builds and syncs the Android app, and writes `release/Pharma-Plus-mobile-debug.apk`. The certificate authority is bundled into this debug APK; its private key remains in the ignored `.devcerts/` directory.
 
-Configure the backend in `.env` before starting it. Local PostgreSQL can use `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, and `PGPASSWORD`; a hosted PostgreSQL service can use `DATABASE_URL`. The API uses `DATABASE_URL` when it is explicitly loaded, and `npm run db:setup` prefers `DATABASE_URL_UNPOOLED` for schema setup. Verify the database target before applying the schema.
+Configure the backend in `.env` before starting it. Local PostgreSQL can use `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, and `PGPASSWORD`; a hosted PostgreSQL service can use `DATABASE_URL`. The API uses `DATABASE_URL` when it is explicitly loaded. Migration commands prefer `DATABASE_URL_UNPOOLED`, require a direct unpooled endpoint, and read `.env` only. Before a hosted migration, verify the approved branch using sanitized host, database, and role values; set `DATABASE_EXPECTED_HOST`, `DATABASE_EXPECTED_NAME`, `DATABASE_EXPECTED_ROLE`, and `DATABASE_MIGRATIONS_APPROVED=true` only for that explicitly approved target.
 
-For production, configure `DATABASE_EXPECTED_NAME` and `DATABASE_EXPECTED_ROLE`. Exact HTTPS origins are required: set `CORS_ALLOWED_ORIGINS` when the frontend is hosted separately or when adding app origins. PostgreSQL URL connections always use TLS with certificate verification; `DATABASE_SSL=false` cannot disable verification. Production schema setup requires `DATABASE_URL_UNPOOLED` and checks the connected database and role before applying schema changes. Use `/api/health/ready` as the dependency readiness check and `/api/health/live` as the liveness check.
+For production, configure `DATABASE_EXPECTED_NAME` and `DATABASE_EXPECTED_ROLE`; optionally set `DATABASE_EXPECTED_HOST` to make the API verify its configured database endpoint as well. Exact HTTPS origins are required: set `CORS_ALLOWED_ORIGINS` when the frontend is hosted separately or when adding app origins. PostgreSQL URL connections always use TLS with certificate verification; `DATABASE_SSL=false` cannot disable verification. Production migrations require `DATABASE_URL_UNPOOLED` and exact expected host, database, and role values plus explicit approval. Readiness checks verify the migration ledger and required schema objects; when incompatible, API routes and background workers fail closed until the approved migration/repair workflow restores the schema and the API is restarted. Use `/api/health/ready` as the dependency readiness check and `/api/health/live` as the liveness check.
 
 For Render, the API uses Render's injected `PORT` (default `10000`) and binds to `0.0.0.0` in production; the Docker image exposes port `10000`. Render provides `RENDER=true` and `RENDER_EXTERNAL_URL`; when no explicit `CORS_ALLOWED_ORIGINS` is supplied, the API allows only that exact Render HTTPS origin. Add `capacitor://localhost` or any separately hosted HTTPS origin explicitly when those clients are used. Render's public web-service ingress terminates TLS and is not directly reachable by clients; on Render the API trusts exactly the single ingress proxy hop for forwarded HTTPS, without inventing proxy CIDRs. Other production hosts must provide explicit `TRUSTED_PROXY_CIDRS`. See [Render port binding](https://render.com/docs/web-services#port-binding) and [Render environment variables](https://render.com/docs/environment-variables).
 
