@@ -2872,19 +2872,36 @@ html[data-customer-theme='dark'] .c23-message-composer { background: linear-grad
 .o23-pharmacy-icon svg { width: 19px; height: 19px; }
 .o23-pharmacy-copy { display: grid; min-width: 0; gap: 2px; }
 .o23-pharmacy-copy strong { overflow: hidden; color: var(--color-text); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
-.o23-pharmacy-copy small, .o23-tool-copy small { color: var(--color-text-secondary); font-size: 9px; }
+.o23-pharmacy-copy small, .o23-tool-copy small { color: var(--color-text-secondary); font-size: 12px; }
 .o23-tools-list { display: grid; gap: 0; padding: 0 10px; border: 1px solid var(--color-border); border-radius: 17px; background: var(--color-surface); box-shadow: 0 4px 14px rgba(27, 62, 42, .035); }
 .o23-tool-item { display: flex; min-width: 0; min-height: 64px; align-items: center; gap: 10px; border-bottom: 1px solid var(--color-border); }
 .o23-tool-item:last-child { border-bottom: 0; }
+.o23-tool-main-link { display: flex; min-width: 0; flex: 1 1 200px; align-items: center; gap: 10px; padding: 10px 0; color: var(--color-text); text-decoration: none; }
+.o23-tool-main-link:hover { color: var(--color-text); text-decoration: none; }
 .o23-tool-icon { width: 34px; height: 34px; border-radius: 11px; }
 .o23-tool-icon svg { width: 17px; height: 17px; }
 .o23-tool-copy { display: grid; min-width: 0; flex: 1; gap: 3px; }
-.o23-tool-copy strong { color: var(--color-text); font-size: 11px; }
+.o23-tool-copy strong { color: var(--color-text); font-size: 13px; }
 .o23-tool-links { display: flex; flex: 0 0 auto; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
-.o23-tool-links a { min-height: 34px; padding: 8px 9px; border-radius: 9px; color: var(--color-text); background: var(--color-primary-soft); font-size: 9px; font-weight: 800; text-decoration: none; }
+.o23-tool-links a { min-height: 36px; padding: 8px 9px; border-radius: 9px; color: var(--color-text); background: var(--color-primary-soft); font-size: 12px; font-weight: 800; text-decoration: none; }
 .o23-tool-open { display: grid; width: 34px; height: 38px; flex: 0 0 auto; place-items: center; border-radius: 9px; color: var(--color-text); }
+.o23-tool-open-icon { width: 18px; height: 18px; flex: 0 0 auto; color: var(--color-primary); }
 .o23-tool-open:hover, .o23-tool-links a:hover { color: var(--color-text); background: var(--color-primary-soft); }
 .o23-tool-open svg { width: 17px; height: 17px; }
+.o23-profile-preferences { display: grid; gap: 12px; padding: 14px; border: 1px solid var(--color-border); border-radius: 16px; background: var(--color-surface); }
+.o23-profile-heading { display: flex; min-width: 0; align-items: center; gap: 10px; }
+.o23-profile-icon { display: grid; width: 38px; height: 38px; flex: 0 0 auto; place-items: center; border-radius: 12px; color: var(--color-primary); background: var(--color-primary-soft); }
+.o23-profile-icon svg { width: 19px; height: 19px; }
+.o23-profile-heading > span:last-child { display: grid; min-width: 0; gap: 2px; }
+.o23-profile-heading h2 { margin: 0; color: var(--color-text); font-size: 15px; }
+.o23-profile-heading small { color: var(--color-text-secondary); font-size: 12px; }
+.o23-text-scale { min-width: 0; margin: 0; padding: 8px 10px 10px; border: 1px solid var(--color-border); border-radius: 12px; background: var(--color-surface); }
+.o23-text-scale legend { padding: 0 5px; color: var(--color-text); font-size: 12px; font-weight: 800; }
+.o23-text-scale-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.o23-text-scale-options button { min-width: 0; min-height: 40px; padding: 7px 8px; border: 1px solid var(--color-border); border-radius: 9px; color: var(--color-text-secondary); background: var(--color-surface); font: inherit; font-size: 13px; font-weight: 750; cursor: pointer; }
+.o23-text-scale-options button:hover { border-color: var(--color-primary); color: var(--color-primary); }
+.o23-text-scale-options button.selected { border-color: var(--color-primary); color: #fff; background: var(--color-primary); }
+.o23-text-scale > small { display: block; margin-top: 8px; color: var(--color-text-secondary); font-size: 12px; }
 .o23-sign-out { display: flex; min-height: 46px; align-items: center; justify-content: center; gap: 7px; border: 1px solid var(--color-border); border-radius: 12px; color: var(--color-text); background: var(--color-surface); font: inherit; font-size: 11px; font-weight: 800; cursor: pointer; }
 .o23-sign-out svg { width: 15px; height: 15px; }
 .o23-tool-open:focus-visible, .o23-tool-links a:focus-visible, .o23-sign-out:focus-visible, .owner-mobile-nav-item:focus-visible, .sidebar-item:focus-visible { outline: 3px solid rgba(7, 132, 61, .38); outline-offset: 2px; }
@@ -5197,4 +5214,465 @@ html[data-customer-theme] .details-screen .refill-interval-select select:focus-v
   border-color: var(--customer-primary);
   outline: 2px solid var(--customer-primary);
   outline-offset: 2px;
+}
+
+/* Owner workspace design system */
+.owner-app-shell {
+  --owner-bg: #f4f6f1;
+  --owner-surface: #fffefa;
+  --owner-elevated: #ffffff;
+  --owner-text: #203327;
+  --owner-muted: #56685b;
+  --owner-border: #dce5dc;
+  --owner-sage: #28764b;
+  --owner-sage-soft: #e8f2e8;
+  --owner-sand: #f4efe4;
+  --color-text: var(--owner-text);
+  --color-text-secondary: var(--owner-muted);
+  --color-surface: var(--owner-surface);
+  --color-border: var(--owner-border);
+  --color-primary: var(--owner-sage);
+  --color-primary-soft: var(--owner-sage-soft);
+  --color-focus: #2a8052;
+  --color-button-text: #ffffff;
+  --color-success-text: #17613a;
+  --color-success-bg: #e8f4e8;
+  --color-warning-text: #78520a;
+  --color-warning-bg: #fff4d8;
+  --color-warning-border: #ead7a4;
+  --color-error-text: #9c2b21;
+  --color-error-bg: #fff0ee;
+  color: var(--owner-text);
+  color-scheme: light;
+  background: var(--owner-bg);
+}
+
+.owner-app-shell .app-frame,
+.owner-app-shell .dashboard-screen,
+.owner-app-shell .dashboard-main {
+  color: var(--owner-text);
+  background: var(--owner-bg);
+}
+
+html[data-owner-theme="dark"] .owner-app-shell {
+  --owner-bg: #111a14;
+  --owner-surface: #1b2820;
+  --owner-elevated: #223128;
+  --owner-text: #edf5ee;
+  --owner-muted: #b6c4b8;
+  --owner-border: #3a4b3e;
+  --owner-sage: #78ca91;
+  --owner-sage-soft: #263d2d;
+  --owner-sand: #352f24;
+  --color-focus: #78ca91;
+  --color-button-text: #102017;
+  --color-success-text: #a9e7b9;
+  --color-success-bg: #203b2a;
+  --color-warning-text: #f3d28b;
+  --color-warning-bg: #3b321f;
+  --color-warning-border: #62512e;
+  --color-error-text: #ffc0b7;
+  --color-error-bg: #3a2624;
+  color-scheme: dark;
+}
+
+.owner-app-shell .dashboard-route-content {
+  min-width: 0;
+  color: var(--owner-text);
+  line-height: 1.5;
+}
+
+.owner-app-shell .dashboard-route-content :is(input:not([type="checkbox"]):not([type="radio"]):not([type="file"]), select, textarea) {
+  max-width: 100%;
+  min-height: 42px;
+  border: 1px solid var(--owner-border);
+  border-radius: 10px;
+  color: var(--owner-text);
+  background-color: var(--owner-elevated);
+  font: inherit;
+  font-size: max(14px, 1em);
+}
+
+.owner-app-shell .dashboard-route-content textarea {
+  min-height: 88px;
+  resize: vertical;
+}
+
+.owner-app-shell .dashboard-route-content input[readonly],
+.owner-app-shell .dashboard-route-content select:disabled {
+  color: var(--owner-muted);
+  background-color: var(--owner-sand);
+  cursor: not-allowed;
+  opacity: 1;
+}
+
+.owner-app-shell .dashboard-route-content input::placeholder,
+.owner-app-shell .dashboard-route-content textarea::placeholder {
+  color: var(--owner-muted);
+  opacity: .85;
+}
+
+.owner-app-shell .dashboard-route-content label {
+  color: var(--owner-text);
+  font-size: max(13px, 1em);
+  line-height: 1.4;
+}
+
+.owner-app-shell .dashboard-route-content :is(small, .subtitle, .description, .hint, .eyebrow) {
+  color: var(--owner-muted);
+}
+
+.owner-app-shell .dashboard-route-content :is(small, button, .sidebar-item, .owner-mobile-nav-item, td, th) {
+  font-size: max(12px, 1em);
+}
+
+.owner-app-shell .dashboard-route-content button:not(.owner-mobile-nav-item) {
+  min-height: 38px;
+  touch-action: manipulation;
+}
+
+.owner-app-shell .dashboard-route-content :is(.accept-action, .primary-cta) {
+  border: 1px solid var(--owner-sage);
+  color: var(--color-button-text);
+  background: var(--owner-sage);
+}
+
+.owner-app-shell .dashboard-route-content :is(.accept-action, .primary-cta):hover:not(:disabled) {
+  filter: brightness(.94);
+}
+
+.owner-app-shell .dashboard-route-content :is(.accept-action, .primary-cta, .o31-save-action):disabled {
+  border: 1px solid var(--owner-border);
+  color: var(--owner-muted);
+  background: var(--owner-sand);
+  cursor: not-allowed;
+  opacity: 1;
+}
+
+.owner-app-shell .dashboard-route-content :is(input[type="checkbox"], input[type="radio"]) {
+  accent-color: var(--owner-sage);
+}
+
+.owner-app-shell .dashboard-route-content :is(button, a, input, select, textarea, summary):focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--color-focus) 45%, transparent);
+  outline-offset: 2px;
+}
+
+.owner-app-shell .dashboard-route-content :is([class*="-card"], [class$="-panel"], [class$="-editor"], [class$="-dialog"]) {
+  border-color: var(--owner-border);
+}
+
+.owner-app-shell .dashboard-route-content .medicine-editor-section-title {
+  grid-column: 1 / -1;
+  margin: 4px 0 -3px;
+  padding-bottom: 7px;
+  border-bottom: 1px solid var(--owner-border);
+  color: var(--owner-text);
+  font-size: 15px;
+  line-height: 1.35;
+}
+
+.owner-app-shell .dashboard-route-content .medicine-editor-fields label {
+  min-width: 0;
+  font-size: 13px;
+}
+
+.owner-app-shell .dashboard-route-content .medicine-editor-fields :is(input, select, textarea) {
+  width: 100%;
+  min-width: 0;
+  padding: 9px 11px;
+}
+
+.owner-app-shell .medicine-editor-actions {
+  border-color: var(--owner-border);
+  background: var(--owner-surface);
+}
+
+.owner-app-shell .medicine-editor-header {
+  border-color: var(--owner-border);
+}
+
+.owner-app-shell .medicine-editor-brand,
+.owner-app-shell .medicine-editor-step-heading > span {
+  color: var(--owner-sage);
+}
+
+.owner-app-shell .medicine-editor-brand-icon {
+  color: var(--owner-sage);
+  background: var(--owner-sage-soft);
+}
+
+.owner-app-shell .medicine-editor-close {
+  color: var(--owner-text);
+  background: var(--owner-sand);
+}
+
+.owner-app-shell .medicine-editor-step-heading > span {
+  font-size: 11px;
+}
+
+.owner-app-shell .medicine-image-picker {
+  border-color: var(--owner-border);
+  background: var(--owner-elevated);
+}
+
+.owner-app-shell .medicine-image-picker-heading strong {
+  color: var(--owner-text);
+}
+
+.owner-app-shell .dashboard-route-content .medicine-entry-tabs button,
+.owner-app-shell .dashboard-route-content .medicine-catalogue-picker :is(input, select, textarea) {
+  font-size: 13px;
+}
+
+.owner-app-shell .dashboard-route-content .o31-edit-screen {
+  width: min(100%, 760px);
+  gap: 16px;
+  padding: 8px 0 24px;
+}
+
+.owner-app-shell .dashboard-route-content .o31-screen-heading {
+  flex-wrap: wrap;
+}
+
+.owner-app-shell .dashboard-route-content .o31-screen-heading > div {
+  gap: 4px;
+}
+
+.owner-app-shell .dashboard-route-content .o31-screen-heading h1 {
+  color: var(--owner-text);
+  font-size: clamp(22px, 3vw, 29px);
+}
+
+.owner-app-shell .dashboard-route-content .o31-screen-heading > div > span {
+  color: var(--owner-sage);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: .1em;
+}
+
+.owner-app-shell .dashboard-route-content .o31-edit-form {
+  gap: 14px;
+}
+
+.owner-app-shell .dashboard-route-content .o31-edit-section {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--owner-border);
+  border-radius: 15px;
+  background: var(--owner-surface);
+}
+
+.owner-app-shell .dashboard-route-content .o31-edit-section > header {
+  display: grid;
+  gap: 3px;
+}
+
+.owner-app-shell .dashboard-route-content .o31-edit-section h2 {
+  color: var(--owner-text);
+  font-size: 17px;
+}
+
+.owner-app-shell .dashboard-route-content .o31-edit-section p {
+  color: var(--owner-muted);
+  font-size: 13px;
+}
+
+.owner-app-shell .dashboard-route-content .o31-edit-field-grid {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.owner-app-shell .dashboard-route-content .o31-edit-field-grid > label {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+  color: var(--owner-text);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.owner-app-shell .dashboard-route-content .o31-edit-field-grid .o31-edit-wide {
+  grid-column: 1 / -1;
+}
+
+.owner-app-shell .dashboard-route-content .o31-edit-field-grid :is(input, select, textarea) {
+  width: 100%;
+  min-width: 0;
+  padding: 9px 11px;
+  font-size: 14px;
+}
+
+.owner-app-shell .dashboard-route-content .o31-edit-toggles {
+  padding: 4px 14px;
+  border: 1px solid var(--owner-border);
+  border-radius: 14px;
+  background: var(--owner-surface);
+}
+
+.owner-app-shell .dashboard-route-content .o31-edit-toggles > label {
+  min-height: 58px;
+}
+
+.owner-app-shell .dashboard-route-content .o31-edit-toggles strong {
+  color: var(--owner-text);
+  font-size: 14px;
+}
+
+.owner-app-shell .dashboard-route-content .o31-edit-toggles small {
+  color: var(--owner-muted);
+  font-size: 12px;
+}
+
+.owner-app-shell .dashboard-route-content .o31-batch-guidance {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--owner-border);
+  border-radius: 13px;
+  background: var(--owner-sand);
+}
+
+.owner-app-shell .dashboard-route-content .o31-batch-guidance p {
+  color: var(--owner-text);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.owner-app-shell .dashboard-route-content .o31-batch-action,
+.owner-app-shell .dashboard-route-content .o31-save-action {
+  min-height: 46px;
+  font-size: 14px;
+}
+
+.owner-app-shell .dashboard-route-content .o04-product-metadata,
+.owner-app-shell .dashboard-route-content .o04-status-badge {
+  font-size: 12px;
+}
+
+@media (min-width: 761px) and (max-width: 1023px) {
+  .owner-app-shell .dashboard-shell {
+    grid-template-columns: 176px minmax(0, 1fr);
+  }
+
+  .owner-app-shell .sidebar {
+    padding-right: 9px;
+    padding-left: 9px;
+  }
+
+  .owner-app-shell .dashboard-header {
+    flex-wrap: wrap;
+  }
+
+  .owner-app-shell .owner-email {
+    display: none;
+  }
+}
+
+@media (max-width: 760px) {
+  .owner-app-shell {
+    overflow-x: clip;
+  }
+
+  .owner-app-shell .dashboard-screen {
+    width: calc(100% + 24px);
+    max-width: none;
+    margin: calc(0px - max(8px, env(safe-area-inset-top))) -12px 0;
+    overflow-x: clip;
+  }
+
+  .owner-app-shell .dashboard-main {
+    padding-bottom: calc(88px + env(safe-area-inset-bottom));
+  }
+
+  .owner-app-shell .dashboard-route-content {
+    padding-bottom: 10px;
+  }
+
+  .owner-app-shell .owner-mobile-nav {
+    padding-bottom: max(6px, env(safe-area-inset-bottom));
+    background: color-mix(in srgb, var(--owner-surface) 94%, transparent);
+    border-color: var(--owner-border);
+  }
+
+  .owner-app-shell .owner-mobile-nav-item {
+    min-height: 48px;
+    font-size: .86em;
+  }
+
+  .owner-app-shell .owner-mobile-nav-item .nav-label {
+    overflow-wrap: anywhere;
+    font-size: 1em;
+    line-height: 1.15;
+    white-space: normal;
+  }
+
+  .owner-app-shell .owner-mobile-nav-item.active {
+    background: var(--owner-sage-soft);
+  }
+
+  .owner-app-shell .dashboard-route-content .o31-edit-screen {
+    gap: 12px;
+    padding: 12px 14px 18px;
+  }
+
+  .owner-app-shell .dashboard-route-content .o31-edit-section {
+    padding: 13px;
+  }
+
+  .owner-app-shell .dashboard-route-content .o31-edit-field-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 11px;
+  }
+
+  .owner-app-shell .dashboard-route-content .o31-edit-field-grid .o31-edit-wide {
+    grid-column: auto;
+  }
+
+  .owner-app-shell .dashboard-route-content .o31-edit-form > .o31-save-action,
+  .owner-app-shell .dashboard-route-content .o31-batch-guidance > .o31-batch-action {
+    width: 100%;
+  }
+
+  .owner-app-shell .dashboard-route-content .medicine-catalogue-picker {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .owner-app-shell .dashboard-route-content .medicine-editor-backdrop {
+    padding: 0;
+  }
+
+  .owner-app-shell .dashboard-route-content .medicine-editor {
+    max-height: 100dvh;
+    border-radius: 18px 18px 0 0;
+  }
+
+  .owner-app-shell .dashboard-route-content .medicine-editor-actions {
+    position: sticky;
+    z-index: 2;
+    bottom: 0;
+    margin-right: -16px;
+    margin-left: -16px;
+    background: var(--owner-surface);
+  }
+}
+
+@media (max-width: 360px) {
+  .owner-app-shell .owner-mobile-nav {
+    width: calc(100vw - 12px);
+    gap: 1px;
+    padding-right: 3px;
+    padding-left: 3px;
+  }
+
+  .owner-app-shell .owner-mobile-nav-item .nav-label {
+    font-size: 11px;
+  }
+
+  .owner-app-shell .dashboard-route-content .o04-heading-actions {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
