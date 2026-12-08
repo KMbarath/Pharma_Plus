@@ -6,10 +6,15 @@ import { createServer as createHttpsServer } from 'node:https'
 import { mkdir, readFile, realpath, unlink, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import multer from 'multer'
+import { scanUploadedBuffer as scanForMalware } from './malware-scanner.mjs'
 import { createObjectStorage } from './object-storage.mjs'
+import {
+  cleanupExpiredProductImageUploads,
+  processProductImage,
+  PRODUCT_IMAGE_UPLOAD_RETENTION_HOURS,
+} from './product-images.mjs'
 import { canTransitionOrderStatus, isOrderStatus } from './order-status.mjs'
 import { processMedicineAlerts } from './medicine-alerts.mjs'
 import { isValidIndianMobileNumber } from './mobile-number.mjs'
@@ -62,18 +67,28 @@ const prescriptionStorageDir = resolve(
 const forbiddenPrescriptionDirs = [projectRoot]
 const prescriptionStorageKey = process.env.PRESCRIPTION_STORAGE_KEY || ''
 const pharmacyVerificationStorageKey = process.env.PHARMACY_VERIFICATION_STORAGE_KEY || ''
-const clamScanPath = process.env.CLAMSCAN_PATH || 'clamscan'
 const clamAvEnabled = getClamAvEnabled()
 logTestStartup('module initialization started')
 logTestStartup('loading delivery-code keys')
 const deliveryCodeKeyRing = await loadDeliveryCodeKeyRing()
 logTestStartup('delivery-code keys loaded')
-const productImageDirectory = resolve(
-  process.env.PRODUCT_IMAGE_STORAGE_DIR || fileURLToPath(new URL('../uploads/products/', import.meta.url)),
-)
 const allowedOrigins = getAllowedOrigins()
 const trustedProxySetting = getTrustedProxySetting()
-const objectStorage = createObjectStorage()
+const objectStorageEnvironment = { ...process.env }
+const hasS3Configuration = [
+  'AWS_ACCESS_KEY_ID',
+  'AWS_SECRET_ACCESS_KEY',
+  'AWS_ENDPOINT_URL_S3',
+  'AWS_REGION',
+].some((name) => objectStorageEnvironment[name])
+if (!objectStorageEnvironment.PHARMA_LOCAL_OBJECT_STORAGE_DIR && !hasS3Configuration) {
+  if (objectStorageEnvironment.PRODUCT_IMAGE_STORAGE_DIR) {
+    objectStorageEnvironment.PHARMA_LOCAL_OBJECT_STORAGE_DIR = resolve(objectStorageEnvironment.PRODUCT_IMAGE_STORAGE_DIR)
+  } else if ([undefined, 'development'].includes(objectStorageEnvironment.NODE_ENV)) {
+    objectStorageEnvironment.PHARMA_LOCAL_OBJECT_STORAGE_DIR = join(homedir(), '.pharma-plus', 'object-storage')
+  }
+}
+const objectStorage = createObjectStorage({ env: objectStorageEnvironment })
 const authSessions = new Map()
 const checkoutQuotes = new Map()
 if (process.env.NODE_ENV === 'production' && !objectStorage) {
@@ -115,6 +130,10 @@ const pharmacyEvidenceUpload = multer({
 const medicineCatalogueUpload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 5 * 1024 * 1024, files: 1, fields: 4, parts: 5, fieldSize: 1024 },
+})
+const productImageUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024, files: 1, fields: 0, parts: 1 },
 })
 
 function pharmacyEvidenceEncryptionKey() {
@@ -209,6 +228,21 @@ function parseMedicineEnquiryUpload(request, response, next) {
   })
 }
 
+function parseProductImageUpload(request, response, next) {
+  productImageUpload.single('image')(request, response, (error) => {
+    if (error instanceof multer.MulterError) {
+      const tooLarge = error.code === 'LIMIT_FILE_SIZE'
+      return response.status(tooLarge ? 413 : 400).json({
+        error: tooLarge
+          ? 'Product images must be 5 MB or smaller.'
+          : 'Upload one product image using the image field.',
+      })
+    }
+    if (error) return next(error)
+    next()
+  })
+}
+
 class ApiError extends Error {
   constructor(status, message, code = 'REQUEST_FAILED', details = {}) {
     super(message)
@@ -295,28 +329,6 @@ app.use((request, response, next) => {
     requestId: request.requestId,
   })
 })
-
-function productImageExtension(contentType, image) {
-  if (
-    contentType === 'image/jpeg' &&
-    image.length >= 3 &&
-    image[0] === 0xff &&
-    image[1] === 0xd8 &&
-    image[2] === 0xff
-  ) return 'jpg'
-  if (
-    contentType === 'image/png' &&
-    image.length >= 8 &&
-    image.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))
-  ) return 'png'
-  if (
-    contentType === 'image/webp' &&
-    image.length >= 12 &&
-    image.toString('ascii', 0, 4) === 'RIFF' &&
-    image.toString('ascii', 8, 12) === 'WEBP'
-  ) return 'webp'
-  return null
-}
 
 function publicAccount(row) {
   return {
@@ -708,42 +720,54 @@ function validateUpiQrFile(file) {
 }
 
 app.get('/api/uploads/products/:pharmacyId/:fileName', async (request, response, next) => {
-  if (!objectStorage) return next()
   const pharmacyId = Number(request.params.pharmacyId)
   const fileName = request.params.fileName
-  const extension = fileName.endsWith('.jpg') ? 'jpg'
-    : fileName.endsWith('.png') ? 'png'
-      : fileName.endsWith('.webp') ? 'webp' : null
+  const extension = fileName.toLowerCase().split('.').at(-1)
   if (!Number.isSafeInteger(pharmacyId) || pharmacyId < 1 ||
-      !/^[\da-f-]{36}\.(jpg|png|webp)$/i.test(fileName) || !extension) {
+      !/^[\da-f-]{36}\.(jpg|png|webp)$/i.test(fileName) ||
+      !['jpg', 'png', 'webp'].includes(extension)) {
     return response.status(404).json({ error: 'The requested product image was not found.' })
   }
   try {
+    const imageUrl = `/api/uploads/products/${pharmacyId}/${fileName}`
+    const reference = await pool.query(
+      `SELECT upload.content_type AS "contentType"
+       FROM product_image_uploads upload
+       WHERE upload.pharmacy_id = $1
+         AND upload.image_url = $2
+         AND (
+           upload.status = 'attached'
+           OR (upload.status = 'pending' AND upload.expires_at > now())
+         )
+       LIMIT 1`,
+      [pharmacyId, imageUrl],
+    )
+    if (!reference.rowCount) {
+      return response.status(404).json({ error: 'The requested product image was not found.' })
+    }
+    if (!objectStorage) {
+      return response.status(503).json({ error: 'Persistent product image storage is unavailable.' })
+    }
     const image = await objectStorage.get(`product-images/${pharmacyId}/${fileName}`)
+    const contentType = reference.rows[0].contentType ?? {
+      jpg: 'image/jpeg',
+      png: 'image/png',
+      webp: 'image/webp',
+    }[extension]
     response.set({
-      'Content-Type': { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp' }[extension],
+      'Content-Type': contentType,
       'Cache-Control': 'public, max-age=86400',
       'Content-Length': String(image.length),
     })
     response.send(image)
   } catch (error) {
     if (error.name === 'NoSuchKey' || error.name === 'NotFound' ||
-        error.$metadata?.httpStatusCode === 404) return next()
+        error.code === 'ENOENT' || error.$metadata?.httpStatusCode === 404) {
+      return response.status(404).json({ error: 'The requested product image was not found.' })
+    }
     next(error)
   }
 })
-
-app.use('/api/uploads/products', express.static(productImageDirectory, {
-  fallthrough: false,
-  index: false,
-  maxAge: '1d',
-}))
-
-function malwareScannerDisabledError() {
-  const error = new Error('File uploads are disabled until malware scanning is enabled.')
-  error.status = 503
-  return error
-}
 
 function requireMalwareScanner(_request, response, next) {
   if (clamAvEnabled) return next()
@@ -758,61 +782,9 @@ function requireMalwareScannerForFile(request, response, next) {
 }
 
 function scanUploadedBuffer(buffer) {
-  if (!clamAvEnabled) return Promise.reject(malwareScannerDisabledError())
-  return new Promise((resolveScan, rejectScan) => {
-    const scanner = spawn(clamScanPath, ['--no-summary', '-'], { stdio: ['pipe', 'pipe', 'pipe'] })
-    let output = ''
-    let settled = false
-    const timeout = setTimeout(() => {
-      scanner.kill()
-      if (!settled) {
-        settled = true
-        const error = new Error('Malware screening timed out. The file was not saved.')
-        error.status = 503
-        rejectScan(error)
-      }
-    }, 30000)
-    const collect = (chunk) => {
-      output = `${output}${chunk.toString()}`.slice(-8192)
-    }
-    scanner.stdout.on('data', collect)
-    scanner.stderr.on('data', collect)
-    scanner.on('error', (cause) => {
-      clearTimeout(timeout)
-      if (settled) return
-      settled = true
-      const error = new Error(cause.code === 'ENOENT'
-        ? 'Malware screening is unavailable. Install ClamAV or set CLAMSCAN_PATH; uploads remain disabled until scanning works.'
-        : 'Malware screening could not start. The file was not saved.')
-      error.status = 503
-      rejectScan(error)
-    })
-    scanner.on('close', (code) => {
-      clearTimeout(timeout)
-      if (settled) return
-      settled = true
-      if (code === 0) return resolveScan()
-      if (code === 1 && /FOUND/i.test(output)) {
-        const error = new Error('Malware screening rejected this file.')
-        error.status = 400
-        return rejectScan(error)
-      }
-      const error = new Error(`Malware screening failed (exit ${code ?? 'unknown'}). The file was not saved.`)
-      error.status = 503
-      rejectScan(error)
-    })
-    scanner.stdin.on('error', (error) => {
-      if (error.code !== 'EPIPE') {
-        clearTimeout(timeout)
-        if (!settled) {
-          settled = true
-          const scanError = new Error('Malware screening could not read the document.')
-          scanError.status = 503
-          rejectScan(scanError)
-        }
-      }
-    })
-    scanner.stdin.end(buffer)
+  return scanForMalware(buffer, {
+    enabled: clamAvEnabled,
+    scannerPath: process.env.CLAMSCAN_PATH || 'clamscan',
   })
 }
 
@@ -2173,6 +2145,9 @@ function medicineInput(body, { includeInventory = true } = {}) {
   const batchNumber = typeof input.batchNumber === 'string' ? input.batchNumber.trim() : ''
   const hsnCode = typeof input.hsnCode === 'string' ? input.hsnCode.trim() : ''
   const imageUrl = typeof input.imageUrl === 'string' ? input.imageUrl.trim() : ''
+  const imageUploadId = input.imageUploadId === undefined || input.imageUploadId === null || input.imageUploadId === ''
+    ? null
+    : String(input.imageUploadId)
   const composition = typeof input.composition === 'string' ? input.composition.trim() : ''
   const barcode = typeof input.barcode === 'string' ? input.barcode.trim() : ''
   const mrp = input.mrp === undefined || input.mrp === null || input.mrp === '' ? null : Number(input.mrp)
@@ -2238,9 +2213,11 @@ function medicineInput(body, { includeInventory = true } = {}) {
        (expiry && manufacturingDate > expiry))) {
     return { error: 'Manufacturing date must be valid and no later than the expiry date.' }
   }
-  if (imageUrl.length > 2048 ||
-      (imageUrl && !isValidProductImageUrl(imageUrl))) {
-    return { error: 'Image URL must be a secure HTTPS URL or a valid application image path.' }
+  if (imageUrl.length > 2048) {
+    return { error: 'Image reference must be 2048 characters or fewer.' }
+  }
+  if (imageUploadId !== null && !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(imageUploadId)) {
+    return { error: 'Choose a valid uploaded product image.' }
   }
   const parsedExpiry = expiry ? new Date(`${expiry}T00:00:00.000Z`) : null
   if (
@@ -2250,6 +2227,9 @@ function medicineInput(body, { includeInventory = true } = {}) {
       parsedExpiry?.toISOString().slice(0, 10) !== expiry)
   ) {
     return { error: 'Expiry date must be a valid YYYY-MM-DD date.' }
+  }
+  if (includeInventory && stock > 0 && !expiry) {
+    return { error: 'An expiry date is required when opening stock is recorded.' }
   }
 
   return {
@@ -2281,6 +2261,7 @@ function medicineInput(body, { includeInventory = true } = {}) {
       prescriptionRequired: input.prescriptionRequired === true,
       description: typeof input.description === 'string' ? input.description.trim() || null : null,
       imageUrl: imageUrl || null,
+      imageUploadId,
       isActive: typeof input.isActive === 'boolean' ? input.isActive : null,
     },
   }
@@ -4298,47 +4279,184 @@ app.post(
   '/api/owner/product-images',
   requireOwner,
   requireMalwareScanner,
-  express.raw({ type: ['image/jpeg', 'image/png', 'image/webp'], limit: '5mb' }),
+  parseProductImageUpload,
   async (request, response, next) => {
-    const contentType = (request.get('content-type') || '').split(';', 1)[0].trim().toLowerCase()
-    if (!['image/jpeg', 'image/png', 'image/webp'].includes(contentType)) {
-      return response.status(415).json({ error: 'Choose a JPEG, PNG, or WebP image.' })
-    }
-    if (!Buffer.isBuffer(request.body) || request.body.length === 0) {
-      return response.status(400).json({ error: 'Choose a non-empty product image.' })
-    }
-    const extension = productImageExtension(contentType, request.body)
-    if (!extension) {
-      return response.status(400).json({ error: 'The selected file is not a valid supported image.' })
-    }
-    try {
-      await scanUploadedBuffer(request.body)
-    } catch (error) {
-      return next(error)
-    }
+    const file = request.file
+    const idempotencyKey = request.get('idempotency-key') || ''
     const pharmacyId = request.user.pharmacyId
     if (!Number.isSafeInteger(pharmacyId) || pharmacyId < 1) {
       return response.status(403).json({ error: 'This owner account has no pharmacy to upload images for.' })
     }
+    if (!file) return response.status(400).json({ error: 'Choose a product image to upload.' })
+    if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(idempotencyKey)) {
+      return response.status(400).json({ error: 'A valid upload retry key is required.' })
+    }
+    if (!objectStorage) {
+      return response.status(503).json({
+        error: 'Persistent product image storage is unavailable. Configure local storage or a persistent S3-compatible bucket.',
+        code: 'PRODUCT_IMAGE_STORAGE_UNAVAILABLE',
+      })
+    }
 
-    const fileName = `${randomUUID()}.${extension}`
-    const ownerDirectory = join(productImageDirectory, String(pharmacyId))
+    let processed
     try {
-      if (objectStorage) {
-        await objectStorage.put(`product-images/${pharmacyId}/${fileName}`, request.body, {
-          contentType,
+      processed = await processProductImage(file)
+      const existing = await pool.query(
+        `SELECT id::text AS id, image_url AS "imageUrl", source_sha256 AS "sourceSha256",
+           content_type AS "contentType", file_size_bytes AS "fileSize",
+           width, height, status, expires_at AS "expiresAt"
+         FROM product_image_uploads
+         WHERE pharmacy_id = $1 AND idempotency_key = $2`,
+        [pharmacyId, idempotencyKey],
+      )
+      if (existing.rowCount) {
+        const upload = existing.rows[0]
+        if (upload.sourceSha256 !== processed.sourceSha256) {
+          return response.status(409).json({ error: 'This upload retry key was already used for a different image.' })
+        }
+        if (upload.status === 'pending' && new Date(upload.expiresAt).getTime() <= Date.now()) {
+          return response.status(410).json({ error: 'This image upload expired. Select the image again to retry.' })
+        }
+        return response.status(200).json({
+          uploadId: upload.id,
+          imageUrl: upload.imageUrl,
+          contentType: upload.contentType,
+          fileSize: upload.fileSize,
+          width: upload.width,
+          height: upload.height,
+          scanStatus: 'clean',
+          expiresAt: upload.expiresAt,
+        })
+      }
+
+      await scanUploadedBuffer(file.buffer)
+      await scanUploadedBuffer(processed.buffer)
+
+      const fileName = `${randomUUID()}.${processed.extension}`
+      const objectKey = `product-images/${pharmacyId}/${fileName}`
+      const imageUrl = `/api/uploads/products/${pharmacyId}/${fileName}`
+      let stored = false
+      try {
+        await objectStorage.put(objectKey, processed.buffer, {
+          contentType: processed.contentType,
           cacheControl: 'public, max-age=86400',
         })
-      } else {
-        await mkdir(ownerDirectory, { recursive: true })
-        await writeFile(join(ownerDirectory, fileName), request.body, { flag: 'wx' })
+        stored = true
+        const storedImage = await objectStorage.get(objectKey)
+        const storedChecksum = createHash('sha256').update(storedImage).digest('hex')
+        if (storedChecksum !== processed.sha256) {
+          throw new ApiError(503, 'Product image storage verification failed. The image was not saved.', 'PRODUCT_IMAGE_STORAGE_VERIFY_FAILED')
+        }
+
+        const saved = await pool.query(
+          `INSERT INTO product_image_uploads
+             (pharmacy_id, object_key, image_url, idempotency_key, source_sha256,
+              content_type, file_size_bytes, width, height, checksum_sha256,
+              scan_status, status, expires_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'clean', 'pending',
+             now() + ($11::int * interval '1 hour'))
+           ON CONFLICT (pharmacy_id, idempotency_key) DO NOTHING
+           RETURNING id::text AS id, expires_at AS "expiresAt"`,
+          [pharmacyId, objectKey, imageUrl, idempotencyKey, processed.sourceSha256,
+            processed.contentType, processed.fileSize, processed.width, processed.height,
+            processed.sha256, PRODUCT_IMAGE_UPLOAD_RETENTION_HOURS],
+        )
+        if (!saved.rowCount) {
+          await objectStorage.delete(objectKey)
+          stored = false
+          const concurrent = await pool.query(
+            `SELECT id::text AS id, image_url AS "imageUrl", source_sha256 AS "sourceSha256",
+               content_type AS "contentType", file_size_bytes AS "fileSize",
+               width, height, status, expires_at AS "expiresAt"
+             FROM product_image_uploads
+             WHERE pharmacy_id = $1 AND idempotency_key = $2`,
+            [pharmacyId, idempotencyKey],
+          )
+          const upload = concurrent.rows[0]
+          if (!upload || upload.sourceSha256 !== processed.sourceSha256) {
+            return response.status(409).json({ error: 'The image upload could not be safely retried. Select it again.' })
+          }
+          if (upload.status === 'pending' && new Date(upload.expiresAt).getTime() <= Date.now()) {
+            return response.status(410).json({ error: 'This image upload expired. Select the image again to retry.' })
+          }
+          return response.status(200).json({
+            uploadId: upload.id,
+            imageUrl: upload.imageUrl,
+            contentType: upload.contentType,
+            fileSize: upload.fileSize,
+            width: upload.width,
+            height: upload.height,
+            scanStatus: 'clean',
+            expiresAt: upload.expiresAt,
+          })
+        }
+        stored = false
+        response.status(201).json({
+          uploadId: saved.rows[0].id,
+          imageUrl,
+          contentType: processed.contentType,
+          fileSize: processed.fileSize,
+          width: processed.width,
+          height: processed.height,
+          scanStatus: 'clean',
+          expiresAt: saved.rows[0].expiresAt,
+        })
+      } catch (error) {
+        if (stored) {
+          try {
+            await objectStorage.delete(objectKey)
+          } catch (cleanupError) {
+            console.error('Unassociated product image could not be removed:', safeErrorDetails(cleanupError))
+          }
+        }
+        if (error instanceof ApiError) throw error
+        console.error('Product image storage or database operation failed:', safeErrorDetails(error))
+        throw new ApiError(
+          503,
+          'Product image storage is unavailable. The image was not saved.',
+          'PRODUCT_IMAGE_STORAGE_UNAVAILABLE',
+        )
       }
-      response.status(201).json({ imageUrl: `/api/uploads/products/${pharmacyId}/${fileName}` })
     } catch (error) {
       next(error)
     }
   },
 )
+
+app.delete('/api/owner/product-images', requireOwner, async (request, response, next) => {
+  const imageUrl = typeof request.body?.imageUrl === 'string' ? request.body.imageUrl : ''
+  const match = imageUrl.match(/^\/api\/uploads\/products\/(\d+)\/([\da-f-]{36}\.(?:jpg|png|webp))$/i)
+  const pharmacyId = request.user.pharmacyId
+  if (!match || Number(match[1]) !== pharmacyId ||
+      !Number.isSafeInteger(pharmacyId) || pharmacyId < 1) {
+    return response.status(400).json({ error: 'Choose a product image owned by this pharmacy.' })
+  }
+
+  try {
+    const referenced = await pool.query(
+      'SELECT 1 FROM medicines WHERE image_url = $1 LIMIT 1',
+      [imageUrl],
+    )
+    if (referenced.rowCount) {
+      return response.status(409).json({ error: 'This image is still used by a medicine listing.' })
+    }
+
+    if (!objectStorage) {
+      return response.status(503).json({ error: 'Persistent product image storage is unavailable.' })
+    }
+    const fileName = match[2]
+    const objectKey = `product-images/${pharmacyId}/${fileName}`
+    await objectStorage.delete(objectKey)
+    await pool.query(
+      `DELETE FROM product_image_uploads
+       WHERE pharmacy_id = $1 AND image_url = $2`,
+      [pharmacyId, imageUrl],
+    )
+    response.status(204).end()
+  } catch (error) {
+    next(error)
+  }
+})
 
 async function findDuplicateOwnerMedicine(client, pharmacyId, item, excludedMedicineId = null) {
   const identity = [
@@ -4378,6 +4496,91 @@ async function findDuplicateOwnerMedicine(client, pharmacyId, item, excludedMedi
   return result.rows[0] ?? null
 }
 
+async function resolveOwnerMedicineImage(client, {
+  body,
+  item,
+  pharmacyId,
+  existingImageUrl = null,
+  catalogueImageUrl = null,
+  medicineId = null,
+}) {
+  const imageProvided = Object.hasOwn(body, 'imageUrl')
+  const requestedImageUrl = typeof body.imageUrl === 'string'
+    ? body.imageUrl.trim() || null
+    : null
+
+  if (item.imageUploadId) {
+    const result = await client.query(
+      `SELECT id::text AS id, image_url AS "imageUrl", status,
+         medicine_id::int AS "medicineId", expires_at AS "expiresAt"
+       FROM product_image_uploads
+       WHERE id = $1 AND pharmacy_id = $2
+       FOR UPDATE`,
+      [item.imageUploadId, pharmacyId],
+    )
+    const upload = result.rows[0]
+    if (!upload) {
+      throw new ApiError(404, 'The product image upload was not found or belongs to another pharmacy.', 'PRODUCT_IMAGE_UPLOAD_NOT_FOUND')
+    }
+    if (upload.status === 'pending' && new Date(upload.expiresAt).getTime() <= Date.now()) {
+      throw new ApiError(410, 'The product image upload expired. Select the image again.', 'PRODUCT_IMAGE_UPLOAD_EXPIRED')
+    }
+    if (upload.status === 'attached' && Number(upload.medicineId) !== medicineId) {
+      throw new ApiError(409, 'This product image is already attached to another medicine.', 'PRODUCT_IMAGE_ALREADY_ATTACHED')
+    }
+    if (imageProvided && requestedImageUrl && requestedImageUrl !== upload.imageUrl) {
+      throw new ApiError(400, 'The uploaded product image reference does not match this upload.', 'PRODUCT_IMAGE_REFERENCE_INVALID')
+    }
+    return {
+      imageUrl: upload.imageUrl,
+      uploadId: upload.id,
+      shouldAttach: upload.status === 'pending',
+    }
+  }
+
+  if (imageProvided && !requestedImageUrl) {
+    return { imageUrl: null, uploadId: null, shouldAttach: false }
+  }
+
+  if (!imageProvided) {
+    return {
+      imageUrl: existingImageUrl || catalogueImageUrl || null,
+      uploadId: null,
+      shouldAttach: false,
+    }
+  }
+
+  if (requestedImageUrl && requestedImageUrl === existingImageUrl) {
+    return { imageUrl: existingImageUrl, uploadId: null, shouldAttach: false }
+  }
+  if (requestedImageUrl && requestedImageUrl === catalogueImageUrl &&
+      isValidProductImageUrl(catalogueImageUrl)) {
+    return { imageUrl: catalogueImageUrl, uploadId: null, shouldAttach: false }
+  }
+  if (requestedImageUrl) {
+    throw new ApiError(400, 'Use an image uploaded for this pharmacy or the approved catalogue image.', 'PRODUCT_IMAGE_REFERENCE_INVALID')
+  }
+  return { imageUrl: null, uploadId: null, shouldAttach: false }
+}
+
+async function attachOwnerMedicineImage(client, uploadId, pharmacyId, medicineId) {
+  if (!uploadId) return
+  const attached = await client.query(
+    `UPDATE product_image_uploads
+     SET status = 'attached', medicine_id = $3
+     WHERE id = $1 AND pharmacy_id = $2
+       AND (
+         (status = 'pending' AND expires_at > now())
+         OR (status = 'attached' AND medicine_id = $3)
+       )
+     RETURNING id`,
+    [uploadId, pharmacyId, medicineId],
+  )
+  if (!attached.rowCount) {
+    throw new ApiError(409, 'The product image upload is expired or already attached elsewhere.', 'PRODUCT_IMAGE_UPLOAD_UNAVAILABLE')
+  }
+}
+
 async function createOwnerMedicine(request, response, next) {
   const parsed = medicineInput(request.body)
   if (parsed.error) return response.status(400).json({ error: parsed.error })
@@ -4391,6 +4594,7 @@ async function createOwnerMedicine(request, response, next) {
     client = await pool.connect()
     await client.query('BEGIN')
     const item = parsed.value
+    let catalogueImageUrl = null
     if (item.catalogueProductId) {
       const catalogueProduct = await loadApprovedCatalogueProduct(client, item.catalogueProductId)
       if (!catalogueProduct) {
@@ -4411,9 +4615,15 @@ async function createOwnerMedicine(request, response, next) {
         manufacturer: catalogueProduct.manufacturer,
         prescriptionRequired: catalogueProduct.prescriptionRequired,
         category: catalogueProduct.category,
-        imageUrl: item.imageUrl || catalogueProduct.referenceImageUrl,
       })
+      catalogueImageUrl = catalogueProduct.referenceImageUrl
     }
+    const image = await resolveOwnerMedicineImage(client, {
+      body: request.body ?? {},
+      item,
+      pharmacyId: request.user.pharmacyId,
+      catalogueImageUrl,
+    })
     const duplicate = await findDuplicateOwnerMedicine(client, request.user.pharmacyId, item)
     if (duplicate) {
       await client.query('ROLLBACK')
@@ -4442,10 +4652,11 @@ async function createOwnerMedicine(request, response, next) {
         item.composition, item.barcode, item.strength, item.dosageForm, item.packQuantity,
         item.packUnit, category, item.pack, item.manufacturer, item.batchNumber, item.expiry,
         item.price, item.mrp, item.stock, item.reorderLevel, item.gstRate, item.hsnCode,
-        item.prescriptionRequired, item.description, item.imageUrl, item.isActive ?? true,
+        item.prescriptionRequired, item.description, image.imageUrl, item.isActive ?? true,
         item.catalogueProductId],
     )
     const id = inserted.rows[0].id
+    await attachOwnerMedicineImage(client, image.uploadId, request.user.pharmacyId, id)
     if (item.stock > 0) {
       const batchId = await createInventoryBatch(
         client,
@@ -4493,7 +4704,8 @@ async function updateOwnerMedicine(request, response, next, includeInactive = fa
     await client.query('BEGIN')
     const existing = await client.query(
       `SELECT id, price::text AS price, is_active AS "isActive",
-         catalogue_product_id::int AS "catalogueProductId" FROM medicines
+         catalogue_product_id::int AS "catalogueProductId",
+         image_url AS "imageUrl" FROM medicines
        WHERE id = $1 AND pharmacy_id = $2${includeInactive ? '' : ' AND is_active'} FOR UPDATE`,
       [id, request.user.pharmacyId],
     )
@@ -4521,6 +4733,7 @@ async function updateOwnerMedicine(request, response, next, includeInactive = fa
       return response.status(400).json({ error: 'GST rate must be between 0 and 100.' })
     }
     const item = parsed.value
+    let catalogueImageUrl = null
     if (!Object.hasOwn(body, 'catalogueProductId')) {
       item.catalogueProductId = existing.rows[0].catalogueProductId
     }
@@ -4544,9 +4757,17 @@ async function updateOwnerMedicine(request, response, next, includeInactive = fa
         manufacturer: catalogueProduct.manufacturer,
         prescriptionRequired: catalogueProduct.prescriptionRequired,
         category: catalogueProduct.category,
-        imageUrl: item.imageUrl || catalogueProduct.referenceImageUrl,
       })
+      catalogueImageUrl = catalogueProduct.referenceImageUrl
     }
+    const image = await resolveOwnerMedicineImage(client, {
+      body,
+      item,
+      pharmacyId: request.user.pharmacyId,
+      existingImageUrl: existing.rows[0].imageUrl,
+      catalogueImageUrl,
+      medicineId: id,
+    })
     const duplicate = await findDuplicateOwnerMedicine(
       client,
       request.user.pharmacyId,
@@ -4582,10 +4803,11 @@ async function updateOwnerMedicine(request, response, next, includeInactive = fa
       [id, item.sku, item.name, item.brandName, item.genericName, item.composition, item.barcode,
         item.strength, item.dosageForm, item.packQuantity, item.packUnit, category, item.pack,
         item.manufacturer, item.price, item.mrp, item.reorderLevel ?? null, item.gstRate,
-        item.hsnCode, item.prescriptionRequired, item.description, item.imageUrl, item.isActive,
+        item.hsnCode, item.prescriptionRequired, item.description, image.imageUrl, item.isActive,
         request.user.pharmacyId,
         item.catalogueProductId],
     )
+    await attachOwnerMedicineImage(client, image.uploadId, request.user.pharmacyId, id)
     const priceChanged = Number(existing.rows[0].price) !== item.price
     const listingChanged = existing.rows[0].isActive !== (item.isActive ?? existing.rows[0].isActive)
     await client.query(
@@ -4750,7 +4972,7 @@ app.post('/api/me/prescriptions', requireCustomer, requireMalwareScanner, prescr
     }
     await scanUploadedBuffer(request.file.buffer)
 
-    const storageProvider = objectStorage ? 's3' : 'local'
+    const storageProvider = objectStorage?.provider === 's3' ? 's3' : 'local'
     const storageKey = storageProvider === 's3'
       ? `prescriptions/${[...pharmacyIds][0]}/${randomUUID()}.bin`
       : `${randomUUID()}.bin`
@@ -8411,9 +8633,21 @@ async function getOwnerUnsellableBatches(pharmacyId) {
            ib.expiry_date IS NOT NULL AND ib.expiry_date < ${inventoryTodayExpression}
          ) THEN ib.quantity_remaining::int
          ELSE ib.quantity_blocked::int
-       END AS "unsellableQuantity"
+       END AS "unsellableQuantity",
+       CASE
+         WHEN ib.quantity_blocked > 0 AND latest_audit.reason ILIKE '%quarantin%' THEN 'quarantined'
+         WHEN ib.quantity_blocked > 0 AND latest_audit.reason ILIKE '%damag%' THEN 'damaged'
+         ELSE 'unclassified'
+       END AS condition
      FROM inventory_batches ib
      JOIN medicines m ON m.id = ib.medicine_id
+     LEFT JOIN LATERAL (
+       SELECT ia.reason
+       FROM inventory_audits ia
+       WHERE ia.inventory_batch_id = ib.id AND ia.pharmacy_id = m.pharmacy_id
+       ORDER BY ia.created_at DESC, ia.id DESC
+       LIMIT 1
+     ) latest_audit ON true
      WHERE m.pharmacy_id = $1
        AND ib.quantity_remaining > 0
        AND (
@@ -10747,6 +10981,16 @@ try {
       60 * 60 * 1000,
     )
     retentionTimer.unref()
+    if (objectStorage) {
+      void cleanupExpiredProductImageUploads(pool, objectStorage)
+        .catch((error) => logBackgroundFailure('product_image_cleanup', error))
+      const productImageCleanupTimer = setInterval(
+        () => void cleanupExpiredProductImageUploads(pool, objectStorage)
+          .catch((error) => logBackgroundFailure('product_image_cleanup', error)),
+        60 * 60 * 1000,
+      )
+      productImageCleanupTimer.unref()
+    }
     logTestStartup('preparing delivery codes')
     await prepareDeliveryCodes()
     logTestStartup('delivery-code preparation complete')

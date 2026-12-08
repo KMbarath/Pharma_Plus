@@ -7,7 +7,7 @@ RUN npm run build
 
 FROM node:22-alpine3.22 AS runtime
 WORKDIR /app
-ENV NODE_ENV=production CLAMAV_ENABLED=false
+ENV NODE_ENV=production CLAMAV_ENABLED=true
 RUN apk add --no-cache clamav-scanner freshclam tini \
     && mkdir -p /var/lib/clamav
 COPY package.json package-lock.json ./

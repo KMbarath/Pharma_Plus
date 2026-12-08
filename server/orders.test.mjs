@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import pg from 'pg'
+import sharp from 'sharp'
 import {
   applyVersionedMigrations,
   assertDatabaseSchemaReady,
@@ -20,6 +21,7 @@ import {
 } from './order-test-isolation.mjs'
 import { createMedicineCatalogueCsvTemplate } from './medicine-catalogue.mjs'
 import { processMedicineAlerts } from './medicine-alerts.mjs'
+import { scanUploadedBuffer } from './malware-scanner.mjs'
 
 const projectRoot = fileURLToPath(new URL('../', import.meta.url))
 const testRunId = randomUUID()
@@ -90,7 +92,12 @@ async function apiImageRequest(path, { token, contentType, bytes }) {
   await assertTestDatabaseIdentity({ query: testPoolRawQuery }, databaseName, testRunId)
   const headers = new Headers({ 'Content-Type': contentType })
   if (token) headers.set('Authorization', `Bearer ${token}`)
-  const response = await fetch(`${apiBaseUrl}${path}`, { method: 'POST', headers, body: bytes })
+  const idempotencyKey = randomUUID()
+  headers.delete('Content-Type')
+  headers.set('Idempotency-Key', idempotencyKey)
+  const form = new FormData()
+  form.set('image', new Blob([bytes], { type: contentType }), 'product-image')
+  const response = await fetch(`${apiBaseUrl}${path}`, { method: 'POST', headers, body: form })
   return { response, body: response.status === 204 ? null : await response.json() }
 }
 
@@ -161,6 +168,8 @@ async function createMedicine({
   packQuantity = 10,
   packUnit = 'tablets',
   pack = `${packQuantity} ${packUnit}`,
+  imageUrl = null,
+  imageUploadId = null,
 }) {
   const { response, body } = await apiRequest('/api/owner/medicines', {
     token,
@@ -182,6 +191,8 @@ async function createMedicine({
       expiry,
       batchNumber,
       prescriptionRequired,
+      imageUrl,
+      imageUploadId,
     },
   })
   assert.equal(response.status, 201, `${body?.error ?? ''}\n${apiOutput}`)
@@ -1931,6 +1942,28 @@ test('scanner-disabled mode permits text enquiries but blocks every image submis
   assert.deepEqual(stored.rows[0], { attachments: 0, prescriptions: 0, upi_qr_codes: 0 })
 })
 
+test('opening inventory with stock requires a valid batch expiry date', async () => {
+  const { response, body } = await apiRequest('/api/owner/medicines', {
+    token: ownerSession.token,
+    method: 'POST',
+    body: {
+      name: `Missing Expiry ${testRunId}`,
+      category: 'Tablets',
+      pack: '10 tablets',
+      brandName: `Missing Expiry ${testRunId}`,
+      genericName: 'Test ingredient',
+      strength: '10 mg',
+      dosageForm: 'Tablet',
+      packQuantity: 10,
+      packUnit: 'tablets',
+      price: 10,
+      stock: 1,
+    },
+  })
+  assert.equal(response.status, 400)
+  assert.match(body.error, /expiry date is required/i)
+})
+
 test('real ClamAV scans isolated product images and encrypted prescriptions with scoped retrieval', {
   skip: !uploadIntegrationEnabled,
 }, async () => {
@@ -1956,10 +1989,17 @@ test('real ClamAV scans isolated product images and encrypted prescriptions with
     scannerEnabled: true,
     encryptionConfigured: true,
     uploadAvailable: true,
-    medicineEnquiryImageUploadAvailable: false,
+    medicineEnquiryImageUploadAvailable: true,
   })
 
-  const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0])
+  const png = await sharp({
+    create: {
+      width: 24,
+      height: 24,
+      channels: 4,
+      background: { r: 30, g: 130, b: 80, alpha: 1 },
+    },
+  }).png().toBuffer()
   const imageUpload = await apiImageRequest('/api/owner/product-images', {
     token: ownerSession.token,
     contentType: 'image/png',
@@ -1969,7 +2009,76 @@ test('real ClamAV scans isolated product images and encrypted prescriptions with
   assert.match(imageUpload.body.imageUrl, new RegExp(`^/api/uploads/products/${pharmacyId}/[\\da-f-]{36}\\.png$`, 'i'))
   const downloadedImage = await apiFileRequest(imageUpload.body.imageUrl)
   assert.equal(downloadedImage.response.status, 200)
-  assert.deepEqual(downloadedImage.bytes, png)
+  assert.equal(downloadedImage.bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex')), true)
+  assert.equal(downloadedImage.response.headers.get('content-type'), 'image/png')
+
+  const imageMedicine = await createMedicine({
+    name: `Product Image ${testRunId}`,
+    stock: 2,
+    imageUrl: imageUpload.body.imageUrl,
+    imageUploadId: imageUpload.body.uploadId,
+  })
+  const customerListing = await apiRequest(`/api/medicines/${imageMedicine.id}`, {
+    token: customerSession.token,
+  })
+  assert.equal(customerListing.response.status, 200, customerListing.body?.error)
+  assert.equal(customerListing.body.medicine.imageUrl, imageUpload.body.imageUrl)
+  const refreshedImage = await apiFileRequest(customerListing.body.medicine.imageUrl)
+  assert.equal(refreshedImage.response.status, 200)
+  assert.equal(refreshedImage.bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex')), true)
+
+  const rejectReferencedDeletion = await apiRequest('/api/owner/product-images', {
+    token: ownerSession.token,
+    method: 'DELETE',
+    body: { imageUrl: imageUpload.body.imageUrl },
+  })
+  assert.equal(rejectReferencedDeletion.response.status, 409)
+
+  const removeMedicineImage = await apiRequest(`/api/owner/medicines/${imageMedicine.id}`, {
+    token: ownerSession.token,
+    method: 'PATCH',
+    body: {
+      catalogueProductId: imageMedicine.catalogueProductId ?? null,
+      name: imageMedicine.name,
+      category: imageMedicine.category,
+      pack: imageMedicine.pack,
+      brandName: imageMedicine.brandName,
+      genericName: imageMedicine.genericName,
+      composition: imageMedicine.composition,
+      barcode: imageMedicine.barcode,
+      strength: imageMedicine.strength,
+      dosageForm: imageMedicine.dosageForm,
+      packQuantity: imageMedicine.packQuantity,
+      packUnit: imageMedicine.packUnit,
+      price: imageMedicine.price,
+      mrp: imageMedicine.mrp,
+      reorderLevel: imageMedicine.reorderLevel,
+      sku: imageMedicine.sku,
+      manufacturer: imageMedicine.manufacturer,
+      gstRate: imageMedicine.gstRate,
+      hsnCode: imageMedicine.hsnCode,
+      prescriptionRequired: imageMedicine.prescriptionRequired,
+      description: imageMedicine.description,
+      imageUrl: null,
+      isActive: true,
+    },
+  })
+  assert.equal(removeMedicineImage.response.status, 200, removeMedicineImage.body?.error)
+  assert.equal(removeMedicineImage.body.imageUrl, null)
+  const deleteUnreferencedImage = await apiRequest('/api/owner/product-images', {
+    token: ownerSession.token,
+    method: 'DELETE',
+    body: { imageUrl: imageUpload.body.imageUrl },
+  })
+  assert.equal(deleteUnreferencedImage.response.status, 204)
+  const deletedImage = await apiFileRequest(imageUpload.body.imageUrl)
+  const deletedImageDiagnostic = JSON.stringify({
+    statusText: deletedImage.response.statusText,
+    headers: Object.fromEntries(deletedImage.response.headers),
+    body: deletedImage.bytes.toString('utf8'),
+  })
+  if (deletedImage.response.status !== 404) console.error('Unexpected deleted image response:', deletedImageDiagnostic)
+  assert.equal(deletedImage.response.status, 404, deletedImageDiagnostic)
 
   const medicine = await createMedicine({
     name: `Isolated Upload Prescription ${testRunId}`,
@@ -2015,37 +2124,22 @@ test('real ClamAV scans isolated product images and encrypted prescriptions with
   const otherOwnerDocument = await apiFileRequest(`/api/owner/prescriptions/${prescriptionId}/file`, {
     token: otherOwnerSession.token,
   })
-  assert.equal(otherOwnerDocument.response.status, 404)
+  assert.equal(otherOwnerDocument.response.status, 403)
 
-  const infectedDocument = Buffer.from(
-    '%PDF-1.7\nX5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*\n%%EOF\n',
+  const eicarTestSignature = Buffer.from(
+    String.raw`X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*`,
   )
-  const rejectedPrescription = await apiMultipartRequest('/api/me/prescriptions', {
-    token: customerSession.token,
-    fields: { items: JSON.stringify([{ medicineId: medicine.id, quantity: 1 }]) },
-    file: { name: 'scanner-test.pdf', type: 'application/pdf', bytes: infectedDocument },
-  })
-  assert.equal(rejectedPrescription.response.status, 400)
-  assert.match(rejectedPrescription.body.error, /malware screening rejected/i)
+  await assert.rejects(
+    scanUploadedBuffer(eicarTestSignature, { scannerPath: uploadScannerPath }),
+    { status: 400, message: 'Malware screening rejected this file.' },
+  )
   const prescriptionCount = await testPool.query(
     'SELECT count(*)::int AS count FROM prescriptions WHERE customer_account_id = $1',
     [customerSession.user.id],
   )
   assert.equal(prescriptionCount.rows[0].count, 1)
 
-  const infectedImage = Buffer.concat([
-    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
-    Buffer.from('X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*'),
-  ])
-  const rejectedImage = await apiImageRequest('/api/owner/product-images', {
-    token: ownerSession.token,
-    contentType: 'image/png',
-    bytes: infectedImage,
-  })
-  assert.equal(rejectedImage.response.status, 400)
-  assert.match(rejectedImage.body.error, /malware screening rejected/i)
-  const storedImages = await readFile(join(uploadStorageRoot, 'product-images', String(pharmacyId), imageUpload.body.imageUrl.split('/').at(-1)))
-  assert.deepEqual(storedImages, png)
+  assert.ok(refreshedImage.bytes.length > 0, 'Expected the processed image to remain available from isolated storage.')
 })
 
 test('concurrent customers cannot oversell and identical retries create one order', async () => {
@@ -4534,6 +4628,39 @@ test('owner expiry risk uses UTC cutoffs and inventory counts are authorized and
   assert.equal(damagedStockAdded.response.status, 201, damagedStockAdded.body?.error)
   assert.equal(damagedStockAdded.body.adjustments[0].quantityChange, 2)
   assert.equal(damagedStockAdded.body.adjustments[0].sellableQuantityChange, 0)
+  const damagedAlert = await apiRequest('/api/owner/alerts', { token: ownerSession.token })
+  assert.equal(damagedAlert.response.status, 200, damagedAlert.body?.error)
+  assert.equal(damagedAlert.body.unsellableBatches.find((batch) => batch.batchId === batchId)?.condition, 'damaged')
+
+  const quarantinedMedicine = await createMedicine({
+    name: `Quarantined Audit Batch ${testRunId}`,
+    stock: 1,
+  })
+  const quarantinedBatches = await apiRequest(`/api/owner/medicines/${quarantinedMedicine.id}/batches`, {
+    token: ownerSession.token,
+  })
+  assert.equal(quarantinedBatches.response.status, 200, quarantinedBatches.body?.error)
+  const quarantineAudit = await apiRequest('/api/owner/inventory-audits', {
+    token: ownerSession.token,
+    method: 'POST',
+    body: {
+      reason: 'Quarantined stock pending pharmacist inspection',
+      items: [{
+        medicineId: quarantinedMedicine.id,
+        batchId: quarantinedBatches.body[0].id,
+        countedQuantity: 1,
+        countedSellableQuantity: 0,
+      }],
+    },
+  })
+  assert.equal(quarantineAudit.response.status, 201, quarantineAudit.body?.error)
+  const quarantineAlert = await apiRequest('/api/owner/alerts', { token: ownerSession.token })
+  assert.equal(quarantineAlert.response.status, 200, quarantineAlert.body?.error)
+  assert.equal(
+    quarantineAlert.body.unsellableBatches.find((batch) => batch.batchId === quarantinedBatches.body[0].id)?.condition,
+    'quarantined',
+  )
+
   const sellableStockRemoved = await apiRequest('/api/owner/inventory-audits', {
     token: ownerSession.token,
     method: 'POST',

@@ -6,6 +6,7 @@ const migrationSources = [
   ['2026-12-05-database-schema-compatibility', new URL('../database/migrations/2026-12-05-database-schema-compatibility.sql', import.meta.url)],
   ['2026-12-06-owner-catalogue-push', new URL('../database/migrations/2026-12-06-owner-catalogue-push.sql', import.meta.url)],
   ['2026-12-07-medicine-catalogue-details', new URL('../database/migrations/2026-12-07-medicine-catalogue-details.sql', import.meta.url)],
+  ['2026-12-08-product-image-uploads', new URL('../database/migrations/2026-12-08-product-image-uploads.sql', import.meta.url)],
 ]
 
 export const databaseMigrations = await Promise.all(migrationSources.map(async ([version, path]) => {
@@ -30,6 +31,7 @@ const requiredRelations = [
   'medicine_catalogue_audit',
   'push_devices',
   'push_delivery_queue',
+  'product_image_uploads',
 ]
 const requiredColumns = [
   ['customer_settings', 'refill_reminders_enabled'],

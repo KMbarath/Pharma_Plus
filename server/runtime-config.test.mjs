@@ -23,10 +23,13 @@ test('Render PORT takes precedence and server binds to the public container inte
   assert.throws(() => getApiPort({ PORT: '65536' }), /between 1 and 65535/)
 })
 
-test('ClamAV defaults off in production and accepts only explicit boolean settings', () => {
-  assert.equal(getClamAvEnabled({ NODE_ENV: 'production' }), false)
+test('ClamAV is mandatory in production and accepts only explicit boolean settings', () => {
+  assert.equal(getClamAvEnabled({ NODE_ENV: 'production' }), true)
   assert.equal(getClamAvEnabled({ NODE_ENV: 'development' }), true)
-  assert.equal(getClamAvEnabled({ NODE_ENV: 'production', CLAMAV_ENABLED: 'false' }), false)
+  assert.throws(
+    () => getClamAvEnabled({ NODE_ENV: 'production', CLAMAV_ENABLED: 'false' }),
+    /cannot be false in production/,
+  )
   assert.equal(getClamAvEnabled({ NODE_ENV: 'production', CLAMAV_ENABLED: 'true' }), true)
   assert.throws(
     () => getClamAvEnabled({ NODE_ENV: 'production', CLAMAV_ENABLED: '0' }),

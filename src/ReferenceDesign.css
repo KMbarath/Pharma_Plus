@@ -2718,15 +2718,28 @@ html[data-customer-theme='dark'] .c23-message-composer { background: linear-grad
 .medicine-image-picker-heading { display: grid; gap: 3px; }
 .medicine-image-picker-heading strong { color: #314338; font-size: 11px; }
 .medicine-image-picker-heading small { color: var(--muted); font-size: 9px; line-height: 1.4; }
-.medicine-image-picker-row { display: flex; align-items: center; gap: 12px; }
+.medicine-image-picker-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
 .medicine-image-preview { display: grid; width: 76px; height: 76px; flex: 0 0 auto; place-items: center; overflow: hidden; border: 1px dashed #cbd9ce; border-radius: 12px; color: var(--green); background: #fff; }
 .medicine-image-preview img { width: 100%; height: 100%; object-fit: contain; }
 .medicine-image-picker-actions { display: flex; min-width: 0; flex-wrap: wrap; align-items: center; gap: 8px; }
-.medicine-editor-fields .medicine-image-select { position: relative; display: inline-flex; min-height: 38px; align-items: center; gap: 7px; padding: 0 11px; border: 1px solid #cfe0d3; border-radius: 10px; color: var(--green-dark); background: #fff; font-size: 10px; font-weight: 800; cursor: pointer; }
+.medicine-editor-fields .medicine-image-select, .o31-edit-form .medicine-image-select { position: relative; display: inline-flex; min-height: 38px; align-items: center; gap: 7px; padding: 0 11px; border: 1px solid #cfe0d3; border-radius: 10px; color: var(--green-dark); background: #fff; font-size: 10px; font-weight: 800; cursor: pointer; }
+.medicine-image-select { overflow: hidden; }
 .medicine-image-select .icon { width: 15px; height: 15px; }
 .medicine-image-select input { position: absolute; inset: 0; width: 100%; height: 100%; min-height: 0; opacity: 0; cursor: pointer; }
-.medicine-editor-fields .medicine-image-select:focus-within { outline: 3px solid rgba(255, 107, 0, .35); outline-offset: 2px; }
+.medicine-editor-fields .medicine-image-select:focus-within, .o31-edit-form .medicine-image-select:focus-within { outline: 3px solid rgba(255, 107, 0, .35); outline-offset: 2px; }
 .medicine-image-remove { min-height: 34px; padding: 0 8px; border: 0; border-radius: 9px; color: #a3332d; background: #fff0ef; font-size: 10px; font-weight: 750; }
+.medicine-image-upload-status { display: grid; min-width: 0; gap: 7px; padding: 9px; border: 1px solid var(--line); border-radius: 9px; color: var(--text); background: var(--surface); font-size: 12px; }
+.medicine-image-upload-file { display: flex; min-width: 0; justify-content: space-between; gap: 8px; }
+.medicine-image-upload-file strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.medicine-image-upload-file small { flex: 0 0 auto; color: var(--muted); }
+.medicine-image-upload-progress { display: grid; gap: 4px; }
+.medicine-image-upload-progress progress { width: 100%; height: 8px; accent-color: var(--green); }
+.medicine-image-upload-error { color: #a3332d; overflow-wrap: anywhere; }
+.medicine-image-upload-status > button { justify-self: start; }
+.medicine-image-picker:focus-within { outline: 2px solid rgba(255, 107, 0, .25); outline-offset: 2px; }
+.owner-app-shell .medicine-image-upload-status { border-color: var(--owner-border); color: var(--owner-text); background: var(--owner-elevated); }
+.owner-app-shell .medicine-image-upload-file small { color: var(--owner-muted); }
+.owner-app-shell .medicine-image-upload-error { color: #a3332d; }
 .medicine-prescription-toggle { display: flex !important; grid-column: 1 / -1; align-items: center; gap: 10px !important; padding: 11px; border: 1px solid var(--line); border-radius: 11px; background: #f8fbf8; }
 .medicine-prescription-toggle input { width: 18px; min-height: 18px; accent-color: var(--green); }
 .medicine-prescription-toggle strong, .medicine-prescription-toggle small { display: block; }
@@ -5674,5 +5687,1106 @@ html[data-owner-theme="dark"] .owner-app-shell {
 
   .owner-app-shell .dashboard-route-content .o04-heading-actions {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.owner-app-shell .dashboard-route-content .o04-inventory-screen,
+.owner-app-shell .dashboard-route-content .o31-edit-screen,
+.owner-app-shell .dashboard-route-content .o32-details-screen {
+  width: min(100%, 1180px);
+  min-width: 0;
+  gap: 18px;
+  margin: 0 auto;
+  padding: 22px 24px 30px;
+  color: var(--owner-text);
+}
+
+.owner-app-shell .dashboard-route-content .o04-page-heading h3 {
+  color: var(--owner-text);
+  font-size: max(22px, calc(25px * var(--owner-font-scale, 1)));
+}
+
+.owner-app-shell .dashboard-route-content .o04-page-heading > div:first-child > span,
+.owner-app-shell .dashboard-route-content .o31-screen-heading span {
+  color: var(--owner-sage);
+  font-size: max(11px, calc(12px * var(--owner-font-scale, 1)));
+}
+
+.owner-app-shell .dashboard-route-content .o04-page-heading p {
+  color: var(--owner-muted);
+  font-size: max(13px, calc(14px * var(--owner-font-scale, 1)));
+}
+
+.owner-app-shell .dashboard-route-content .o04-primary-action,
+.owner-app-shell .dashboard-route-content .o04-secondary-action,
+.owner-app-shell .dashboard-route-content .o31-batch-action,
+.owner-app-shell .dashboard-route-content .o31-save-action {
+  min-height: 44px;
+  padding: 9px 13px;
+  border-color: var(--owner-border);
+  border-radius: 11px;
+  color: var(--owner-text);
+  background: var(--owner-elevated);
+  font-size: max(13px, calc(14px * var(--owner-font-scale, 1)));
+}
+
+.owner-app-shell .dashboard-route-content .o04-primary-action,
+.owner-app-shell .dashboard-route-content .o31-save-action {
+  border-color: var(--owner-sage);
+  color: var(--owner-button-text);
+  background: var(--owner-sage);
+}
+
+.owner-app-shell .dashboard-route-content .o04-primary-action:hover,
+.owner-app-shell .dashboard-route-content .o31-save-action:hover {
+  filter: brightness(.94);
+}
+
+.owner-app-shell .dashboard-route-content .o04-secondary-action:hover,
+.owner-app-shell .dashboard-route-content .o31-batch-action:hover {
+  border-color: var(--owner-sage);
+  background: var(--owner-sage-soft);
+}
+
+.owner-app-shell .dashboard-route-content .o04-stock-tools,
+.owner-app-shell .dashboard-route-content .o04-selected-actions,
+.owner-app-shell .dashboard-route-content .o04-inventory-overview article,
+.owner-app-shell .dashboard-route-content .o04-medicine-card,
+.owner-app-shell .dashboard-route-content .o32-details-product,
+.owner-app-shell .dashboard-route-content .o32-details-card,
+.owner-app-shell .dashboard-route-content .o32-details-section,
+.owner-app-shell .dashboard-route-content .o06-product-card,
+.owner-app-shell .dashboard-route-content .o06-batch-list,
+.owner-app-shell .dashboard-route-content .o25-adjustment-form,
+.owner-app-shell .dashboard-route-content .o31-edit-section,
+.owner-app-shell .dashboard-route-content .o31-edit-toggles {
+  border-color: var(--owner-border);
+  color: var(--owner-text);
+  background: var(--owner-surface);
+  box-shadow: none;
+}
+
+.owner-app-shell .dashboard-route-content .o04-inventory-overview {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.owner-app-shell .dashboard-route-content .o04-inventory-overview article {
+  display: grid;
+  min-width: 0;
+  min-height: 84px;
+  align-content: space-between;
+  gap: 9px;
+  padding: 13px 15px;
+  border: 1px solid var(--owner-border);
+  border-radius: 13px;
+}
+
+.owner-app-shell .dashboard-route-content .o04-inventory-overview article > span {
+  color: var(--owner-muted);
+  font-size: max(12px, calc(13px * var(--owner-font-scale, 1)));
+  line-height: 1.3;
+}
+
+.owner-app-shell .dashboard-route-content .o04-inventory-overview article > strong {
+  color: var(--owner-text);
+  font-size: max(21px, calc(24px * var(--owner-font-scale, 1)));
+  line-height: 1;
+}
+
+.owner-app-shell .dashboard-route-content .o04-stock-tools-heading strong,
+.owner-app-shell .dashboard-route-content .o04-stock-tools-heading small {
+  color: var(--owner-text);
+  font-size: max(13px, calc(14px * var(--owner-font-scale, 1)));
+}
+
+.owner-app-shell .dashboard-route-content .o04-stock-tools-actions button {
+  min-height: 44px;
+  border-color: var(--owner-border);
+  color: var(--owner-text);
+  background: var(--owner-elevated);
+  font-size: max(12px, calc(13px * var(--owner-font-scale, 1)));
+}
+
+.owner-app-shell .dashboard-route-content .o04-stock-tools-actions .icon {
+  color: var(--owner-sage);
+}
+
+.owner-app-shell .dashboard-route-content .o04-search-row {
+  grid-template-columns: minmax(0, 1fr) minmax(200px, 250px) minmax(180px, 240px);
+  align-items: end;
+}
+
+.owner-app-shell .dashboard-route-content .o04-search {
+  min-height: 48px;
+  border-color: var(--owner-border);
+  color: var(--owner-muted);
+  background: var(--owner-surface);
+}
+
+.owner-app-shell .dashboard-route-content .o04-search input {
+  height: 46px;
+  color: var(--owner-text);
+  font-size: max(14px, calc(15px * var(--owner-font-scale, 1)));
+}
+
+.owner-app-shell .dashboard-route-content .o04-search input::placeholder {
+  color: var(--owner-muted);
+  opacity: .8;
+}
+
+.owner-app-shell .dashboard-route-content .o04-search button,
+.owner-app-shell .dashboard-route-content .o04-search-row > select,
+.owner-app-shell .dashboard-route-content .o04-sort-control select {
+  min-height: 44px;
+  border: 1px solid var(--owner-border);
+  color: var(--owner-text);
+  background: var(--owner-elevated);
+  font-size: max(13px, calc(14px * var(--owner-font-scale, 1)));
+}
+
+.owner-app-shell .dashboard-route-content .o04-sort-control {
+  display: grid;
+  min-width: 0;
+  gap: 5px;
+  color: var(--owner-muted);
+  font-size: max(12px, calc(13px * var(--owner-font-scale, 1)));
+  font-weight: 700;
+}
+
+.owner-app-shell .dashboard-route-content .o04-sort-control select {
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 10px;
+}
+
+.owner-app-shell .dashboard-route-content .o04-filter-chips {
+  gap: 8px;
+  padding-bottom: 4px;
+}
+
+.owner-app-shell .dashboard-route-content .o04-filter-chips button {
+  min-height: 40px;
+  padding: 8px 13px;
+  border-color: var(--owner-border);
+  color: var(--owner-muted);
+  background: var(--owner-surface);
+  font-size: max(12px, calc(13px * var(--owner-font-scale, 1)));
+}
+
+.owner-app-shell .dashboard-route-content .o04-filter-chips button.active {
+  border-color: var(--owner-sage);
+  color: var(--owner-text);
+  background: var(--owner-sage-soft);
+}
+
+.owner-app-shell .dashboard-route-content .o04-active-filter {
+  color: var(--owner-muted);
+  font-size: max(13px, calc(14px * var(--owner-font-scale, 1)));
+}
+
+.owner-app-shell .dashboard-route-content .o04-medicine-list {
+  gap: 10px;
+}
+
+.owner-app-shell .dashboard-route-content .o04-medicine-card {
+  padding: 0 14px;
+  border-radius: 14px;
+}
+
+.owner-app-shell .dashboard-route-content .o04-medicine-card.selected {
+  border-color: var(--owner-sage);
+  background: var(--owner-sage-soft);
+}
+
+.owner-app-shell .dashboard-route-content .o04-medicine-row {
+  min-height: 76px;
+  grid-template-columns: 48px minmax(0, 1fr) auto;
+  gap: 12px;
+}
+
+.owner-app-shell .dashboard-route-content .o04-product-image {
+  width: 46px;
+  height: 46px;
+  color: var(--owner-sage);
+  background: var(--owner-sage-soft);
+}
+
+.owner-app-shell .dashboard-route-content .o04-product-heading strong,
+.owner-app-shell .dashboard-route-content .o04-product-heading b {
+  color: var(--owner-text);
+  font-size: max(14px, calc(15px * var(--owner-font-scale, 1)));
+}
+
+.owner-app-shell .dashboard-route-content .o04-product-metadata,
+.owner-app-shell .dashboard-route-content .o04-status-badge {
+  color: var(--owner-muted);
+  font-size: max(12px, calc(13px * var(--owner-font-scale, 1)));
+  line-height: 1.4;
+}
+
+.owner-app-shell .dashboard-route-content .o04-status-badge {
+  padding: 5px 9px;
+  color: var(--owner-success);
+  background: var(--owner-sage-soft);
+}
+
+.owner-app-shell .dashboard-route-content .o04-status-badge.low-stock {
+  color: var(--owner-warning);
+  background: var(--owner-sand);
+}
+
+.owner-app-shell .dashboard-route-content .o04-status-badge.out-of-stock {
+  color: var(--owner-danger);
+  background: var(--owner-sand);
+}
+
+.owner-app-shell .dashboard-route-content .o04-status-badge.inactive {
+  color: var(--owner-muted);
+  background: var(--owner-sand);
+}
+
+.owner-app-shell .dashboard-route-content .o04-selected-actions {
+  padding: 14px;
+  gap: 12px;
+}
+
+.owner-app-shell .dashboard-route-content .o04-selected-actions p {
+  color: var(--owner-muted);
+  font-size: max(13px, calc(14px * var(--owner-font-scale, 1)));
+}
+
+.owner-app-shell .dashboard-route-content .o04-selected-actions p strong {
+  color: var(--owner-text);
+}
+
+.owner-app-shell .dashboard-route-content .o04-selected-actions > div {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 9px;
+}
+
+.owner-app-shell .dashboard-route-content .o04-inventory-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  color: var(--owner-muted);
+  font-size: max(13px, calc(14px * var(--owner-font-scale, 1)));
+}
+
+.owner-app-shell .dashboard-route-content .o04-inventory-pagination .o04-secondary-action {
+  min-width: 100px;
+}
+
+.owner-app-shell .dashboard-route-content .o06-batches-screen,
+.owner-app-shell .dashboard-route-content .o25-adjustment-screen {
+  position: relative;
+  z-index: auto;
+  inset: auto;
+  min-height: 100%;
+  overflow: visible;
+  padding: 24px 28px 32px;
+  color: var(--owner-text);
+  background: var(--owner-bg);
+}
+
+.owner-app-shell .dashboard-route-content .o06-batches-screen > *,
+.owner-app-shell .dashboard-route-content .o25-adjustment-screen > * {
+  width: min(100%, 920px);
+}
+
+.owner-app-shell .dashboard-route-content .o06-batches-header > div > span,
+.owner-app-shell .dashboard-route-content .o06-batches-header h2,
+.owner-app-shell .dashboard-route-content .o25-adjustment-header > div > span,
+.owner-app-shell .dashboard-route-content .o25-adjustment-header h2 {
+  color: var(--owner-text);
+  font-size: max(18px, calc(20px * var(--owner-font-scale, 1)));
+}
+
+.owner-app-shell .dashboard-route-content .o06-batches-header p {
+  color: var(--owner-muted);
+  font-size: max(13px, calc(14px * var(--owner-font-scale, 1)));
+}
+
+.owner-app-shell .dashboard-route-content .o06-back-button,
+.owner-app-shell .dashboard-route-content .o25-back-button {
+  width: 44px;
+  height: 44px;
+  border-color: var(--owner-border);
+  color: var(--owner-text);
+  background: var(--owner-surface);
+}
+
+.owner-app-shell .dashboard-route-content .o06-product-copy strong,
+.owner-app-shell .dashboard-route-content .o06-batch-heading h3,
+.owner-app-shell .dashboard-route-content .o06-batch-copy strong,
+.owner-app-shell .dashboard-route-content .o06-batch-quantity strong {
+  color: var(--owner-text);
+  font-size: max(14px, calc(15px * var(--owner-font-scale, 1)));
+}
+
+.owner-app-shell .dashboard-route-content .o06-product-copy small,
+.owner-app-shell .dashboard-route-content .o06-batch-heading span,
+.owner-app-shell .dashboard-route-content .o06-batch-copy small,
+.owner-app-shell .dashboard-route-content .o06-batch-quantity small {
+  color: var(--owner-muted);
+  font-size: max(12px, calc(13px * var(--owner-font-scale, 1)));
+  white-space: normal;
+}
+
+.owner-app-shell .dashboard-route-content .o06-batch-row {
+  border-color: var(--owner-border);
+}
+
+.owner-app-shell .dashboard-route-content .o06-batch-actions {
+  position: static;
+  padding: 12px 0 0;
+  background: transparent;
+}
+
+.owner-app-shell .dashboard-route-content .o06-primary-action,
+.owner-app-shell .dashboard-route-content .o06-secondary-action {
+  min-height: 44px;
+  border-color: var(--owner-border);
+  color: var(--owner-text);
+  background: var(--owner-surface);
+  font-size: max(13px, calc(14px * var(--owner-font-scale, 1)));
+}
+
+.owner-app-shell .dashboard-route-content .o06-primary-action {
+  border-color: var(--owner-sage);
+  color: var(--owner-button-text);
+  background: var(--owner-sage);
+}
+
+.owner-app-shell .dashboard-route-content .o25-adjustment-form {
+  gap: 14px;
+  padding: 18px;
+}
+
+.owner-app-shell .dashboard-route-content .o25-adjustment-form > label {
+  color: var(--owner-text);
+  font-size: max(13px, calc(14px * var(--owner-font-scale, 1)));
+}
+
+.owner-app-shell .dashboard-route-content .o25-adjustment-form :is(input, select, textarea) {
+  min-height: 46px;
+  border-color: var(--owner-border);
+  color: var(--owner-text);
+  background: var(--owner-elevated);
+  font-size: max(14px, calc(15px * var(--owner-font-scale, 1)));
+}
+
+.owner-app-shell .dashboard-route-content .o25-adjustment-form textarea {
+  min-height: 96px;
+}
+
+.owner-app-shell .dashboard-route-content .o25-current-stock {
+  color: var(--owner-text);
+  background: var(--owner-sand);
+  font-size: max(13px, calc(14px * var(--owner-font-scale, 1)));
+}
+
+.owner-app-shell .dashboard-route-content .o25-current-stock strong {
+  color: var(--owner-text);
+}
+
+.owner-app-shell .dashboard-route-content .o25-mode-tabs {
+  background: var(--owner-sand);
+}
+
+.owner-app-shell .dashboard-route-content .o25-mode-tabs button {
+  min-height: 42px;
+  color: var(--owner-muted);
+  font-size: max(13px, calc(14px * var(--owner-font-scale, 1)));
+}
+
+.owner-app-shell .dashboard-route-content .o25-mode-tabs button.active {
+  color: var(--owner-text);
+  background: var(--owner-elevated);
+}
+
+.owner-app-shell .dashboard-route-content .o25-adjustment-actions {
+  position: static;
+  margin: 0;
+  padding: 12px 0 0;
+  border-color: var(--owner-border);
+  background: var(--owner-surface);
+}
+
+.owner-app-shell .dashboard-route-content .o25-audit-warning {
+  border-color: var(--owner-border);
+  color: var(--owner-warning);
+  background: var(--owner-sand);
+  font-size: max(12px, calc(13px * var(--owner-font-scale, 1)));
+}
+
+.owner-app-shell .dashboard-route-content .o04-add-medicine-page > :not(.o04-add-editor-page),
+.owner-app-shell .dashboard-route-content .o04-receive-stock-page > :not(.o04-receive-editor-page) {
+  display: none !important;
+}
+
+.owner-app-shell .dashboard-route-content .o04-add-editor-page,
+.owner-app-shell .dashboard-route-content .o04-receive-editor-page {
+  width: min(100%, 980px);
+  min-width: 0;
+  margin: 0 auto;
+}
+
+.owner-app-shell .dashboard-route-content .o04-add-editor,
+.owner-app-shell .dashboard-route-content .o04-receive-editor {
+  display: grid;
+  width: 100%;
+  min-width: 0;
+  overflow: visible;
+  border: 1px solid var(--owner-border);
+  border-radius: 16px;
+  background: var(--owner-surface);
+  box-shadow: none;
+}
+
+.owner-app-shell .dashboard-route-content .o04-add-editor .medicine-editor-header,
+.owner-app-shell .dashboard-route-content .o04-receive-editor .medicine-editor-header {
+  min-height: 58px;
+  border-color: var(--owner-border);
+}
+
+.owner-app-shell .dashboard-route-content .o04-add-editor .medicine-editor-brand,
+.owner-app-shell .dashboard-route-content .o04-receive-editor .medicine-editor-brand {
+  color: var(--owner-text);
+  font-size: max(12px, calc(13px * var(--owner-font-scale, 1)));
+}
+
+.owner-app-shell .dashboard-route-content .o04-add-editor .medicine-editor-brand-icon,
+.owner-app-shell .dashboard-route-content .o04-receive-editor .medicine-editor-brand-icon {
+  color: var(--owner-text);
+  background: var(--owner-sage-soft);
+}
+
+.owner-app-shell .dashboard-route-content .o04-add-editor .medicine-editor-close,
+.owner-app-shell .dashboard-route-content .o04-receive-editor .medicine-editor-close {
+  width: 42px;
+  height: 42px;
+  color: var(--owner-text);
+  background: var(--owner-sand);
+}
+
+.owner-app-shell .dashboard-route-content .o04-add-editor .medicine-editor-form,
+.owner-app-shell .dashboard-route-content .o04-receive-editor .medicine-editor-form {
+  display: grid;
+  gap: 14px;
+  overflow: visible;
+  padding: 20px;
+}
+
+.owner-app-shell .dashboard-route-content .o04-add-editor .medicine-editor-step-heading h4,
+.owner-app-shell .dashboard-route-content .o04-receive-editor .medicine-editor-step-heading h4 {
+  color: var(--owner-text);
+  font-size: max(22px, calc(24px * var(--owner-font-scale, 1)));
+}
+
+.owner-app-shell .dashboard-route-content .o04-add-editor .medicine-editor-step-heading span,
+.owner-app-shell .dashboard-route-content .o04-receive-editor .medicine-editor-step-heading span {
+  color: var(--owner-muted);
+  font-size: max(13px, calc(14px * var(--owner-font-scale, 1)));
+}
+
+.owner-app-shell .dashboard-route-content .o04-add-editor .medicine-editor-fields,
+.owner-app-shell .dashboard-route-content .o04-receive-editor .medicine-editor-fields {
+  gap: 13px;
+}
+
+.owner-app-shell .dashboard-route-content .o04-add-editor .medicine-editor-fields > label,
+.owner-app-shell .dashboard-route-content .o04-receive-editor .medicine-editor-fields > label {
+  min-width: 0;
+  gap: 6px;
+  color: var(--owner-text);
+  font-size: max(13px, calc(14px * var(--owner-font-scale, 1)));
+}
+
+.owner-app-shell .dashboard-route-content .o04-add-editor .medicine-editor-fields :is(input, select, textarea),
+.owner-app-shell .dashboard-route-content .o04-receive-editor .medicine-editor-fields :is(input, select, textarea),
+.owner-app-shell .dashboard-route-content .o04-add-editor .medicine-catalogue-picker :is(input, select, textarea) {
+  width: 100%;
+  min-width: 0;
+  min-height: 46px;
+  padding: 10px 12px;
+  border: 1px solid var(--owner-border);
+  border-radius: 10px;
+  color: var(--owner-text);
+  background: var(--owner-elevated);
+  font: inherit;
+  font-size: max(14px, calc(15px * var(--owner-font-scale, 1)));
+}
+
+.owner-app-shell .dashboard-route-content .o04-add-editor .medicine-editor-fields textarea,
+.owner-app-shell .dashboard-route-content .o04-receive-editor .medicine-editor-fields textarea {
+  min-height: 96px;
+}
+
+.owner-app-shell .dashboard-route-content .o04-add-editor .medicine-editor-fields :is(input, select, textarea):read-only,
+.owner-app-shell .dashboard-route-content .o04-add-editor .medicine-catalogue-picker :is(input, select, textarea):disabled {
+  color: var(--owner-muted);
+  background: var(--owner-sand);
+  opacity: 1;
+}
+
+.owner-app-shell .dashboard-route-content .medicine-editor-section-title {
+  margin-top: 6px;
+  color: var(--owner-text);
+  font-size: max(16px, calc(17px * var(--owner-font-scale, 1)));
+}
+
+.owner-app-shell .dashboard-route-content .medicine-editor-help {
+  margin-top: -6px;
+  color: var(--owner-muted);
+  font-size: max(12px, calc(13px * var(--owner-font-scale, 1)));
+  line-height: 1.45;
+}
+
+.owner-app-shell .dashboard-route-content .medicine-catalogue-picker {
+  gap: 12px;
+  border-color: var(--owner-border);
+  background: var(--owner-sand);
+}
+
+.owner-app-shell .dashboard-route-content .medicine-catalogue-picker > div:first-child strong,
+.owner-app-shell .dashboard-route-content .medicine-catalogue-picker > label,
+.owner-app-shell .dashboard-route-content .medicine-catalogue-request-form > label {
+  color: var(--owner-text);
+  font-size: max(13px, calc(14px * var(--owner-font-scale, 1)));
+}
+
+.owner-app-shell .dashboard-route-content .medicine-catalogue-picker > div:first-child p,
+.owner-app-shell .dashboard-route-content .medicine-catalogue-picker .medicine-enquiry-hint,
+.owner-app-shell .dashboard-route-content .medicine-catalogue-pagination {
+  color: var(--owner-muted);
+  font-size: max(12px, calc(13px * var(--owner-font-scale, 1)));
+}
+
+.owner-app-shell .dashboard-route-content .medicine-entry-tabs {
+  background: var(--owner-bg);
+}
+
+.owner-app-shell .dashboard-route-content .medicine-entry-tabs button {
+  min-height: 42px;
+  color: var(--owner-muted);
+  font-size: max(13px, calc(14px * var(--owner-font-scale, 1)));
+}
+
+.owner-app-shell .dashboard-route-content .medicine-entry-tabs button.active {
+  color: var(--owner-text);
+  background: var(--owner-elevated);
+}
+
+.owner-app-shell .dashboard-route-content .medicine-catalogue-barcode {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 9px;
+}
+
+.owner-app-shell .dashboard-route-content .medicine-catalogue-barcode > label {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+  color: var(--owner-text);
+  font-size: max(13px, calc(14px * var(--owner-font-scale, 1)));
+  font-weight: 700;
+}
+
+.owner-app-shell .dashboard-route-content .medicine-catalogue-barcode .quiet-action,
+.owner-app-shell .dashboard-route-content .medicine-catalogue-no-match .quiet-action {
+  min-height: 46px;
+  border-color: var(--owner-border);
+  color: var(--owner-text);
+  background: var(--owner-elevated);
+  font-size: max(13px, calc(14px * var(--owner-font-scale, 1)));
+}
+
+.owner-app-shell .dashboard-route-content .medicine-catalogue-no-match {
+  display: grid;
+  grid-column: 1 / -1;
+  justify-items: start;
+  gap: 8px;
+}
+
+.owner-app-shell .dashboard-route-content .medicine-catalogue-results > button {
+  border-color: var(--owner-border);
+  color: var(--owner-text);
+  background: var(--owner-elevated);
+}
+
+.owner-app-shell .dashboard-route-content .medicine-catalogue-results > button strong {
+  color: var(--owner-text);
+  font-size: max(14px, calc(15px * var(--owner-font-scale, 1)));
+}
+
+.owner-app-shell .dashboard-route-content .medicine-catalogue-results > button span,
+.owner-app-shell .dashboard-route-content .medicine-catalogue-results > button small {
+  color: var(--owner-muted);
+  font-size: max(12px, calc(13px * var(--owner-font-scale, 1)));
+}
+
+.owner-app-shell .dashboard-route-content .medicine-catalogue-selected {
+  border-color: var(--owner-border);
+  color: var(--owner-text);
+  background: var(--owner-sage-soft);
+  font-size: max(13px, calc(14px * var(--owner-font-scale, 1)));
+}
+
+.owner-app-shell .dashboard-route-content .medicine-image-picker {
+  border-color: var(--owner-border);
+  background: var(--owner-sand);
+}
+
+.owner-app-shell .dashboard-route-content .medicine-image-picker-heading strong,
+.owner-app-shell .dashboard-route-content .medicine-prescription-toggle strong {
+  color: var(--owner-text);
+  font-size: max(14px, calc(15px * var(--owner-font-scale, 1)));
+}
+
+.owner-app-shell .dashboard-route-content .medicine-image-picker-heading small,
+.owner-app-shell .dashboard-route-content .medicine-prescription-toggle small {
+  color: var(--owner-muted);
+  font-size: max(12px, calc(13px * var(--owner-font-scale, 1)));
+}
+
+.owner-app-shell .dashboard-route-content .medicine-image-preview {
+  width: 96px;
+  height: 96px;
+  border-color: var(--owner-border);
+  color: var(--owner-sage);
+  background: var(--owner-elevated);
+}
+
+.owner-app-shell .dashboard-route-content :is(.medicine-editor-fields, .o31-edit-form) .medicine-image-select {
+  min-height: 44px;
+  border-color: var(--owner-border);
+  color: var(--owner-text);
+  background: var(--owner-elevated);
+  font-size: max(13px, calc(14px * var(--owner-font-scale, 1)));
+}
+
+.owner-app-shell .dashboard-route-content .medicine-image-remove {
+  min-height: 44px;
+  color: var(--owner-danger);
+  background: var(--owner-sand);
+  font-size: max(13px, calc(14px * var(--owner-font-scale, 1)));
+}
+
+.owner-app-shell .dashboard-route-content .medicine-prescription-toggle {
+  border-color: var(--owner-border);
+  background: var(--owner-sand);
+}
+
+.owner-app-shell .dashboard-route-content .medicine-editor-actions {
+  position: static;
+  margin: 0;
+  padding: 12px 0 0;
+  border-color: var(--owner-border);
+  background: var(--owner-surface);
+}
+
+.owner-app-shell .dashboard-route-content .medicine-editor-actions button {
+  min-height: 46px;
+  font-size: max(14px, calc(15px * var(--owner-font-scale, 1)));
+}
+
+.owner-app-shell .dashboard-route-content .o31-screen-heading h1 {
+  color: var(--owner-text);
+  font-size: max(23px, calc(26px * var(--owner-font-scale, 1)));
+}
+
+.owner-app-shell .dashboard-route-content .o31-edit-form {
+  gap: 16px;
+}
+
+.owner-app-shell .dashboard-route-content .o31-edit-section {
+  padding: 18px;
+}
+
+.owner-app-shell .dashboard-route-content .o31-edit-section h2 {
+  color: var(--owner-text);
+  font-size: max(17px, calc(18px * var(--owner-font-scale, 1)));
+}
+
+.owner-app-shell .dashboard-route-content .o31-edit-section p,
+.owner-app-shell .dashboard-route-content .o31-edit-field-grid > label {
+  color: var(--owner-muted);
+  font-size: max(13px, calc(14px * var(--owner-font-scale, 1)));
+}
+
+.owner-app-shell .dashboard-route-content .o31-edit-field-grid :is(input, select, textarea) {
+  min-height: 46px;
+  border-color: var(--owner-border);
+  color: var(--owner-text);
+  background: var(--owner-elevated);
+  font-size: max(14px, calc(15px * var(--owner-font-scale, 1)));
+}
+
+.owner-app-shell .dashboard-route-content .o31-edit-field-grid :is(input, select, textarea):read-only,
+.owner-app-shell .dashboard-route-content .o31-edit-field-grid select:disabled {
+  color: var(--owner-muted);
+  background: var(--owner-sand);
+  opacity: 1;
+}
+
+.owner-app-shell .dashboard-route-content .o31-edit-toggles strong {
+  color: var(--owner-text);
+  font-size: max(14px, calc(15px * var(--owner-font-scale, 1)));
+}
+
+.owner-app-shell .dashboard-route-content .o31-edit-toggles small,
+.owner-app-shell .dashboard-route-content .o31-batch-guidance p {
+  color: var(--owner-muted);
+  font-size: max(13px, calc(14px * var(--owner-font-scale, 1)));
+}
+
+.owner-app-shell .dashboard-route-content .o31-batch-guidance {
+  border-color: var(--owner-border);
+  background: var(--owner-sand);
+}
+
+.owner-app-shell .dashboard-route-content .o31-batch-guidance p {
+  color: var(--owner-text);
+}
+
+.owner-app-shell .dashboard-route-content .o31-edit-toggles > label {
+  min-height: 64px;
+}
+
+.owner-app-shell .dashboard-route-content .o32-details-screen {
+  display: grid;
+  align-content: start;
+}
+
+.owner-app-shell .dashboard-route-content .o32-details-product {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 16px;
+  padding: 18px;
+  border: 1px solid var(--owner-border);
+  border-radius: 16px;
+}
+
+.owner-app-shell .dashboard-route-content .o32-details-image {
+  display: grid;
+  width: 92px;
+  height: 92px;
+  flex: 0 0 auto;
+  place-items: center;
+  overflow: hidden;
+  border-radius: 14px;
+  color: var(--owner-sage);
+  background: var(--owner-sage-soft);
+}
+
+.owner-app-shell .dashboard-route-content .o32-details-image img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.owner-app-shell .dashboard-route-content .o32-details-product-copy {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+}
+
+.owner-app-shell .dashboard-route-content .o32-details-product-copy h2 {
+  color: var(--owner-text);
+  font-size: max(20px, calc(22px * var(--owner-font-scale, 1)));
+  overflow-wrap: anywhere;
+}
+
+.owner-app-shell .dashboard-route-content .o32-details-product-copy p {
+  color: var(--owner-muted);
+  font-size: max(13px, calc(14px * var(--owner-font-scale, 1)));
+  line-height: 1.45;
+}
+
+.owner-app-shell .dashboard-route-content .o32-details-card {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0;
+  overflow: hidden;
+  border: 1px solid var(--owner-border);
+  border-radius: 14px;
+}
+
+.owner-app-shell .dashboard-route-content .o32-details-card > div {
+  display: grid;
+  min-width: 0;
+  gap: 5px;
+  padding: 14px;
+  border-right: 1px solid var(--owner-border);
+  border-bottom: 1px solid var(--owner-border);
+}
+
+.owner-app-shell .dashboard-route-content .o32-details-card > div > span {
+  color: var(--owner-muted);
+  font-size: max(12px, calc(13px * var(--owner-font-scale, 1)));
+}
+
+.owner-app-shell .dashboard-route-content .o32-details-card > div > strong {
+  color: var(--owner-text);
+  font-size: max(14px, calc(15px * var(--owner-font-scale, 1)));
+  overflow-wrap: anywhere;
+}
+
+.owner-app-shell .dashboard-route-content .o32-details-section {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--owner-border);
+  border-radius: 14px;
+}
+
+.owner-app-shell .dashboard-route-content .o32-details-section > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.owner-app-shell .dashboard-route-content .o32-details-section h2 {
+  color: var(--owner-text);
+  font-size: max(17px, calc(18px * var(--owner-font-scale, 1)));
+}
+
+.owner-app-shell .dashboard-route-content .o32-details-batches {
+  display: grid;
+  gap: 0;
+}
+
+.owner-app-shell .dashboard-route-content .o32-details-batches article {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 0;
+  border-top: 1px solid var(--owner-border);
+}
+
+.owner-app-shell .dashboard-route-content .o32-details-batches article > div {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+}
+
+.owner-app-shell .dashboard-route-content .o32-details-batches strong,
+.owner-app-shell .dashboard-route-content .o32-details-batches b,
+.owner-app-shell .dashboard-route-content .o32-details-batches article > span {
+  color: var(--owner-text);
+  font-size: max(13px, calc(14px * var(--owner-font-scale, 1)));
+}
+
+.owner-app-shell .dashboard-route-content .o32-details-batches small {
+  color: var(--owner-muted);
+  font-size: max(12px, calc(13px * var(--owner-font-scale, 1)));
+  overflow-wrap: anywhere;
+}
+
+.owner-app-shell .dashboard-route-content .o32-details-actions {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 9px;
+  padding-bottom: 8px;
+}
+
+.owner-app-shell .dashboard-route-content .o32-details-actions > button {
+  min-width: 0;
+  white-space: normal;
+}
+
+.owner-app-shell .dashboard-route-content .o32-details-actions .danger-text-action {
+  color: var(--owner-danger);
+}
+
+@media (max-width: 760px) {
+  .owner-app-shell .dashboard-route-content .o04-inventory-screen,
+  .owner-app-shell .dashboard-route-content .o31-edit-screen,
+  .owner-app-shell .dashboard-route-content .o32-details-screen {
+    gap: 14px;
+    padding: 16px 14px calc(104px + env(safe-area-inset-bottom));
+  }
+
+  .owner-app-shell .dashboard-route-content .o04-page-heading {
+    display: grid;
+    gap: 12px;
+  }
+
+  .owner-app-shell .dashboard-route-content .o04-heading-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .owner-app-shell .dashboard-route-content .o04-inventory-overview {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .owner-app-shell .dashboard-route-content .o04-inventory-overview article {
+    min-height: 76px;
+    padding: 11px;
+  }
+
+  .owner-app-shell .dashboard-route-content .o04-search-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .owner-app-shell .dashboard-route-content .o04-search-row > select,
+  .owner-app-shell .dashboard-route-content .o04-sort-control,
+  .owner-app-shell .dashboard-route-content .o04-sort-control select {
+    width: 100%;
+  }
+
+  .owner-app-shell .dashboard-route-content .o04-medicine-card {
+    padding-right: 10px;
+    padding-left: 10px;
+  }
+
+  .owner-app-shell .dashboard-route-content .o04-medicine-row {
+    grid-template-columns: 42px minmax(0, 1fr) auto;
+    gap: 9px;
+  }
+
+  .owner-app-shell .dashboard-route-content .o04-product-image {
+    width: 40px;
+    height: 40px;
+  }
+
+  .owner-app-shell .dashboard-route-content .o04-selected-actions > div {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .owner-app-shell .dashboard-route-content .o06-batches-screen,
+  .owner-app-shell .dashboard-route-content .o25-adjustment-screen {
+    padding: 16px 14px calc(104px + env(safe-area-inset-bottom));
+  }
+
+  .owner-app-shell .dashboard-route-content .o06-batch-row {
+    grid-template-columns: 26px minmax(0, 1fr) auto;
+    gap: 8px;
+  }
+
+  .owner-app-shell .dashboard-route-content .o04-add-editor-page,
+  .owner-app-shell .dashboard-route-content .o04-receive-editor-page {
+    padding-bottom: calc(96px + env(safe-area-inset-bottom));
+  }
+
+  .owner-app-shell .dashboard-route-content .o04-add-editor,
+  .owner-app-shell .dashboard-route-content .o04-receive-editor {
+    border-radius: 14px;
+  }
+
+  .owner-app-shell .dashboard-route-content .o04-add-editor .medicine-editor-form,
+  .owner-app-shell .dashboard-route-content .o04-receive-editor .medicine-editor-form {
+    gap: 12px;
+    padding: 15px 14px;
+  }
+
+  .owner-app-shell .dashboard-route-content .o04-add-editor .medicine-editor-fields,
+  .owner-app-shell .dashboard-route-content .o04-receive-editor .medicine-editor-fields {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+
+  .owner-app-shell .dashboard-route-content .o04-add-editor .medicine-editor-fields .medicine-field-wide {
+    grid-column: auto;
+  }
+
+  .owner-app-shell .dashboard-route-content .medicine-catalogue-picker {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 12px;
+  }
+
+  .owner-app-shell .dashboard-route-content .medicine-catalogue-barcode {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .owner-app-shell .dashboard-route-content .medicine-catalogue-barcode .quiet-action {
+    width: 100%;
+  }
+
+  .owner-app-shell .dashboard-route-content .medicine-catalogue-request-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .owner-app-shell .dashboard-route-content .medicine-image-picker-row {
+    align-items: flex-start;
+  }
+
+  .owner-app-shell .dashboard-route-content .medicine-editor-actions {
+    flex-direction: column-reverse;
+    gap: 9px;
+  }
+
+  .owner-app-shell .dashboard-route-content .medicine-editor-actions button {
+    width: 100%;
+  }
+
+  .owner-app-shell .dashboard-route-content .o32-details-product {
+    align-items: flex-start;
+    padding: 13px;
+  }
+
+  .owner-app-shell .dashboard-route-content .o32-details-image {
+    width: 68px;
+    height: 68px;
+  }
+
+  .owner-app-shell .dashboard-route-content .o32-details-card {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .owner-app-shell .dashboard-route-content .o32-details-batches article {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .owner-app-shell .dashboard-route-content .o32-details-batches article > b {
+    grid-column: 1 / -1;
+  }
+
+  .owner-app-shell .dashboard-route-content .o32-details-actions {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 360px) {
+  .owner-app-shell .dashboard-route-content .o04-medicine-row {
+    grid-template-columns: 36px minmax(0, 1fr);
+  }
+
+  .owner-app-shell .dashboard-route-content .o04-medicine-row .o04-status-badge {
+    grid-column: 2;
+    justify-self: start;
+  }
+
+  .owner-app-shell .dashboard-route-content .o04-selected-actions > div,
+  .owner-app-shell .dashboard-route-content .o32-details-actions {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .owner-app-shell .dashboard-route-content .o32-details-product {
+    flex-direction: column;
+  }
+
+  .owner-app-shell .dashboard-route-content .o32-details-card > div {
+    padding: 11px;
+  }
+
+  .owner-app-shell .dashboard-route-content .o06-batch-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .owner-app-shell .dashboard-route-content .o06-batch-icon {
+    display: none;
   }
 }

@@ -56,6 +56,7 @@ function createLocalObjectStorage(directory) {
   }
 
   return {
+    provider: 'local',
     async checkReady() {
       await ensureRoot()
     },
@@ -161,6 +162,7 @@ export function createObjectStorage({ env = process.env, client } = {}) {
   }
 
   return {
+    provider: 's3',
     async checkReady() {
       await send('HeadBucketCommand', { Bucket: bucket })
     },

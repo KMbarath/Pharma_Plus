@@ -9,9 +9,12 @@ export function getApiPort(env = process.env) {
 }
 
 export function getClamAvEnabled(env = process.env) {
-  if (env.CLAMAV_ENABLED === undefined) return env.NODE_ENV !== 'production'
+  if (env.CLAMAV_ENABLED === undefined) return true
   if (env.CLAMAV_ENABLED === 'true') return true
-  if (env.CLAMAV_ENABLED === 'false') return false
+  if (env.CLAMAV_ENABLED === 'false' && env.NODE_ENV !== 'production') return false
+  if (env.CLAMAV_ENABLED === 'false') {
+    throw new Error('CLAMAV_ENABLED cannot be false in production; uploads must remain malware-scanned.')
+  }
   throw new Error('CLAMAV_ENABLED must be exactly "true" or "false".')
 }
 
