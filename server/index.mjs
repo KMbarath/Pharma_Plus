@@ -17,6 +17,7 @@ import {
 } from './product-images.mjs'
 import { canTransitionOrderStatus, isOrderStatus } from './order-status.mjs'
 import { processMedicineAlerts } from './medicine-alerts.mjs'
+import { isValidReminderDate } from './reminder-date.mjs'
 import { isValidIndianMobileNumber } from './mobile-number.mjs'
 import {
   validateMedicineEnquiryImage,
@@ -30,6 +31,12 @@ import {
 } from './delivery-code.mjs'
 import { assertTestDatabaseIdentity } from './order-test-isolation.mjs'
 import { hasCompletePharmacyVerification } from './pharmacy-approval.mjs'
+import {
+  DEFAULT_NEARBY_RADIUS_KM,
+  pharmacyDistanceKm,
+  pharmacyDistanceSql,
+  validCoordinatePair,
+} from './pharmacy-discovery.mjs'
 import { createMedicineCatalogueRouter } from './medicine-catalogue-api.mjs'
 import {
   encryptPushToken,
@@ -509,6 +516,8 @@ function requireRole(role) {
 
 function staffPermissionForRequest(request) {
   const { path, method } = request
+  if (path.startsWith('/api/owner/followups')) return 'followups'
+  if (path.startsWith('/api/owner/customers')) return 'customer_management'
   if (path.startsWith('/api/owner/medicine-enquiries')) return 'pharmacist'
   if (
     path === '/api/owner/pos/prescriptions' ||
@@ -553,7 +562,7 @@ function staffPermissionForRequest(request) {
 const staffPermissions = {
   cashier: new Set(['pos', 'inventory_read']),
   inventory: new Set(['inventory', 'inventory_read']),
-  pharmacist: new Set(['pos', 'inventory_read', 'pharmacist']),
+  pharmacist: new Set(['pos', 'inventory_read', 'pharmacist', 'customer_management', 'followups']),
 }
 
 const requireOwner = (request, response, next) => {
@@ -2373,8 +2382,8 @@ function inventoryAuditInput(body) {
   const input = body && typeof body === 'object' && !Array.isArray(body) ? body : {}
   const reason = typeof input.reason === 'string' ? input.reason.trim() : ''
   const mode = input.mode === undefined ? 'count' : input.mode
-  if (!['count', 'adjustment'].includes(mode)) {
-    return { error: 'Choose a supported inventory count or adjustment mode.' }
+  if (!['count', 'adjustment', 'release'].includes(mode)) {
+    return { error: 'Choose a supported inventory count, adjustment, or release mode.' }
   }
   if (reason.length < 3 || reason.length > 1000) {
     return { error: 'Provide an inventory count reason between 3 and 1000 characters.' }
@@ -2383,19 +2392,21 @@ function inventoryAuditInput(body) {
     return { error: 'Count between 1 and 100 inventory batches per session.' }
   }
 
-  const items = input.items.map((item) => mode === 'adjustment'
+  const items = input.items.map((item) => mode !== 'count'
     ? {
         medicineId: item?.medicineId,
         batchId: item?.batchId,
         quantity: item?.quantity,
         direction: item?.direction,
         stockCondition: item?.stockCondition,
+        conditionQuantities: item?.conditionQuantities,
       }
     : {
         medicineId: item?.medicineId,
         batchId: item?.batchId,
         countedQuantity: item?.countedQuantity,
         countedSellableQuantity: item?.countedSellableQuantity,
+        conditionQuantities: item?.conditionQuantities,
       })
   if (mode === 'count' && items.some((item) =>
     !Number.isSafeInteger(item.medicineId) || item.medicineId < 1 ||
@@ -2406,14 +2417,24 @@ function inventoryAuditInput(body) {
   )) {
     return { error: 'Each counted batch needs valid non-negative physical and sellable quantities.' }
   }
-  if (mode === 'adjustment' && items.some((item) =>
+  if (mode !== 'count' && items.some((item) =>
     !Number.isSafeInteger(item.medicineId) || item.medicineId < 1 ||
     !Number.isSafeInteger(item.batchId) || item.batchId < 1 ||
     !Number.isSafeInteger(item.quantity) || item.quantity < 1 || item.quantity > 2147483647 ||
-    !['increase', 'decrease'].includes(item.direction) ||
-    !['sellable', 'non_sellable'].includes(item.stockCondition)
+    (mode === 'adjustment' && !['increase', 'decrease'].includes(item.direction)) ||
+    (mode === 'release'
+      ? !['damaged', 'quarantined', 'other', 'unclassified'].includes(item.stockCondition)
+      : !['sellable', 'non_sellable', 'damaged', 'quarantined', 'expired', 'other', 'unclassified'].includes(item.stockCondition))
   )) {
-    return { error: 'Each adjustment needs a positive whole quantity, direction, and supported stock condition.' }
+    return { error: 'Each inventory change needs a positive whole quantity and supported stock condition.' }
+  }
+  const validConditionQuantities = (quantities) => quantities && typeof quantities === 'object' &&
+    !Array.isArray(quantities) &&
+    Object.keys(quantities).every((key) => ['damaged', 'quarantined', 'expired', 'other', 'unclassified'].includes(key)) &&
+    Object.values(quantities).every((value) => Number.isSafeInteger(value) && value >= 0 && value <= 2147483647)
+  if (items.some((item) => item.conditionQuantities !== undefined &&
+      !validConditionQuantities(item.conditionQuantities))) {
+    return { error: 'Condition quantities must be non-negative whole numbers for supported stock conditions.' }
   }
   if (new Set(items.map((item) => item.batchId)).size !== items.length) {
     return { error: 'A batch can appear only once in an inventory count session.' }
@@ -3294,22 +3315,203 @@ app.get('/api/catalog/pharmacies', async (request, response, next) => {
   }
 })
 
-function validCoordinatePair(latitude, longitude) {
-  return (latitude === null && longitude === null) ||
-    (typeof latitude === 'number' && Number.isFinite(latitude) && latitude >= -90 && latitude <= 90 &&
-      typeof longitude === 'number' && Number.isFinite(longitude) && longitude >= -180 && longitude <= 180)
-}
+app.post('/api/me/pharmacy-recommendations', requireCustomer, async (request, response, next) => {
+  const body = request.body && typeof request.body === 'object' && !Array.isArray(request.body)
+    ? request.body
+    : {}
+  const allowedFields = new Set([
+    'latitude',
+    'longitude',
+    'page',
+    'pageSize',
+    'search',
+    'fulfillmentMethod',
+    'catalogueProductId',
+  ])
+  if (Object.keys(body).some((field) => !allowedFields.has(field))) {
+    return response.status(400).json({ error: 'Pharmacy recommendations include unsupported fields.' })
+  }
 
-function pharmacyDistanceKm(originLatitude, originLongitude, latitude, longitude) {
-  if ([originLatitude, originLongitude, latitude, longitude].some((value) => value === null || value === undefined)) return null
-  const radians = (degrees) => degrees * Math.PI / 180
-  const latitudeDelta = radians(latitude - originLatitude)
-  const longitudeDelta = radians(longitude - originLongitude)
-  const haversine = Math.sin(latitudeDelta / 2) ** 2 +
-    Math.cos(radians(originLatitude)) * Math.cos(radians(latitude)) * Math.sin(longitudeDelta / 2) ** 2
-  const boundedHaversine = Math.min(1, Math.max(0, haversine))
-  return Math.round(6371 * 2 * Math.atan2(Math.sqrt(boundedHaversine), Math.sqrt(1 - boundedHaversine)) * 10) / 10
-}
+  const latitude = body.latitude === undefined ? null : body.latitude
+  const longitude = body.longitude === undefined ? null : body.longitude
+  const hasLocation = latitude !== null || longitude !== null
+  if (!validCoordinatePair(latitude, longitude)) {
+    return response.status(400).json({ error: 'Provide both valid location coordinates or neither.' })
+  }
+  const page = body.page === undefined ? 1 : body.page
+  const pageSize = body.pageSize === undefined ? 6 : body.pageSize
+  const search = body.search === undefined ? '' : body.search
+  const fulfillmentMethod = body.fulfillmentMethod ?? null
+  const catalogueProductId = body.catalogueProductId ?? null
+  if (!Number.isSafeInteger(page) || page < 1 || page > 1000 ||
+      !Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 50 ||
+      typeof search !== 'string' || search.length > 100 ||
+      (fulfillmentMethod !== null && !['delivery', 'pickup'].includes(fulfillmentMethod)) ||
+      (catalogueProductId !== null &&
+        (!Number.isSafeInteger(catalogueProductId) || catalogueProductId < 1))) {
+    return response.status(400).json({ error: 'Invalid pharmacy recommendation filters or pagination.' })
+  }
+
+  try {
+    let nearbyRows = []
+    let nearbyTotal = 0
+    let nearbyHasMore = false
+    if (hasLocation) {
+      const nearby = await pool.query(
+        `WITH candidates AS (
+           SELECT p.id::int AS id, p.name, p.address, p.city, p.state,
+             (${pharmacyDistanceSql()})::float8 AS "distanceKm",
+             CASE WHEN jsonb_typeof(ps.setting_value->'pickupAvailable') = 'boolean'
+               THEN (ps.setting_value->>'pickupAvailable')::boolean ELSE true END AS "pickupAvailable",
+             CASE WHEN jsonb_typeof(ps.setting_value->'deliveryAvailable') = 'boolean'
+               THEN (ps.setting_value->>'deliveryAvailable')::boolean
+               ELSE COALESCE(jsonb_typeof(ps.setting_value->'deliveryFee') = 'number', false)
+             END AS "deliveryAvailable",
+             CASE WHEN jsonb_typeof(ps.setting_value->'deliveryFee') = 'number'
+               THEN (ps.setting_value->>'deliveryFee')::float8 ELSE NULL END AS "deliveryFee",
+             inventory.available_product_count AS "availableProductCount",
+             inventory.current_price AS "currentPrice",
+             COALESCE(history.successful_purchase_count, 0)::int AS "successfulPurchaseCount"
+           FROM pharmacies p
+           LEFT JOIN pharmacy_settings ps ON ps.setting_key = 'marketplace:' || p.id::text
+           CROSS JOIN LATERAL (
+             SELECT COUNT(*)::int AS available_product_count,
+               MIN(m.price)::float8 AS current_price
+             FROM medicines m
+             WHERE m.pharmacy_id = p.id AND m.is_active
+               AND (${availableStockExpression}) > 0
+               AND ($3::bigint IS NULL OR m.catalogue_product_id = $3)
+           ) inventory
+           LEFT JOIN (
+             SELECT o.pharmacy_id, COUNT(*)::int AS successful_purchase_count
+             FROM sales_orders o
+             JOIN customers c ON c.id = o.customer_id
+             WHERE c.user_account_id = $5
+               AND o.status = 'delivered' AND o.payment_status = 'paid'
+             GROUP BY o.pharmacy_id
+           ) history ON history.pharmacy_id = p.id
+           WHERE p.approval_status = 'approved'
+             AND p.latitude BETWEEN -90 AND 90 AND p.longitude BETWEEN -180 AND 180
+             AND inventory.available_product_count > 0
+             AND (${pharmacyDistanceSql()}) <= $7::float8 + 1e-9
+             AND ($4::text IS NULL
+               OR ($4 = 'pickup' AND CASE
+                 WHEN jsonb_typeof(ps.setting_value->'pickupAvailable') = 'boolean'
+                   THEN (ps.setting_value->>'pickupAvailable')::boolean ELSE true END)
+               OR ($4 = 'delivery' AND CASE
+                 WHEN jsonb_typeof(ps.setting_value->'deliveryAvailable') = 'boolean'
+                   THEN (ps.setting_value->>'deliveryAvailable')::boolean
+                 ELSE COALESCE(jsonb_typeof(ps.setting_value->'deliveryFee') = 'number', false) END))
+             AND ($6 = '' OR p.name ILIKE '%' || $6 || '%'
+               OR COALESCE(p.address, '') ILIKE '%' || $6 || '%'
+               OR COALESCE(p.city, '') ILIKE '%' || $6 || '%'
+               OR COALESCE(p.state, '') ILIKE '%' || $6 || '%')
+         )
+         SELECT candidates.*, COUNT(*) OVER()::int AS "totalCount"
+         FROM candidates
+         ORDER BY "distanceKm", "successfulPurchaseCount" DESC, id
+         LIMIT $8 OFFSET $9`,
+        [
+          latitude,
+          longitude,
+          catalogueProductId,
+          fulfillmentMethod,
+          request.user.id,
+          search,
+          DEFAULT_NEARBY_RADIUS_KM,
+          pageSize + 1,
+          (page - 1) * pageSize,
+        ],
+      )
+      nearbyTotal = nearby.rows[0]?.totalCount ?? 0
+      nearbyHasMore = nearby.rows.length > pageSize
+      nearbyRows = nearby.rows.slice(0, pageSize)
+    }
+
+    const [recentlyPurchased, buyAgain] = await Promise.all([
+      pool.query(
+        `SELECT p.id::int AS id, p.name, p.city, p.state,
+           (${pharmacyDistanceSql('$2', '$3')})::float8 AS "distanceKm",
+           COUNT(*)::int AS "successfulPurchaseCount",
+           MAX(o.created_at) AS "lastPurchasedAt",
+           CASE WHEN jsonb_typeof(ps.setting_value->'pickupAvailable') = 'boolean'
+             THEN (ps.setting_value->>'pickupAvailable')::boolean ELSE true END AS "pickupAvailable",
+           CASE WHEN jsonb_typeof(ps.setting_value->'deliveryAvailable') = 'boolean'
+             THEN (ps.setting_value->>'deliveryAvailable')::boolean
+             ELSE COALESCE(jsonb_typeof(ps.setting_value->'deliveryFee') = 'number', false)
+           END AS "deliveryAvailable"
+         FROM sales_orders o
+         JOIN customers c ON c.id = o.customer_id AND c.user_account_id = $1
+         JOIN pharmacies p ON p.id = o.pharmacy_id AND p.approval_status = 'approved'
+         LEFT JOIN pharmacy_settings ps ON ps.setting_key = 'marketplace:' || p.id::text
+         WHERE o.status = 'delivered' AND o.payment_status = 'paid'
+           AND EXISTS (
+             SELECT 1 FROM medicines m
+             WHERE m.pharmacy_id = p.id AND m.is_active
+               AND (${availableStockExpression}) > 0
+               AND ($4::bigint IS NULL OR m.catalogue_product_id = $4)
+           )
+         GROUP BY p.id, p.name, p.city, p.state, p.latitude, p.longitude, ps.setting_value
+         ORDER BY MAX(o.created_at) DESC, COUNT(*) DESC, p.id
+         LIMIT 8`,
+        [request.user.id, latitude, longitude, catalogueProductId],
+      ),
+      pool.query(
+        `WITH purchases AS (
+           SELECT i.medicine_id, i.medicine_name, i.medicine_snapshot,
+             o.pharmacy_id, MAX(o.created_at) AS "lastPurchasedAt",
+             ROW_NUMBER() OVER (
+               PARTITION BY COALESCE(i.medicine_id, 0), i.medicine_name
+               ORDER BY MAX(o.created_at) DESC, MAX(o.id) DESC
+             ) AS purchase_rank
+           FROM sales_orders o
+           JOIN customers c ON c.id = o.customer_id AND c.user_account_id = $1
+           JOIN sales_order_items i ON i.order_id = o.id
+           WHERE o.status = 'delivered' AND o.payment_status = 'paid'
+           GROUP BY i.medicine_id, i.medicine_name, i.medicine_snapshot, o.pharmacy_id
+         )
+         SELECT purchases.medicine_id::int AS "medicineId",
+           COALESCE(m.name, purchases.medicine_name) AS "medicineName",
+           purchases.pharmacy_id::int AS "pharmacyId", p.name AS "pharmacyName",
+           purchases."lastPurchasedAt",
+           m.price::float8 AS "currentPrice", m.pack,
+           m.pack_quantity AS "packQuantity", m.pack_unit AS "packUnit",
+           m.image_url AS "imageUrl",
+           m.prescription_required AS "prescriptionRequired",
+           CASE WHEN m.id IS NULL OR NOT m.is_active OR COALESCE(p.approval_status, '') <> 'approved'
+             THEN 0 ELSE (${availableStockExpression})::int END AS "availableQuantity",
+           COALESCE(m.id IS NOT NULL AND m.is_active AND p.approval_status = 'approved'
+             AND (${availableStockExpression}) > 0, false) AS available
+         FROM purchases
+         LEFT JOIN medicines m ON m.id = purchases.medicine_id
+         LEFT JOIN pharmacies p ON p.id = purchases.pharmacy_id
+           WHERE purchases.purchase_rank = 1
+             AND ($2::bigint IS NULL OR m.catalogue_product_id = $2)
+         ORDER BY purchases."lastPurchasedAt" DESC, purchases.pharmacy_id, purchases.medicine_name
+         LIMIT 24`,
+        [request.user.id, catalogueProductId],
+      ),
+    ])
+
+    const items = nearbyRows.map(({ totalCount: _totalCount, ...item }) => item)
+    response.set('Cache-Control', 'no-store')
+    response.json({
+      nearby: {
+        items,
+        page,
+        pageSize,
+        total: nearbyTotal,
+        hasMore: nearbyHasMore,
+        radiusKm: DEFAULT_NEARBY_RADIUS_KM,
+      },
+      recentlyPurchased: recentlyPurchased.rows,
+      buyAgain: buyAgain.rows,
+      purchaseHistoryRule: 'delivered orders with paid payment status only',
+    })
+  } catch (error) {
+    next(error)
+  }
+})
 
 function publicMarketplaceSettings(row, originLatitude = null, originLongitude = null) {
   const settings = row.setting_value ?? {}
@@ -3810,6 +4012,7 @@ app.get('/api/medicines/:id', async (request, response, next) => {
         m.gst_rate::float8 AS "gstRate", m.hsn_code AS "hsnCode",
         m.prescription_required AS "prescriptionRequired", m.description,
         m.image_url AS "imageUrl", m.is_active AS "isActive",
+        m.catalogue_product_id::int AS "catalogueProductId",
         COALESCE(c.id, 0)::int AS "categoryId", COALESCE(c.name, 'Uncategorized') AS category,
         COALESCE(r.rating, 0)::float8 AS rating, COALESCE(r."reviewCount", 0)::int AS "reviewCount",
         EXISTS (SELECT 1 FROM inventory_batches ib WHERE ib.medicine_id = m.id) AS "hasBatches",
@@ -4000,6 +4203,23 @@ app.get('/api/owner/medicines/:id/batches', requireOwner, async (request, respon
          b.quantity_remaining::int AS "quantityRemaining",
          b.quantity_blocked::int AS "quantityBlocked",
          CASE WHEN b.expiry_date IS NOT NULL AND b.expiry_date < ${inventoryTodayExpression}
+           THEN 0 ELSE b.quantity_damaged::int
+         END AS "quantityDamaged",
+         CASE WHEN b.expiry_date IS NOT NULL AND b.expiry_date < ${inventoryTodayExpression}
+           THEN 0 ELSE b.quantity_quarantined::int
+         END AS "quantityQuarantined",
+         CASE WHEN b.expiry_date IS NOT NULL AND b.expiry_date < ${inventoryTodayExpression}
+           THEN b.quantity_remaining::int ELSE b.quantity_expired::int
+         END AS "quantityExpired",
+         CASE WHEN b.expiry_date IS NOT NULL AND b.expiry_date < ${inventoryTodayExpression}
+           THEN 0 ELSE b.quantity_other_blocked::int
+         END AS "quantityOtherBlocked",
+         CASE WHEN b.expiry_date IS NOT NULL AND b.expiry_date < ${inventoryTodayExpression}
+           THEN 0 ELSE (b.quantity_blocked - b.quantity_damaged - b.quantity_quarantined -
+             b.quantity_expired - b.quantity_other_blocked)::int
+         END
+           AS "quantityUnclassifiedBlocked",
+         CASE WHEN b.expiry_date IS NOT NULL AND b.expiry_date < ${inventoryTodayExpression}
            THEN 0 ELSE (b.quantity_remaining - b.quantity_blocked)::int
          END AS "sellableQuantity",
          b.purchase_price::float8 AS "purchasePrice",
@@ -4141,6 +4361,27 @@ app.post('/api/owner/inventory-audits', requireOwner, async (request, response, 
       `SELECT b.id::int AS "batchId", b.medicine_id::int AS "medicineId",
          b.quantity_remaining::int AS "systemQuantity",
          CASE WHEN b.expiry_date IS NOT NULL AND b.expiry_date < ${inventoryTodayExpression}
+           THEN b.quantity_remaining::int ELSE b.quantity_blocked::int
+         END AS "systemBlockedQuantity",
+         CASE WHEN b.expiry_date IS NOT NULL AND b.expiry_date < ${inventoryTodayExpression}
+           THEN 0 ELSE b.quantity_damaged::int
+         END AS "systemDamagedQuantity",
+         CASE WHEN b.expiry_date IS NOT NULL AND b.expiry_date < ${inventoryTodayExpression}
+           THEN 0 ELSE b.quantity_quarantined::int
+         END AS "systemQuarantinedQuantity",
+         CASE WHEN b.expiry_date IS NOT NULL AND b.expiry_date < ${inventoryTodayExpression}
+           THEN b.quantity_remaining::int ELSE b.quantity_expired::int
+         END AS "systemExpiredQuantity",
+         CASE WHEN b.expiry_date IS NOT NULL AND b.expiry_date < ${inventoryTodayExpression}
+           THEN 0 ELSE b.quantity_other_blocked::int
+         END AS "systemOtherBlockedQuantity",
+         CASE WHEN b.expiry_date IS NOT NULL AND b.expiry_date < ${inventoryTodayExpression}
+           THEN 0
+           ELSE (b.quantity_blocked - b.quantity_damaged - b.quantity_quarantined -
+             b.quantity_expired - b.quantity_other_blocked)::int
+         END
+           AS "systemUnclassifiedQuantity",
+         CASE WHEN b.expiry_date IS NOT NULL AND b.expiry_date < ${inventoryTodayExpression}
            THEN 0 ELSE (b.quantity_remaining - b.quantity_blocked)::int
          END AS "systemSellableQuantity",
          (b.expiry_date IS NOT NULL AND b.expiry_date < ${inventoryTodayExpression}) AS "isExpired"
@@ -4166,32 +4407,104 @@ app.post('/api/owner/inventory-audits', requireOwner, async (request, response, 
       }
       let countedQuantity = item.countedQuantity
       let countedSellableQuantity = item.countedSellableQuantity
+      let conditionQuantities
       if (audit.mode === 'adjustment') {
         const quantityChange = item.direction === 'decrease' ? -item.quantity : item.quantity
-        const nonSellableQuantity = current.systemQuantity - current.systemSellableQuantity
         countedQuantity = current.systemQuantity + quantityChange
         countedSellableQuantity = current.systemSellableQuantity +
           (item.stockCondition === 'sellable' ? quantityChange : 0)
-        if (item.stockCondition === 'non_sellable' &&
-            nonSellableQuantity + quantityChange < 0) {
+        const condition = item.stockCondition === 'non_sellable' ? 'unclassified' : item.stockCondition
+        conditionQuantities = {
+          damaged: current.systemDamagedQuantity,
+          quarantined: current.systemQuarantinedQuantity,
+          expired: current.systemExpiredQuantity,
+          other: current.systemOtherBlockedQuantity,
+          unclassified: current.systemUnclassifiedQuantity,
+        }
+        if (item.stockCondition !== 'sellable') {
+          const field = condition === 'damaged' ? 'damaged'
+            : condition === 'quarantined' ? 'quarantined'
+              : condition === 'expired' ? 'expired'
+                : condition === 'other' ? 'other' : 'unclassified'
+          conditionQuantities[field] += quantityChange
+        }
+        if (item.stockCondition !== 'sellable' && conditionQuantities[
+              condition === 'damaged' ? 'damaged'
+                : condition === 'quarantined' ? 'quarantined'
+                  : condition === 'expired' ? 'expired'
+                    : condition === 'other' ? 'other' : 'unclassified'
+            ] < 0) {
           await client.query('ROLLBACK')
-          return response.status(400).json({ error: 'The adjustment exceeds this batch’s non-sellable quantity.' })
+          return response.status(400).json({ error: 'The adjustment exceeds the quantity recorded in this stock condition.' })
         }
         if (current.isExpired && item.stockCondition === 'sellable' && quantityChange > 0) {
           await client.query('ROLLBACK')
           return response.status(400).json({ error: 'Expired inventory cannot be added as sellable stock.' })
         }
+      } else if (audit.mode === 'release') {
+        countedQuantity = current.systemQuantity
+        countedSellableQuantity = current.systemSellableQuantity + item.quantity
+        conditionQuantities = {
+          damaged: current.systemDamagedQuantity,
+          quarantined: current.systemQuarantinedQuantity,
+          expired: current.systemExpiredQuantity,
+          other: current.systemOtherBlockedQuantity,
+          unclassified: current.systemUnclassifiedQuantity,
+        }
+        const field = item.stockCondition === 'damaged' ? 'damaged'
+          : item.stockCondition === 'quarantined' ? 'quarantined'
+            : item.stockCondition === 'other' ? 'other' : 'unclassified'
+        conditionQuantities[field] -= item.quantity
+        if (conditionQuantities[field] < 0 || current.isExpired) {
+          await client.query('ROLLBACK')
+          return response.status(400).json({ error: 'The stock condition cannot be released in this quantity or after expiry.' })
+        }
+      } else if (item.conditionQuantities !== undefined) {
+        conditionQuantities = {
+          damaged: item.conditionQuantities.damaged ?? 0,
+          quarantined: item.conditionQuantities.quarantined ?? 0,
+          expired: item.conditionQuantities.expired ?? 0,
+          other: item.conditionQuantities.other ?? 0,
+          unclassified: item.conditionQuantities.unclassified ?? 0,
+        }
+      } else if (current.isExpired) {
+        conditionQuantities = {
+          damaged: 0,
+          quarantined: 0,
+          expired: item.countedQuantity,
+          other: 0,
+          unclassified: 0,
+        }
+      } else if (item.countedQuantity - item.countedSellableQuantity === current.systemBlockedQuantity) {
+        conditionQuantities = {
+          damaged: current.systemDamagedQuantity,
+          quarantined: current.systemQuarantinedQuantity,
+          expired: current.systemExpiredQuantity,
+          other: current.systemOtherBlockedQuantity,
+          unclassified: current.systemUnclassifiedQuantity,
+        }
+      } else {
+        conditionQuantities = {
+          damaged: 0,
+          quarantined: 0,
+          expired: 0,
+          other: 0,
+          unclassified: item.countedQuantity - item.countedSellableQuantity,
+        }
       }
-      if (countedQuantity < 0 || countedQuantity > 2147483647 ||
-          countedSellableQuantity < 0 || countedSellableQuantity > countedQuantity) {
-        await client.query('ROLLBACK')
-        return response.status(400).json({ error: 'The requested adjustment would make batch quantities invalid.' })
-      }
+      const blockedFromConditions = Object.values(conditionQuantities).reduce((sum, quantity) => sum + quantity, 0)
       if (current.isExpired && countedSellableQuantity > 0) {
         await client.query('ROLLBACK')
         return response.status(400).json({ error: 'Expired inventory cannot be marked sellable.' })
       }
-      targetByBatchId.set(item.batchId, { countedQuantity, countedSellableQuantity })
+      if (countedQuantity < 0 || countedQuantity > 2147483647 ||
+          countedSellableQuantity < 0 || countedSellableQuantity > countedQuantity ||
+          blockedFromConditions !== countedQuantity - countedSellableQuantity ||
+          Object.values(conditionQuantities).some((quantity) => quantity < 0)) {
+        await client.query('ROLLBACK')
+        return response.status(400).json({ error: 'The condition quantities must exactly account for blocked stock.' })
+      }
+      targetByBatchId.set(item.batchId, { countedQuantity, countedSellableQuantity, conditionQuantities })
     }
 
     const medicineIds = [...new Set(audit.items.map((item) => item.medicineId))]
@@ -4204,21 +4517,34 @@ app.post('/api/owner/inventory-audits', requireOwner, async (request, response, 
       const quantityBlocked = target.countedQuantity - target.countedSellableQuantity
       await client.query(
         `UPDATE inventory_batches
-         SET quantity_remaining = $2, quantity_blocked = $3
+         SET quantity_remaining = $2, quantity_blocked = $3,
+             quantity_damaged = $4, quantity_quarantined = $5, quantity_expired = $6,
+             quantity_other_blocked = $7
          WHERE id = $1`,
-        [item.batchId, target.countedQuantity, quantityBlocked],
+        [item.batchId, target.countedQuantity, quantityBlocked,
+          target.conditionQuantities.damaged, target.conditionQuantities.quarantined,
+          target.conditionQuantities.expired, target.conditionQuantities.other],
       )
       await client.query(
         `INSERT INTO inventory_audits
           (session_id, pharmacy_id, medicine_id, inventory_batch_id,
            system_quantity, counted_quantity, quantity_change,
            system_sellable_quantity, counted_sellable_quantity, sellable_quantity_change,
-           reason, authorizer_user_id, authorizer_name)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+           reason, authorizer_user_id, authorizer_name,
+           system_condition_quantities, counted_condition_quantities)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb, $15::jsonb)`,
         [sessionId, request.user.pharmacyId, item.medicineId, item.batchId,
            current.systemQuantity, target.countedQuantity, quantityChange,
            current.systemSellableQuantity, target.countedSellableQuantity, sellableQuantityChange,
-          audit.reason, request.user.id, request.user.fullName],
+          audit.reason, request.user.id, request.user.fullName,
+          JSON.stringify({
+            damaged: current.systemDamagedQuantity,
+            quarantined: current.systemQuarantinedQuantity,
+            expired: current.systemExpiredQuantity,
+            other: current.systemOtherBlockedQuantity,
+            unclassified: current.systemUnclassifiedQuantity,
+          }),
+          JSON.stringify(target.conditionQuantities)],
       )
       if (quantityChange !== 0 || sellableQuantityChange !== 0) {
         const movementQuantity = quantityChange !== 0 ? quantityChange : sellableQuantityChange
@@ -4239,6 +4565,7 @@ app.post('/api/owner/inventory-audits', requireOwner, async (request, response, 
         systemSellableQuantity: current.systemSellableQuantity,
         countedSellableQuantity: target.countedSellableQuantity,
         sellableQuantityChange,
+        conditionQuantities: target.conditionQuantities,
       })
     }
 
@@ -4301,7 +4628,7 @@ app.post(
 
     let processed
     try {
-      processed = await processProductImage(file)
+      const sourceSha256 = createHash('sha256').update(file.buffer).digest('hex')
       const existing = await pool.query(
         `SELECT id::text AS id, image_url AS "imageUrl", source_sha256 AS "sourceSha256",
            content_type AS "contentType", file_size_bytes AS "fileSize",
@@ -4312,7 +4639,7 @@ app.post(
       )
       if (existing.rowCount) {
         const upload = existing.rows[0]
-        if (upload.sourceSha256 !== processed.sourceSha256) {
+        if (upload.sourceSha256 !== sourceSha256) {
           return response.status(409).json({ error: 'This upload retry key was already used for a different image.' })
         }
         if (upload.status === 'pending' && new Date(upload.expiresAt).getTime() <= Date.now()) {
@@ -4331,6 +4658,7 @@ app.post(
       }
 
       await scanUploadedBuffer(file.buffer)
+      processed = await processProductImage(file)
       await scanUploadedBuffer(processed.buffer)
 
       const fileName = `${randomUUID()}.${processed.extension}`
@@ -6956,12 +7284,14 @@ async function loadPosSale(client, orderId, pharmacyId) {
 app.post('/api/owner/pos/sales', requireOwner, async (request, response, next) => {
   const items = request.body?.items
   const paymentMethod = request.body?.paymentMethod
+  const customerId = request.body?.customerId ?? null
   const paymentReference = typeof request.body?.paymentReference === 'string'
     ? request.body.paymentReference.trim()
     : ''
   const idempotencyKey = request.get('idempotency-key')?.trim() || ''
   if (
-    Object.keys(request.body ?? {}).some((key) => !['items', 'paymentMethod', 'paymentReference'].includes(key)) ||
+    Object.keys(request.body ?? {}).some((key) => !['items', 'paymentMethod', 'paymentReference', 'customerId'].includes(key)) ||
+    (customerId !== null && (!Number.isSafeInteger(customerId) || customerId < 1)) ||
     (request.body?.paymentReference !== undefined && typeof request.body.paymentReference !== 'string')
   ) {
     return response.status(400).json({ error: 'The POS sale includes unsupported fields.' })
@@ -6995,7 +7325,7 @@ app.post('/api/owner/pos/sales', requireOwner, async (request, response, next) =
     .sort((left, right) => left.medicineId - right.medicineId)
   const pharmacyId = request.user.pharmacyId
   const requestHash = createHash('sha256')
-    .update(JSON.stringify({ items: normalizedItems, paymentMethod, paymentReference }))
+    .update(JSON.stringify({ items: normalizedItems, paymentMethod, paymentReference, customerId }))
     .digest('hex')
   const methodLabel = paymentMethod === 'cash' ? 'Cash' : paymentMethod === 'upi' ? 'UPI' : 'Other'
   const paymentStatus = paymentMethod === 'cash' ? 'paid' : 'pending'
@@ -7033,6 +7363,30 @@ app.post('/api/owner/pos/sales', requireOwner, async (request, response, next) =
       const replay = await loadPosSale(client, previous.rows[0].orderId, pharmacyId)
       await client.query('COMMIT')
       return response.status(200).json({ ...replay, idempotentReplay: true })
+    }
+
+    let associatedCustomer = null
+    if (customerId !== null) {
+      const customerResult = await client.query(
+        `SELECT c.id::int AS id, u.full_name AS "fullName", u.phone, u.email
+         FROM customers c
+         JOIN user_accounts u ON u.id = c.user_account_id AND u.role = 'customer'
+         JOIN pharmacy_customer_preferences pref
+           ON pref.customer_id = c.id AND pref.pharmacy_id = $2
+         WHERE c.id = $1 AND pref.pos_association_consent
+           AND EXISTS (
+             SELECT 1 FROM sales_orders prior_order
+             WHERE prior_order.customer_id = c.id AND prior_order.pharmacy_id = $2
+               AND prior_order.status = 'delivered'
+           )
+         LIMIT 1
+         FOR SHARE OF pref`,
+        [customerId, pharmacyId],
+      )
+      if (!customerResult.rowCount) {
+        throw new ApiError(404, 'Customer association was not authorized for this pharmacy.', 'POS_CUSTOMER_NOT_FOUND')
+      }
+      associatedCustomer = customerResult.rows[0]
     }
 
     const medicineIds = normalizedItems.map((item) => item.medicineId)
@@ -7146,11 +7500,11 @@ app.post('/api/owner/pos/sales', requireOwner, async (request, response, next) =
     const orderNumber = `PH-${Date.now().toString(36).toUpperCase()}-${randomBytes(3).toString('hex').toUpperCase()}`
     const created = await client.query(
       `INSERT INTO sales_orders
-         (order_number, pharmacy_id, status, order_channel, payment_method, payment_status,
+         (order_number, customer_id, pharmacy_id, status, order_channel, payment_method, payment_status,
           subtotal, tax_amount, total, fulfillment_method, delivery_address)
-       VALUES ($1, $2, 'delivered', 'POS', $3, $4, $5, $6, $7, 'pickup', 'Walk-in sale')
+       VALUES ($1, $2, $3, 'delivered', 'POS', $4, $5, $6, $7, $8, 'pickup', 'Walk-in sale')
        RETURNING id::int AS id`,
-      [orderNumber, pharmacyId, methodLabel, paymentStatus,
+      [orderNumber, associatedCustomer?.id ?? null, pharmacyId, methodLabel, paymentStatus,
         subtotalCents / 100, taxCents / 100, totalCents / 100],
     )
     const orderId = created.rows[0].id
@@ -7233,8 +7587,8 @@ app.post('/api/owner/pos/sales', requireOwner, async (request, response, next) =
     await client.query(
       `INSERT INTO invoices
          (order_id, pharmacy_id, invoice_number, subtotal, tax_amount, total,
-          tax_breakdown, items_snapshot, pharmacy_snapshot)
-       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9::jsonb)`,
+          tax_breakdown, items_snapshot, pharmacy_snapshot, customer_snapshot)
+       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb)`,
       [orderId, pharmacyId, invoiceNumber, subtotalCents / 100, taxCents / 100,
         totalCents / 100,
         JSON.stringify([...taxGroups.values()].map((group) => ({
@@ -7243,7 +7597,10 @@ app.post('/api/owner/pos/sales', requireOwner, async (request, response, next) =
           taxAmount: group.taxAmountCents / 100,
         }))),
         JSON.stringify(invoiceItems),
-        JSON.stringify(pharmacy.rows[0])],
+        JSON.stringify(pharmacy.rows[0]),
+        JSON.stringify(associatedCustomer
+          ? { name: associatedCustomer.fullName, phone: associatedCustomer.phone, email: associatedCustomer.email }
+          : { name: 'Walk-in' })],
     )
     await client.query(
       `INSERT INTO order_status_events (order_id, status, actor_user_id, actor_role, actor_name, note)
@@ -7292,6 +7649,632 @@ app.get('/api/owner/pos/sales', requireOwner, async (request, response, next) =>
     )
     response.set('Cache-Control', 'no-store')
     response.json(result.rows)
+  } catch (error) {
+    next(error)
+  }
+})
+
+function validFollowupTimeZone(value) {
+  if (typeof value !== 'string' || value.length > 64) return false
+  try {
+    new Intl.DateTimeFormat('en', { timeZone: value })
+    return true
+  } catch {
+    return false
+  }
+}
+
+function validZonedTimestamp(value) {
+  return typeof value === 'string' &&
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/i.test(value) &&
+    Number.isFinite(Date.parse(value))
+}
+
+const followupReasons = new Set(['order_support', 'refill_request', 'general_follow_up', 'other'])
+const followupContactMethods = new Set(['phone', 'email'])
+
+app.get('/api/me/pharmacy-communications', requireCustomer, async (request, response, next) => {
+  try {
+    const result = await pool.query(
+      `SELECT p.id::int AS "pharmacyId", p.name AS "pharmacyName",
+         COALESCE(pref.communication_consent, false) AS "communicationConsent",
+         pref.communication_method AS "contactMethod",
+         COALESCE(pref.pos_association_consent, false) AS "posAssociationConsent",
+         pref.updated_at AS "updatedAt"
+       FROM customers c
+       JOIN sales_orders o ON o.customer_id = c.id AND o.status = 'delivered'
+       JOIN pharmacies p ON p.id = o.pharmacy_id
+       LEFT JOIN pharmacy_customer_preferences pref
+         ON pref.pharmacy_id = p.id AND pref.customer_id = c.id
+       WHERE c.user_account_id = $1
+       GROUP BY p.id, p.name, pref.communication_consent, pref.communication_method,
+         pref.pos_association_consent, pref.updated_at
+       ORDER BY p.name, p.id`,
+      [request.user.id],
+    )
+    response.set('Cache-Control', 'no-store')
+    response.json({ pharmacies: result.rows })
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.put('/api/me/pharmacy-communications/:pharmacyId', requireCustomer, async (request, response, next) => {
+  const pharmacyId = Number(request.params.pharmacyId)
+  const body = request.body ?? {}
+  const allowedFields = ['communicationConsent', 'contactMethod', 'posAssociationConsent']
+  if (!Number.isSafeInteger(pharmacyId) || pharmacyId < 1 ||
+      Object.keys(body).some((key) => !allowedFields.includes(key)) ||
+      typeof body.communicationConsent !== 'boolean' ||
+      typeof body.posAssociationConsent !== 'boolean' ||
+      (body.communicationConsent
+        ? !followupContactMethods.has(body.contactMethod)
+        : body.contactMethod !== null)) {
+    return response.status(400).json({ error: 'Choose explicit pharmacy communication and POS association preferences.' })
+  }
+  let client
+  try {
+    client = await pool.connect()
+    await client.query('BEGIN')
+    const eligible = await client.query(
+      `SELECT c.id::int AS id, u.phone, u.email
+       FROM customers c
+       JOIN user_accounts u ON u.id = c.user_account_id AND u.role = 'customer'
+       JOIN sales_orders o ON o.customer_id = c.id AND o.pharmacy_id = $2
+         AND o.status = 'delivered'
+       WHERE c.user_account_id = $1
+       LIMIT 1`,
+      [request.user.id, pharmacyId],
+    )
+    if (!eligible.rowCount) throw new ApiError(404, 'A completed purchase relationship with this pharmacy is required.')
+    if (body.communicationConsent &&
+        ((body.contactMethod === 'phone' && !eligible.rows[0].phone) ||
+          (body.contactMethod === 'email' && !eligible.rows[0].email))) {
+      throw new ApiError(409, 'The selected contact method is not available on your account.')
+    }
+    const previous = await client.query(
+      `SELECT communication_consent AS "communicationConsent",
+         communication_method AS "contactMethod",
+         pos_association_consent AS "posAssociationConsent"
+       FROM pharmacy_customer_preferences
+       WHERE pharmacy_id = $1 AND customer_id = $2
+       FOR UPDATE`,
+      [pharmacyId, eligible.rows[0].id],
+    )
+    const saved = await client.query(
+      `INSERT INTO pharmacy_customer_preferences
+         (pharmacy_id, customer_id, communication_consent, communication_method,
+          pos_association_consent, updated_by_user_account_id, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, now())
+       ON CONFLICT (pharmacy_id, customer_id) DO UPDATE SET
+         communication_consent = EXCLUDED.communication_consent,
+         communication_method = EXCLUDED.communication_method,
+         pos_association_consent = EXCLUDED.pos_association_consent,
+         updated_by_user_account_id = EXCLUDED.updated_by_user_account_id,
+         updated_at = now()
+       RETURNING pharmacy_id::int AS "pharmacyId", customer_id::int AS "customerId",
+         communication_consent AS "communicationConsent",
+         communication_method AS "contactMethod",
+         pos_association_consent AS "posAssociationConsent", updated_at AS "updatedAt"`,
+      [pharmacyId, eligible.rows[0].id, body.communicationConsent,
+        body.communicationConsent ? body.contactMethod : null, body.posAssociationConsent, request.user.id],
+    )
+    const preference = saved.rows[0]
+    await client.query(
+      `INSERT INTO pharmacy_customer_preference_audit_events
+         (pharmacy_id, customer_id, actor_user_account_id, previous_state, next_state)
+       VALUES ($1, $2, $3, $4::jsonb, $5::jsonb)`,
+      [pharmacyId, preference.customerId, request.user.id,
+        JSON.stringify(previous.rows[0] ?? {
+          communicationConsent: false,
+          contactMethod: null,
+          posAssociationConsent: false,
+        }),
+        JSON.stringify({
+          communicationConsent: preference.communicationConsent,
+          contactMethod: preference.contactMethod,
+          posAssociationConsent: preference.posAssociationConsent,
+        })],
+    )
+    const contactMethodChanged = previous.rows[0]?.communicationConsent === true &&
+      previous.rows[0]?.contactMethod !== preference.contactMethod
+    if (!preference.communicationConsent || contactMethodChanged) {
+      const activeFollowups = await client.query(
+        `UPDATE pharmacy_customer_followups
+         SET status = 'cancelled', cancelled_at = now(), updated_at = now()
+         WHERE pharmacy_id = $1 AND customer_id = $2
+           AND status IN ('scheduled', 'contacted')
+         RETURNING id`,
+        [pharmacyId, preference.customerId],
+      )
+      for (const followup of activeFollowups.rows) {
+        await client.query(
+          `INSERT INTO pharmacy_customer_followup_audit_events
+             (followup_id, pharmacy_id, actor_user_account_id, action, details)
+           VALUES ($1, $2, $3, $4, $5::jsonb)`,
+          [followup.id, pharmacyId, request.user.id,
+            contactMethodChanged && preference.communicationConsent ? 'contact_method_changed' : 'consent_withdrawn',
+            JSON.stringify({ reason: contactMethodChanged && preference.communicationConsent
+              ? 'communication_method_changed'
+              : 'communication_consent_withdrawn' })],
+        )
+      }
+    }
+    await client.query('COMMIT')
+    response.set('Cache-Control', 'no-store')
+    response.json(preference)
+  } catch (error) {
+    if (client) await rollbackTransaction(client)
+    if (error instanceof ApiError) {
+      return response.status(error.status).json({ error: error.message, code: error.code, ...error.details })
+    }
+    next(error)
+  } finally {
+    client?.release()
+  }
+})
+
+app.get('/api/owner/customers', requireOwner, async (request, response, next) => {
+  const query = typeof request.query.q === 'string' ? request.query.q.trim() : ''
+  const filter = typeof request.query.filter === 'string' ? request.query.filter : 'all'
+  const page = Number(request.query.page ?? 1)
+  const pageSize = Number(request.query.pageSize ?? 20)
+  if (query.length > 100 || !['all', 'repeat', 'new'].includes(filter) ||
+      !Number.isSafeInteger(page) || page < 1 ||
+      !Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 50) {
+    return response.status(400).json({ error: 'Choose a valid customer search, filter and page size.' })
+  }
+  const pharmacyId = request.user.pharmacyId
+  const parameters = [pharmacyId, `%${query}%`, filter, pageSize, (page - 1) * pageSize]
+  const summaryCte = `WITH refunds AS (
+    SELECT order_id, SUM(refund_amount)::numeric AS refund_total
+    FROM customer_returns
+    WHERE pharmacy_id = $1 AND status = 'approved' AND refund_status = 'reconciled'
+    GROUP BY order_id
+  ), purchases AS (
+    SELECT o.customer_id, COUNT(*)::int AS purchase_count,
+      MIN(o.created_at) AS first_purchase_at, MAX(o.created_at) AS last_purchase_at,
+      SUM(GREATEST(i.total - COALESCE(r.refund_total, 0), 0))::numeric AS purchase_total
+    FROM sales_orders o
+    JOIN invoices i ON i.order_id = o.id AND i.pharmacy_id = o.pharmacy_id
+    LEFT JOIN refunds r ON r.order_id = o.id
+    WHERE o.pharmacy_id = $1 AND o.status = 'delivered' AND o.customer_id IS NOT NULL
+    GROUP BY o.customer_id
+  )`
+  try {
+    const [customers, count] = await Promise.all([
+      pool.query(
+        `${summaryCte}
+         SELECT c.id::int AS id, u.full_name AS "fullName", u.phone, u.email,
+           purchases.purchase_count AS "purchaseCount",
+           purchases.first_purchase_at AS "firstPurchaseAt",
+           purchases.last_purchase_at AS "lastPurchaseAt",
+           purchases.purchase_total::float8 AS "purchaseTotal",
+           purchases.purchase_count > 1 AS "isRepeatCustomer",
+           COALESCE(pref.communication_consent, false) AS "communicationConsent",
+           pref.communication_method AS "contactMethod",
+           COALESCE(pref.pos_association_consent, false) AS "posAssociationConsent"
+         FROM purchases
+         JOIN customers c ON c.id = purchases.customer_id
+         JOIN user_accounts u ON u.id = c.user_account_id AND u.role = 'customer'
+         LEFT JOIN pharmacy_customer_preferences pref
+           ON pref.pharmacy_id = $1 AND pref.customer_id = c.id
+         WHERE ($2 = '%%' OR u.full_name ILIKE $2 OR u.phone ILIKE $2 OR u.email ILIKE $2)
+           AND ($3 = 'all' OR ($3 = 'repeat' AND purchases.purchase_count > 1)
+             OR ($3 = 'new' AND purchases.purchase_count = 1))
+         ORDER BY purchases.last_purchase_at DESC, c.id DESC
+         LIMIT $4 OFFSET $5`,
+        parameters,
+      ),
+      pool.query(
+        `${summaryCte}
+         SELECT COUNT(*)::int AS total
+         FROM purchases
+         JOIN customers c ON c.id = purchases.customer_id
+         JOIN user_accounts u ON u.id = c.user_account_id AND u.role = 'customer'
+         WHERE ($2 = '%%' OR u.full_name ILIKE $2 OR u.phone ILIKE $2 OR u.email ILIKE $2)
+           AND ($3 = 'all' OR ($3 = 'repeat' AND purchases.purchase_count > 1)
+             OR ($3 = 'new' AND purchases.purchase_count = 1))`,
+        parameters.slice(0, 3),
+      ),
+    ])
+    response.set('Cache-Control', 'no-store')
+    response.json({
+      customers: customers.rows,
+      page,
+      pageSize,
+      total: count.rows[0].total,
+      totalPages: Math.ceil(Number(count.rows[0].total) / pageSize),
+    })
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.get('/api/owner/customers/:id', requireOwner, async (request, response, next) => {
+  const customerId = Number(request.params.id)
+  if (!Number.isSafeInteger(customerId) || customerId < 1) return response.status(400).json({ error: 'Invalid customer ID.' })
+  const pharmacyId = request.user.pharmacyId
+  try {
+    const [customer, dependents, orders, invoices, followups] = await Promise.all([
+      pool.query(
+        `WITH refunds AS (
+           SELECT order_id, SUM(refund_amount)::numeric AS refund_total
+           FROM customer_returns
+           WHERE pharmacy_id = $1 AND status = 'approved' AND refund_status = 'reconciled'
+           GROUP BY order_id
+         ), purchases AS (
+           SELECT o.customer_id, COUNT(*)::int AS purchase_count,
+             MIN(o.created_at) AS first_purchase_at, MAX(o.created_at) AS last_purchase_at,
+             SUM(GREATEST(i.total - COALESCE(r.refund_total, 0), 0))::numeric AS purchase_total
+           FROM sales_orders o
+           JOIN invoices i ON i.order_id = o.id AND i.pharmacy_id = o.pharmacy_id
+           LEFT JOIN refunds r ON r.order_id = o.id
+           WHERE o.pharmacy_id = $1 AND o.status = 'delivered' AND o.customer_id = $2
+           GROUP BY o.customer_id
+         )
+         SELECT c.id::int AS id, u.full_name AS "fullName", u.phone, u.email,
+           purchases.purchase_count AS "purchaseCount",
+           purchases.first_purchase_at AS "firstPurchaseAt",
+           purchases.last_purchase_at AS "lastPurchaseAt",
+           purchases.purchase_total::float8 AS "purchaseTotal",
+           COALESCE(pref.communication_consent, false) AS "communicationConsent",
+           pref.communication_method AS "contactMethod",
+           COALESCE(pref.pos_association_consent, false) AS "posAssociationConsent"
+         FROM purchases
+         JOIN customers c ON c.id = purchases.customer_id
+         JOIN user_accounts u ON u.id = c.user_account_id AND u.role = 'customer'
+         LEFT JOIN pharmacy_customer_preferences pref
+           ON pref.pharmacy_id = $1 AND pref.customer_id = c.id
+         WHERE c.id = $2`,
+        [pharmacyId, customerId],
+      ),
+        pool.query(
+          `SELECT fp.id::int AS id, fp.display_name AS "displayName",
+             fp.relationship, fp.member_type AS "memberType"
+           FROM customers c
+           JOIN family_profiles fp ON fp.owner_user_id = c.user_account_id
+           WHERE c.id = $1 AND c.user_account_id IS NOT NULL
+             AND fp.removed_at IS NULL AND fp.authorization_revoked_at IS NULL
+             AND EXISTS (
+               SELECT 1 FROM sales_orders o
+               WHERE o.customer_id = c.id AND o.pharmacy_id = $2 AND o.status = 'delivered'
+             )
+           ORDER BY fp.display_name, fp.id`,
+          [customerId, pharmacyId],
+        ),
+      pool.query(
+        `SELECT o.id::int AS id, o.order_number AS "orderNumber", o.order_channel AS channel,
+           o.status, o.payment_status AS "paymentStatus", o.total::float8 AS total,
+           o.created_at AS "createdAt", i.invoice_number AS "invoiceNumber",
+           i.id::int AS "invoiceId"
+         FROM sales_orders o
+         LEFT JOIN invoices i ON i.order_id = o.id AND i.pharmacy_id = o.pharmacy_id
+         WHERE o.pharmacy_id = $1 AND o.customer_id = $2
+         ORDER BY o.created_at DESC, o.id DESC
+         LIMIT 100`,
+        [pharmacyId, customerId],
+      ),
+      pool.query(
+        `SELECT i.id::int AS id, i.invoice_number AS "invoiceNumber",
+           i.order_id::int AS "orderId", o.order_number AS "orderNumber",
+           o.order_channel AS channel, i.total::float8 AS total,
+           i.currency, i.issued_at AS "issuedAt"
+         FROM invoices i
+         JOIN sales_orders o ON o.id = i.order_id AND o.pharmacy_id = i.pharmacy_id
+         WHERE i.pharmacy_id = $1 AND o.customer_id = $2
+         ORDER BY i.issued_at DESC, i.id DESC
+         LIMIT 100`,
+        [pharmacyId, customerId],
+      ),
+      pool.query(
+        `SELECT f.id::int AS id, f.reason, f.contact_method AS "contactMethod",
+           f.scheduled_at AS "scheduledAt", f.status, f.contacted_at AS "contactedAt",
+           f.completed_at AS "completedAt", f.cancelled_at AS "cancelledAt"
+         FROM pharmacy_customer_followups f
+         WHERE f.pharmacy_id = $1 AND f.customer_id = $2
+         ORDER BY f.scheduled_at DESC, f.id DESC
+         LIMIT 100`,
+        [pharmacyId, customerId],
+      ),
+    ])
+    if (!customer.rowCount) return response.status(404).json({ error: 'Customer was not found for this pharmacy.' })
+    response.set('Cache-Control', 'no-store')
+    response.json({
+      customer: {
+        ...customer.rows[0],
+        isRepeatCustomer: Number(customer.rows[0].purchaseCount) > 1,
+      },
+      dependents: dependents.rows,
+      orders: orders.rows,
+      invoices: invoices.rows,
+      followups: followups.rows,
+    })
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.get('/api/owner/followups/assignees', requireOwner, async (request, response, next) => {
+  try {
+    const result = await pool.query(
+      `SELECT u.id::int AS id, u.full_name AS "fullName",
+         COALESCE(s.role, 'pharmacy_owner') AS role
+       FROM user_accounts u
+       LEFT JOIN staff s ON s.user_account_id = u.id
+         AND s.pharmacy_id = $1 AND s.is_active AND s.role = 'pharmacist'
+       WHERE u.id = $2 OR s.id IS NOT NULL
+       ORDER BY CASE WHEN u.id = $2 THEN 0 ELSE 1 END, u.full_name, u.id`,
+      [request.user.pharmacyId, request.user.id],
+    )
+    response.set('Cache-Control', 'no-store')
+    response.json({ assignees: result.rows })
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.get('/api/owner/followups', requireOwner, async (request, response, next) => {
+  const view = typeof request.query.view === 'string' ? request.query.view : 'upcoming'
+  const timeZone = typeof request.query.timeZone === 'string' ? request.query.timeZone : 'UTC'
+  const query = typeof request.query.q === 'string' ? request.query.q.trim() : ''
+  if (!['upcoming', 'today', 'overdue', 'completed', 'cancelled', 'all'].includes(view) ||
+      !validFollowupTimeZone(timeZone) || query.length > 100) {
+    return response.status(400).json({ error: 'Choose a valid follow-up view, time zone and search.' })
+  }
+  try {
+    const result = await pool.query(
+      `SELECT f.id::int AS id, f.customer_id::int AS "customerId",
+         u.full_name AS "customerName",
+         CASE WHEN pref.communication_consent AND pref.communication_method = f.contact_method
+           AND f.contact_method = 'phone' THEN u.phone END AS "customerPhone",
+         CASE WHEN pref.communication_consent AND pref.communication_method = f.contact_method
+           AND f.contact_method = 'email' THEN u.email END AS "customerEmail",
+         fp.display_name AS "dependentName", f.reason,
+         f.contact_method AS "contactMethod", f.scheduled_at AS "scheduledAt",
+         f.status, f.contacted_at AS "contactedAt", f.completed_at AS "completedAt",
+         assigned.full_name AS "assignedTo", creator.full_name AS "createdBy",
+         CASE WHEN f.status IN ('scheduled', 'contacted') THEN
+           CASE WHEN (f.scheduled_at AT TIME ZONE $2)::date < (now() AT TIME ZONE $2)::date THEN 'overdue'
+             WHEN (f.scheduled_at AT TIME ZONE $2)::date = (now() AT TIME ZONE $2)::date THEN 'today'
+             ELSE 'upcoming' END
+           ELSE f.status END AS "dueState"
+       FROM pharmacy_customer_followups f
+       JOIN customers c ON c.id = f.customer_id
+       JOIN user_accounts u ON u.id = c.user_account_id
+       LEFT JOIN family_profiles fp ON fp.id = f.family_profile_id
+       JOIN user_accounts assigned ON assigned.id = f.assigned_to_user_account_id
+       JOIN user_accounts creator ON creator.id = f.created_by_user_account_id
+       LEFT JOIN pharmacy_customer_preferences pref
+         ON pref.pharmacy_id = f.pharmacy_id AND pref.customer_id = f.customer_id
+       WHERE f.pharmacy_id = $1
+         AND ($3 = '' OR u.full_name ILIKE '%' || $3 || '%' OR u.phone ILIKE '%' || $3 || '%')
+         AND ($4 = 'all'
+           OR ($4 = 'upcoming' AND f.status IN ('scheduled', 'contacted')
+             AND (f.scheduled_at AT TIME ZONE $2)::date > (now() AT TIME ZONE $2)::date)
+           OR ($4 = 'today' AND f.status IN ('scheduled', 'contacted')
+             AND (f.scheduled_at AT TIME ZONE $2)::date = (now() AT TIME ZONE $2)::date)
+           OR ($4 = 'overdue' AND f.status IN ('scheduled', 'contacted')
+             AND (f.scheduled_at AT TIME ZONE $2)::date < (now() AT TIME ZONE $2)::date)
+           OR ($4 = 'completed' AND f.status = 'completed')
+           OR ($4 = 'cancelled' AND f.status = 'cancelled'))
+       ORDER BY CASE WHEN f.status IN ('scheduled', 'contacted') THEN f.scheduled_at END ASC NULLS LAST,
+         f.updated_at DESC, f.id DESC
+       LIMIT 200`,
+      [request.user.pharmacyId, timeZone, query, view],
+    )
+    response.set('Cache-Control', 'no-store')
+    response.json({ followups: result.rows, timeZone })
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.post('/api/owner/followups', requireOwner, async (request, response, next) => {
+  const body = request.body ?? {}
+  const customerId = body.customerId
+  const familyProfileId = body.familyProfileId ?? null
+  const assignedToUserAccountId = body.assignedToUserAccountId ?? request.user.id
+  const scheduledAt = body.scheduledAt
+  if (Object.keys(body).some((key) => ![
+    'customerId', 'familyProfileId', 'assignedToUserAccountId', 'reason', 'contactMethod', 'scheduledAt',
+  ].includes(key)) ||
+      !Number.isSafeInteger(customerId) || customerId < 1 ||
+      (familyProfileId !== null && (!Number.isSafeInteger(familyProfileId) || familyProfileId < 1)) ||
+      !Number.isSafeInteger(assignedToUserAccountId) || assignedToUserAccountId < 1 ||
+      !followupReasons.has(body.reason) || !followupContactMethods.has(body.contactMethod) ||
+      !validZonedTimestamp(scheduledAt) || Date.parse(scheduledAt) <= Date.now()) {
+    return response.status(400).json({ error: 'Provide an eligible customer, reason, approved contact method, assignee and future time with an explicit time zone.' })
+  }
+  let client
+  try {
+    client = await pool.connect()
+    await client.query('BEGIN')
+    const eligibility = await client.query(
+      `SELECT c.id, c.user_account_id, u.phone, u.email, pref.communication_method,
+         pref.communication_consent
+       FROM customers c
+       JOIN user_accounts u ON u.id = c.user_account_id AND u.role = 'customer'
+       JOIN pharmacy_customer_preferences pref
+         ON pref.customer_id = c.id AND pref.pharmacy_id = $2
+       WHERE c.id = $1 AND pref.communication_consent
+         AND EXISTS (
+           SELECT 1 FROM sales_orders o
+           WHERE o.customer_id = c.id AND o.pharmacy_id = $2 AND o.status = 'delivered'
+         )
+       LIMIT 1
+       FOR UPDATE OF pref`,
+      [customerId, request.user.pharmacyId],
+    )
+    const customer = eligibility.rows[0]
+    if (!customer) throw new ApiError(404, 'Customer is not eligible for a pharmacy follow-up.')
+    if (customer.communication_method !== body.contactMethod ||
+        (body.contactMethod === 'phone' && !customer.phone) ||
+        (body.contactMethod === 'email' && !customer.email)) {
+      throw new ApiError(409, 'Use the customer’s currently approved communication method.')
+    }
+    if (familyProfileId !== null) {
+      const dependent = await client.query(
+        `SELECT fp.id
+         FROM family_profiles fp
+         WHERE fp.id = $1 AND fp.owner_user_id = $2
+           AND fp.removed_at IS NULL AND fp.authorization_revoked_at IS NULL`,
+        [familyProfileId, customer.user_account_id],
+      )
+      if (!dependent.rowCount) throw new ApiError(404, 'Authorized dependent profile was not found.')
+    }
+    const assignee = await client.query(
+      `SELECT u.id
+       FROM user_accounts u
+       WHERE u.id = $2
+         AND (u.id = $3 OR EXISTS (
+           SELECT 1 FROM staff s WHERE s.user_account_id = u.id
+             AND s.pharmacy_id = $1 AND s.is_active AND s.role = 'pharmacist'
+         ))`,
+      [request.user.pharmacyId, assignedToUserAccountId, request.user.id],
+    )
+    if (!assignee.rowCount) throw new ApiError(404, 'Authorized pharmacy assignee was not found.')
+    const inserted = await client.query(
+      `INSERT INTO pharmacy_customer_followups
+         (pharmacy_id, customer_id, family_profile_id, created_by_user_account_id,
+          assigned_to_user_account_id, reason, contact_method, scheduled_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::timestamptz)
+       RETURNING id::int AS id, customer_id::int AS "customerId",
+         reason, contact_method AS "contactMethod", scheduled_at AS "scheduledAt", status`,
+      [request.user.pharmacyId, customerId, familyProfileId, request.user.id,
+        assignedToUserAccountId, body.reason, body.contactMethod, scheduledAt],
+    )
+    const followup = inserted.rows[0]
+    await client.query(
+      `INSERT INTO pharmacy_customer_followup_audit_events
+         (followup_id, pharmacy_id, actor_user_account_id, action, details)
+       VALUES ($1, $2, $3, 'created', $4::jsonb)`,
+      [followup.id, request.user.pharmacyId, request.user.id,
+        JSON.stringify({ reason: body.reason, contactMethod: body.contactMethod, scheduledAt: followup.scheduledAt })],
+    )
+    await client.query('COMMIT')
+    response.status(201).json(followup)
+  } catch (error) {
+    if (client) await rollbackTransaction(client)
+    if (error instanceof ApiError) {
+      return response.status(error.status).json({ error: error.message, code: error.code, ...error.details })
+    }
+    next(error)
+  } finally {
+    client?.release()
+  }
+})
+
+app.patch('/api/owner/followups/:id', requireOwner, async (request, response, next) => {
+  const id = Number(request.params.id)
+  const body = request.body ?? {}
+  if (!Number.isSafeInteger(id) || id < 1 ||
+      Object.keys(body).some((key) => !['action', 'scheduledAt'].includes(key)) ||
+      !['reschedule', 'contacted', 'completed', 'cancelled'].includes(body.action) ||
+      (body.action === 'reschedule'
+        ? !validZonedTimestamp(body.scheduledAt) || Date.parse(body.scheduledAt) <= Date.now()
+        : body.scheduledAt !== undefined)) {
+    return response.status(400).json({ error: 'Choose a valid follow-up action and, when rescheduling, a future time with an explicit time zone.' })
+  }
+  let client
+  try {
+    client = await pool.connect()
+    await client.query('BEGIN')
+    const initial = await client.query(
+      `SELECT customer_id
+       FROM pharmacy_customer_followups
+       WHERE id = $1 AND pharmacy_id = $2`,
+      [id, request.user.pharmacyId],
+    )
+    if (!initial.rowCount) throw new ApiError(404, 'Follow-up was not found for this pharmacy.')
+    if (body.action !== 'cancelled') {
+      const consent = await client.query(
+        `SELECT 1 FROM pharmacy_customer_preferences
+         WHERE pharmacy_id = $1 AND customer_id = $2 AND communication_consent
+           AND communication_method = (
+             SELECT contact_method FROM pharmacy_customer_followups
+             WHERE id = $3 AND pharmacy_id = $1
+           )
+         FOR UPDATE`,
+        [request.user.pharmacyId, initial.rows[0].customer_id, id],
+      )
+      if (!consent.rowCount) throw new ApiError(409, 'Customer communication consent has been withdrawn.')
+    }
+    const current = await client.query(
+      `SELECT id, customer_id, status, scheduled_at
+       FROM pharmacy_customer_followups
+       WHERE id = $1 AND pharmacy_id = $2
+       FOR UPDATE`,
+      [id, request.user.pharmacyId],
+    )
+    const followup = current.rows[0]
+    if (!followup) throw new ApiError(404, 'Follow-up was not found for this pharmacy.')
+    if (!['scheduled', 'contacted'].includes(followup.status)) {
+      throw new ApiError(409, 'Only active follow-ups can be changed.')
+    }
+    if (body.action === 'completed' && followup.status !== 'contacted') {
+      throw new ApiError(409, 'Mark the customer as contacted before completing the follow-up.')
+    }
+    const update = await client.query(
+      `UPDATE pharmacy_customer_followups
+       SET scheduled_at = CASE WHEN $3 = 'reschedule' THEN $4::timestamptz ELSE scheduled_at END,
+         status = CASE
+           WHEN $3 = 'reschedule' THEN 'scheduled'
+           WHEN $3 = 'contacted' THEN 'contacted'
+           WHEN $3 = 'completed' THEN 'completed'
+           ELSE 'cancelled' END,
+         contacted_at = CASE WHEN $3 = 'contacted' THEN now() ELSE contacted_at END,
+         completed_at = CASE WHEN $3 = 'completed' THEN now() ELSE NULL END,
+         cancelled_at = CASE WHEN $3 = 'cancelled' THEN now() ELSE NULL END,
+         updated_at = now()
+       WHERE id = $1 AND pharmacy_id = $2
+       RETURNING id::int AS id, customer_id::int AS "customerId", reason,
+         contact_method AS "contactMethod", scheduled_at AS "scheduledAt",
+         status, contacted_at AS "contactedAt", completed_at AS "completedAt",
+         cancelled_at AS "cancelledAt"`,
+      [id, request.user.pharmacyId, body.action, body.scheduledAt ?? null],
+    )
+    await client.query(
+      `INSERT INTO pharmacy_customer_followup_audit_events
+         (followup_id, pharmacy_id, actor_user_account_id, action, details)
+       VALUES ($1, $2, $3, $4, $5::jsonb)`,
+      [id, request.user.pharmacyId, request.user.id,
+        body.action === 'reschedule' ? 'rescheduled' : body.action,
+        JSON.stringify(body.action === 'reschedule'
+          ? { previousScheduledAt: followup.scheduled_at, scheduledAt: update.rows[0].scheduledAt }
+          : {})],
+    )
+    await client.query('COMMIT')
+    response.json(update.rows[0])
+  } catch (error) {
+    if (client) await rollbackTransaction(client)
+    if (error instanceof ApiError) {
+      return response.status(error.status).json({ error: error.message, code: error.code, ...error.details })
+    }
+    next(error)
+  } finally {
+    client?.release()
+  }
+})
+
+app.get('/api/owner/followups/:id/audit', requireOwner, async (request, response, next) => {
+  const id = Number(request.params.id)
+  if (!Number.isSafeInteger(id) || id < 1) return response.status(400).json({ error: 'Invalid follow-up ID.' })
+  try {
+    const result = await pool.query(
+      `SELECT event.id::int AS id, event.action, event.details,
+         event.created_at AS "createdAt", actor.full_name AS "actorName"
+       FROM pharmacy_customer_followup_audit_events event
+       JOIN user_accounts actor ON actor.id = event.actor_user_account_id
+       JOIN pharmacy_customer_followups f
+         ON f.id = event.followup_id AND f.pharmacy_id = event.pharmacy_id
+       WHERE event.followup_id = $1 AND event.pharmacy_id = $2
+       ORDER BY event.created_at, event.id`,
+      [id, request.user.pharmacyId],
+    )
+    if (!result.rowCount) return response.status(404).json({ error: 'Follow-up was not found for this pharmacy.' })
+    response.set('Cache-Control', 'no-store')
+    response.json({ events: result.rows })
   } catch (error) {
     next(error)
   }
@@ -8440,6 +9423,9 @@ app.post('/api/owner/returns/:id/decision', requireOwner, async (request, respon
           `SELECT a.order_item_id::int AS "orderItemId", a.inventory_batch_id::int AS "batchId",
              a.quantity, b.medicine_id::int AS "medicineId", b.expiry_date::text AS "expiryDate",
              b.quantity_remaining AS "quantityRemaining", b.quantity_blocked AS "quantityBlocked",
+             b.quantity_damaged AS "quantityDamaged",
+             b.quantity_quarantined AS "quantityQuarantined",
+             b.quantity_other_blocked AS "quantityOtherBlocked",
              (b.expiry_date IS NULL OR b.expiry_date >= ${inventoryTodayExpression}) AS "isCurrentlyValid"
            FROM order_item_batch_allocations a
            JOIN inventory_batches b ON b.id = a.inventory_batch_id
@@ -8484,10 +9470,17 @@ app.post('/api/owner/returns/:id/decision', requireOwner, async (request, respon
             return response.status(400).json({ error: 'Expired batches cannot receive sellable returns.' })
           }
           const blockedIncrease = decisionItem.restockSellable ? 0 : quantity
+          const blockedCondition = decisionItem.restockSellable ? null
+            : decisionItem.disposition === 'damaged' ? 'damaged'
+              : decisionItem.disposition === 'quarantine' ? 'quarantined'
+                : decisionItem.disposition === 'non_returnable' ? 'other' : 'unclassified'
           const updatedBatch = await client.query(
             `UPDATE inventory_batches
              SET quantity_remaining = quantity_remaining + $2,
-                 quantity_blocked = quantity_blocked + $3
+                 quantity_blocked = quantity_blocked + $3,
+                 quantity_damaged = quantity_damaged + CASE WHEN $4 = 'damaged' THEN $2 ELSE 0 END,
+                 quantity_quarantined = quantity_quarantined + CASE WHEN $4 = 'quarantined' THEN $2 ELSE 0 END,
+                 quantity_other_blocked = quantity_other_blocked + CASE WHEN $4 = 'other' THEN $2 ELSE 0 END
              WHERE id = $1
                AND quantity_remaining <= 2147483647 - $2
                AND quantity_blocked <= 2147483647 - $3
@@ -8495,7 +9488,7 @@ app.post('/api/owner/returns/:id/decision', requireOwner, async (request, respon
                CASE WHEN expiry_date IS NOT NULL AND expiry_date < ${inventoryTodayExpression}
                  THEN 0 ELSE (quantity_remaining - quantity_blocked)::int
                END AS "newSellableQuantity"`,
-            [allocation.batchId, quantity, blockedIncrease],
+            [allocation.batchId, quantity, blockedIncrease, blockedCondition],
           )
           if (!updatedBatch.rowCount) throw new ApiError(409, 'Returned stock exceeds the supported batch quantity.', 'INVENTORY_LIMIT')
           await client.query(
@@ -8691,19 +9684,37 @@ async function getOwnerUnsellableBatches(pharmacyId) {
          ELSE ib.quantity_blocked::int
        END AS "unsellableQuantity",
        CASE
-         WHEN ib.quantity_blocked > 0 AND latest_audit.reason ILIKE '%quarantin%' THEN 'quarantined'
-         WHEN ib.quantity_blocked > 0 AND latest_audit.reason ILIKE '%damag%' THEN 'damaged'
+         WHEN ib.expiry_date IS NOT NULL AND ib.expiry_date < ${inventoryTodayExpression} THEN 'expired'
+         WHEN NOT m.is_active THEN 'inactive'
+         WHEN (CASE WHEN ib.quantity_damaged > 0 THEN 1 ELSE 0 END +
+           CASE WHEN ib.quantity_quarantined > 0 THEN 1 ELSE 0 END +
+           CASE WHEN ib.quantity_expired > 0 THEN 1 ELSE 0 END +
+           CASE WHEN ib.quantity_other_blocked > 0 THEN 1 ELSE 0 END +
+           CASE WHEN ib.quantity_blocked > ib.quantity_damaged + ib.quantity_quarantined +
+             ib.quantity_expired + ib.quantity_other_blocked THEN 1 ELSE 0 END) > 1
+           THEN 'mixed'
+         WHEN ib.quantity_damaged > 0 THEN 'damaged'
+         WHEN ib.quantity_quarantined > 0 THEN 'quarantined'
+         WHEN ib.quantity_expired > 0 THEN 'expired'
+         WHEN ib.quantity_other_blocked > 0 THEN 'other'
          ELSE 'unclassified'
-       END AS condition
+       END AS condition,
+       CASE
+         WHEN ib.expiry_date IS NOT NULL AND ib.expiry_date < ${inventoryTodayExpression}
+           THEN json_build_object(
+             'sellable', 0, 'damaged', 0, 'quarantined', 0, 'expired', ib.quantity_remaining,
+             'other', 0, 'unclassified', 0)
+         ELSE json_build_object(
+             'sellable', GREATEST(ib.quantity_remaining - ib.quantity_blocked, 0),
+             'damaged', ib.quantity_damaged,
+             'quarantined', ib.quantity_quarantined,
+             'expired', ib.quantity_expired,
+             'other', ib.quantity_other_blocked,
+             'unclassified', ib.quantity_blocked - ib.quantity_damaged -
+               ib.quantity_quarantined - ib.quantity_expired - ib.quantity_other_blocked)
+       END AS "conditionQuantities"
      FROM inventory_batches ib
      JOIN medicines m ON m.id = ib.medicine_id
-     LEFT JOIN LATERAL (
-       SELECT ia.reason
-       FROM inventory_audits ia
-       WHERE ia.inventory_batch_id = ib.id AND ia.pharmacy_id = m.pharmacy_id
-       ORDER BY ia.created_at DESC, ia.id DESC
-       LIMIT 1
-     ) latest_audit ON true
      WHERE m.pharmacy_id = $1
        AND ib.quantity_remaining > 0
        AND (
@@ -9206,14 +10217,6 @@ app.get('/api/me/reminders', requireCustomer, async (request, response, next) =>
     next(error)
   }
 })
-
-function isValidReminderDate(value) {
-  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
-  const parsedDate = new Date(`${value}T00:00:00.000Z`)
-  return !Number.isNaN(parsedDate.getTime()) &&
-    parsedDate.toISOString().slice(0, 10) === value &&
-    value >= new Date().toISOString().slice(0, 10)
-}
 
 app.post('/api/me/reminders', requireCustomer, async (request, response, next) => {
   const medicineId = Number(request.body?.medicineId)

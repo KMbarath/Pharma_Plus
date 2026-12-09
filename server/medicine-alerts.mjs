@@ -11,7 +11,19 @@ async function rollbackTransaction(client) {
   }
 }
 
-export async function processMedicineAlerts(databasePool, availableStockExpression) {
+export async function processMedicineAlerts(databasePool, availableStockExpression, { currentDate = null } = {}) {
+  if (currentDate !== null &&
+      (typeof currentDate !== 'string' ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(currentDate) ||
+        new Date(`${currentDate}T00:00:00.000Z`).toISOString().slice(0, 10) !== currentDate)) {
+    throw new TypeError('The scheduled-job test date must be a valid YYYY-MM-DD date.')
+  }
+  const dueDateExpression = currentDate === null
+    ? "(CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date"
+    : '$1::date'
+  const nextDateExpression = currentDate === null
+    ? "(CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date"
+    : '$2::date'
   let client
   try {
     client = await databasePool.connect()
@@ -27,12 +39,13 @@ export async function processMedicineAlerts(databasePool, availableStockExpressi
        JOIN user_accounts u ON u.id = r.customer_account_id
        LEFT JOIN customer_settings cs ON cs.user_account_id = r.customer_account_id
        WHERE r.opt_in AND r.cancelled_at IS NULL
-         AND r.next_reminder_date <= CURRENT_DATE
+         AND r.next_reminder_date <= ${dueDateExpression}
          AND COALESCE(cs.refill_reminders_enabled, true)
          AND m.is_active AND p.approval_status = 'approved'
        ORDER BY r.next_reminder_date, r.id
        LIMIT 100
        FOR UPDATE OF r SKIP LOCKED`,
+      currentDate === null ? [] : [currentDate],
     )
     for (const reminder of reminders.rows) {
       const event = await client.query(
@@ -62,10 +75,10 @@ export async function processMedicineAlerts(databasePool, availableStockExpressi
       await client.query(
         `UPDATE medicine_reminders
          SET last_sent_at = now(),
-             next_reminder_date = (CURRENT_DATE + make_interval(days => interval_days)),
+             next_reminder_date = (${nextDateExpression} + make_interval(days => interval_days)),
              updated_at = now()
          WHERE id = $1`,
-        [reminder.id],
+        currentDate === null ? [reminder.id] : [reminder.id, currentDate],
       )
     }
 

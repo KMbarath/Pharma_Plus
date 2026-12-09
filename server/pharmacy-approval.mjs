@@ -26,7 +26,7 @@ export function hasCompletePharmacyVerification(verification, today = new Date()
     validDate(expiry) &&
     expiry >= today &&
     typeof verification.evidenceStorageKey === 'string' &&
-    /^[\da-f-]{36}\.bin$/i.test(verification.evidenceStorageKey) &&
+  /^pharmacy-verification\/[1-9]\d*\/[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}\.bin$/i.test(verification.evidenceStorageKey) &&
     supportedEvidenceTypes.has(verification.evidenceMimeType) &&
     Number.isInteger(evidenceSize) &&
     evidenceSize > 0 &&

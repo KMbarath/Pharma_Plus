@@ -8,7 +8,7 @@ const completeVerification = {
   licenseExpiryDate: '2035-01-01',
   authorizedPharmacistName: 'Test Pharmacist',
   authorizedPharmacistRegistration: 'PH-TEST',
-  evidenceStorageKey: '2a629a5a-3749-4cc7-9e49-aed91035bcec.bin',
+  evidenceStorageKey: 'pharmacy-verification/123/2a629a5a-3749-4cc7-9e49-aed91035bcec.bin',
   evidenceMimeType: 'application/pdf',
   evidenceFileSize: 1024,
   evidenceSha256: 'a'.repeat(64),
@@ -40,6 +40,10 @@ test('pharmacy approval requires complete current licensing and scanned private 
 
   assert.equal(hasCompletePharmacyVerification(completeVerification, '2035-01-02'), false)
   assert.equal(hasCompletePharmacyVerification({ ...completeVerification, licenseExpiryDate: '2035-02-30' }), false)
+  assert.equal(hasCompletePharmacyVerification({
+    ...completeVerification,
+    evidenceStorageKey: '2a629a5a-3749-4cc7-9e49-aed91035bcec.bin',
+  }), false)
   assert.equal(hasCompletePharmacyVerification({ ...completeVerification, evidenceStorageKey: 'https://example.test/file.pdf' }), false)
   assert.equal(hasCompletePharmacyVerification({ ...completeVerification, evidenceScanStatus: 'pending' }), false)
   assert.equal(hasCompletePharmacyVerification({ ...completeVerification, evidenceMimeType: 'text/html' }), false)

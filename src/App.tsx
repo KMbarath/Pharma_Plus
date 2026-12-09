@@ -54,18 +54,22 @@ import { Capacitor, type PluginListenerHandle } from '@capacitor/core'
 import { PushNotifications } from '@capacitor/push-notifications'
 import { customerText, supportedCustomerLocales, type CustomerLocale } from './i18n'
 import { OwnerApplicationShell } from './owner/layout/OwnerApplicationShell'
-import { OwnerDashboard } from './owner/pages/OwnerDashboard'
+import { PharmacyCommunicationSettings } from './customer/PharmacyCommunicationSettings'
 import type { OwnerDashboardAlerts, OwnerDashboardData, OwnerNavigationItem } from './owner/contracts'
 import { formatOwnerCurrency } from './owner/format'
 import './ReferenceDesign.css'
 import './owner/owner.css'
 
+const OwnerDashboard = lazy(() => import('./owner/pages/OwnerDashboard').then(({ OwnerDashboard }) => ({ default: OwnerDashboard })))
+const OwnerCustomerManagement = lazy(() => import('./owner/pages/OwnerCustomerManagement').then(({ OwnerCustomerManagement }) => ({ default: OwnerCustomerManagement })))
+const OwnerFollowups = lazy(() => import('./owner/pages/OwnerFollowups').then(({ OwnerFollowups }) => ({ default: OwnerFollowups })))
 const OwnerSalesChart = lazy(() => import('./OwnerSalesChart'))
 
 type Product = {
   id: number
   pharmacyId: number
   pharmacyName: string
+  catalogueProductId?: number | null
   name: string
   brandName: string | null
   genericName: string | null
@@ -161,6 +165,11 @@ type InventoryBatch = {
   quantityReceived: number
   quantityRemaining: number
   quantityBlocked: number
+  quantityDamaged: number
+  quantityQuarantined: number
+  quantityExpired: number
+  quantityOtherBlocked: number
+  quantityUnclassifiedBlocked: number
   sellableQuantity: number
   purchasePrice: number
   manufacturingDate: string | null
@@ -548,6 +557,56 @@ type PharmacyChoice = {
   pickupAvailable?: boolean
   deliveryAvailable?: boolean
   deliveryFee?: number | null
+}
+
+type CustomerDiscoveryLocation = {
+  userAccountId: number
+  source: 'current' | 'saved'
+  savedAddressId?: number
+  label: string
+  latitude: number | null
+  longitude: number | null
+  accuracy: number | null
+}
+
+type NearbyPharmacyRecommendation = PharmacyChoice & {
+  distanceKm: number
+  availableProductCount: number
+  successfulPurchaseCount: number
+  currentPrice: number | null
+}
+
+type BuyAgainRecommendation = {
+  medicineId: number | null
+  medicineName: string
+  pharmacyId: number
+  pharmacyName: string
+  lastPurchasedAt: string
+  currentPrice: number | null
+  pack: string | null
+  packQuantity: number | null
+  packUnit: string | null
+  imageUrl: string | null
+  prescriptionRequired: boolean
+  availableQuantity: number
+  available: boolean
+}
+
+type PharmacyRecommendations = {
+  nearby: {
+    items: NearbyPharmacyRecommendation[]
+    page: number
+    pageSize: number
+    total: number
+    hasMore: boolean
+    radiusKm: number
+  }
+  recentlyPurchased: Array<PharmacyChoice & {
+    distanceKm: number | null
+    successfulPurchaseCount: number
+    lastPurchasedAt: string
+  }>
+  buyAgain: BuyAgainRecommendation[]
 }
 
 type PublicPharmacyProfile = {
@@ -1398,8 +1457,6 @@ function useNativePushNotifications(
     const endpoint = owner ? '/api/owner/notifications' : '/api/me/notifications'
     const fetcher = owner ? ownerApiFetch : authenticatedApiFetch
     const handles: PluginListenerHandle[] = []
-    setStatus('disabled')
-    setError('')
     const setup = Promise.all([
       PushNotifications.addListener('registration', ({ value }) => {
         if (!active) return
@@ -2039,6 +2096,8 @@ const sidebarItems: OwnerNavigationItem[] = [
   { label: 'Suppliers', section: 'suppliers', icon: Users, group: 'business' },
   { label: 'Purchases', section: 'purchases', icon: PackageCheck, group: 'business' },
   { label: 'Delivery', section: 'delivery', icon: Truck, group: 'business' },
+  { label: 'Customers', section: 'customers', icon: Users, group: 'business' },
+  { label: 'Follow-ups', section: 'followups', icon: CalendarDays, group: 'clinical' },
   { label: 'Verification', section: 'verification', icon: BadgeAlert, group: 'administration' },
   { label: 'Application status', section: 'application-status', icon: ClipboardList, group: 'administration' },
   { label: 'Stock alerts', section: 'alerts', icon: BadgeAlert, group: 'clinical' },
@@ -2227,6 +2286,10 @@ function ApplicationRoutes({
   const location = useLocation()
   const previousPathname = useRef(location.pathname)
   const [accountSession, setAccountSession] = useState<AccountSession | null>(null)
+  const [discoveryLocation, setDiscoveryLocation] = useState<CustomerDiscoveryLocation | null>(null)
+  const activeDiscoveryLocation = discoveryLocation?.userAccountId === accountSession?.user.id
+    ? discoveryLocation
+    : null
   const [authReady, setAuthReady] = useState(false)
   const [authError, setAuthError] = useState('')
   const [favoriteIds, setFavoriteIds] = useState<number[]>([])
@@ -2547,6 +2610,8 @@ function ApplicationRoutes({
                 onToggleFavorite={onToggleFavorite}
                 favoritesError={favoritesError}
                 catalogError={catalogError}
+                discoveryLocation={activeDiscoveryLocation}
+                onDiscoveryLocationChange={setDiscoveryLocation}
               />
             }
           />
@@ -2558,6 +2623,9 @@ function ApplicationRoutes({
                 catalogLoading={catalogLoading}
                 catalogError={catalogError}
                 onCatalogChange={onCatalogChange}
+                session={accountSession}
+                discoveryLocation={activeDiscoveryLocation}
+                onDiscoveryLocationChange={setDiscoveryLocation}
               />
             }
           />
@@ -2703,6 +2771,7 @@ function ApplicationRoutes({
             <ProductDetailPage
               products={products}
               session={accountSession}
+              discoveryLocation={activeDiscoveryLocation}
               onAddToCart={onAddToCart}
               onToggleFavorite={onToggleFavorite}
               favoriteIds={favoriteIds}
@@ -2715,6 +2784,7 @@ function ApplicationRoutes({
             <ProductDetailPage
               products={products}
               session={accountSession}
+              discoveryLocation={activeDiscoveryLocation}
               onAddToCart={onAddToCart}
               onToggleFavorite={onToggleFavorite}
               favoriteIds={favoriteIds}
@@ -2753,6 +2823,166 @@ function ApplicationRoutes({
   )
 }
 
+function CustomerDiscoveryLocationPicker({
+  session,
+  location,
+  onChange,
+}: {
+  session: AccountSession
+  location: CustomerDiscoveryLocation | null
+  onChange: (value: CustomerDiscoveryLocation | null) => void
+}) {
+  const navigate = useNavigate()
+  const [addresses, setAddresses] = useState<CustomerAddress[]>([])
+  const [addressesLoading, setAddressesLoading] = useState(true)
+  const [locating, setLocating] = useState(false)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    let cancelled = false
+    void authenticatedApiFetch('/api/me/addresses', session.token)
+      .then(async (response) => {
+        const result = await response.json() as { addresses?: CustomerAddress[]; error?: string }
+        if (!response.ok || !Array.isArray(result.addresses)) {
+          throw new Error(result.error || 'Could not load saved addresses.')
+        }
+        if (!cancelled) {
+          setAddresses(result.addresses)
+          setError('')
+        }
+      })
+      .catch((requestError: unknown) => {
+        if (!cancelled) {
+          setError(requestError instanceof Error ? requestError.message : 'Could not load saved addresses.')
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setAddressesLoading(false)
+      })
+    return () => { cancelled = true }
+  }, [session.token])
+
+  const useCurrentLocation = () => {
+    setError('')
+    if (!navigator.geolocation) {
+      setError('Location access is unavailable in this browser. Choose a saved address or browse by pharmacy name and city.')
+      return
+    }
+
+    setLocating(true)
+    navigator.geolocation.getCurrentPosition(
+      (position) => {
+        const { latitude, longitude, accuracy } = position.coords
+        if (
+          !Number.isFinite(latitude) || !Number.isFinite(longitude) ||
+          latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180
+        ) {
+          setError('The location returned by your device is invalid. Choose a saved address or try again.')
+          setLocating(false)
+          return
+        }
+        onChange({
+          userAccountId: session.user.id,
+          source: 'current',
+          label: 'Current location',
+          latitude,
+          longitude,
+          accuracy: Number.isFinite(accuracy) && accuracy > 0 ? accuracy : null,
+        })
+        setLocating(false)
+      },
+      (locationError) => {
+        setError(geolocationErrorMessage(locationError))
+        setLocating(false)
+      },
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 },
+    )
+  }
+
+  const selectSavedAddress = (addressId: string) => {
+    const address = addresses.find((item) => String(item.id) === addressId)
+    if (!address) {
+      onChange(null)
+      return
+    }
+    const label = [address.label, address.city, address.state].filter(Boolean).join(' · ')
+    onChange({
+      userAccountId: session.user.id,
+      source: 'saved',
+      savedAddressId: address.id,
+      label: label || 'Saved address',
+      latitude: address.latitude,
+      longitude: address.longitude,
+      accuracy: null,
+    })
+    setError('')
+  }
+
+  return (
+    <section className="c01-location-panel" aria-label="Pharmacy discovery location">
+      <div className="c01-location-summary">
+        <span className="c01-location-icon"><MapPin className="icon" aria-hidden="true" /></span>
+        <div>
+          <strong>{location?.label ?? 'Choose a location'}</strong>
+          <small>
+            {location?.latitude !== null && location?.latitude !== undefined
+              ? location.source === 'current'
+                ? 'Used for this search only'
+                : 'Using saved address coordinates'
+              : location?.source === 'saved'
+                ? 'This address has no saved coordinates'
+                : 'Use current location or choose a saved address'}
+          </small>
+        </div>
+      </div>
+      <div className="c01-location-actions">
+        <button type="button" className="c01-location-primary" onClick={useCurrentLocation} disabled={locating}>
+          {locating ? 'Locating…' : location?.source === 'current' ? 'Refresh location' : 'Use current location'}
+        </button>
+        <label className="c01-address-select">
+          <span className="visually-hidden">Choose a saved address</span>
+          <select
+            value={location?.source === 'saved' && location.savedAddressId ? String(location.savedAddressId) : ''}
+            onChange={(event) => selectSavedAddress(event.target.value)}
+            disabled={addressesLoading || addresses.length === 0}
+          >
+            <option value="">{addressesLoading ? 'Loading addresses…' : 'Saved address'}</option>
+            {addresses.map((address) => (
+              <option key={address.id} value={address.id}>
+                {[address.label, address.city].filter(Boolean).join(' · ') || 'Saved address'}
+                {address.latitude === null || address.longitude === null ? ' (no coordinates)' : ''}
+              </option>
+            ))}
+          </select>
+        </label>
+        {location && (
+          <button type="button" className="c01-location-clear" onClick={() => onChange(null)}>
+            Clear
+          </button>
+        )}
+        <button type="button" className="c01-location-manage" onClick={() => navigate('/profile/addresses')}>
+          Manage addresses
+        </button>
+      </div>
+      {location?.accuracy !== null && location?.accuracy !== undefined && (
+        <small className="c01-location-accuracy">
+          Device accuracy about {Math.round(location.accuracy)} m; pharmacy distances are straight-line estimates.
+        </small>
+      )}
+      {location?.source === 'current' && (
+        <small className="c01-location-privacy">Your current coordinates are used for discovery and are not saved to your profile.</small>
+      )}
+      {error && <p className="c01-location-error" role="status">{error}</p>}
+      {!error && location?.source === 'saved' &&
+        (location.latitude === null || location.longitude === null) && (
+          <p className="c01-location-hint" role="status">
+            Nearby distance requires saved coordinates. You can still browse pharmacies by name or city.
+          </p>
+        )}
+    </section>
+  )
+}
+
 function CustomerHomePage({
   session,
   categories,
@@ -2768,6 +2998,8 @@ function CustomerHomePage({
   onToggleFavorite,
   favoritesError,
   catalogError,
+  discoveryLocation,
+  onDiscoveryLocationChange,
 }: {
   session: AccountSession
   categories: Array<{ name: string; icon: string }>
@@ -2783,6 +3015,8 @@ function CustomerHomePage({
   onToggleFavorite: (productId: number) => Promise<boolean>
   favoritesError: string
   catalogError: string
+  discoveryLocation: CustomerDiscoveryLocation | null
+  onDiscoveryLocationChange: (value: CustomerDiscoveryLocation | null) => void
 }) {
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
@@ -2793,6 +3027,10 @@ function CustomerHomePage({
     session.token,
     authenticatedApiFetch,
   )
+  const [recommendations, setRecommendations] = useState<PharmacyRecommendations | null>(null)
+  const [recommendationsLoading, setRecommendationsLoading] = useState(true)
+  const [recommendationsError, setRecommendationsError] = useState('')
+  const [recommendationsRetry, setRecommendationsRetry] = useState(0)
   const normalizedQuery = query.trim().toLowerCase()
   const filteredProducts = products.filter((product) => {
     const matchesPharmacy = !selectedPharmacyId || product.pharmacyId === Number(selectedPharmacyId)
@@ -2804,10 +3042,54 @@ function CustomerHomePage({
     `${pharmacy.name} ${pharmacy.city ?? ''} ${pharmacy.state ?? ''}`.toLowerCase().includes(normalizedQuery),
   )
   const visiblePharmacies = pharmacyOptions.slice(0, 2)
+  const discoveryLatitude = discoveryLocation?.latitude
+  const discoveryLongitude = discoveryLocation?.longitude
+  const hasDiscoveryCoordinates = typeof discoveryLatitude === 'number' && typeof discoveryLongitude === 'number'
+  const nearbyPharmacies = recommendations?.nearby.items ?? []
+  const alreadyShownPharmacyIds = new Set(
+    hasDiscoveryCoordinates
+      ? nearbyPharmacies.map((item) => item.id)
+      : visiblePharmacies.map((item) => item.id),
+  )
+  const recentlyPurchasedPharmacies = (recommendations?.recentlyPurchased ?? [])
+    .filter((pharmacy) => !alreadyShownPharmacyIds.has(pharmacy.id))
+    .slice(0, 3)
+  const buyAgainItems = (recommendations?.buyAgain ?? []).slice(0, 4)
 
   useEffect(() => {
     if (searchParams.get('focus') === 'search') searchInputRef.current?.focus()
   }, [searchParams])
+
+  useEffect(() => {
+    let cancelled = false
+    const requestBody = hasDiscoveryCoordinates
+      ? { latitude: discoveryLatitude, longitude: discoveryLongitude, pageSize: 6 }
+      : { pageSize: 6 }
+    // oxlint-disable-next-line react/set-state-in-effect
+    setRecommendationsLoading(true)
+    setRecommendationsError('')
+    void authenticatedApiFetch('/api/me/pharmacy-recommendations', session.token, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(requestBody),
+    })
+      .then(async (response) => {
+        const result = await response.json() as PharmacyRecommendations & { error?: string }
+        if (!response.ok) throw new Error(result.error || 'Could not load pharmacy recommendations.')
+        if (!cancelled) setRecommendations(result)
+      })
+      .catch((requestError: unknown) => {
+        if (!cancelled) {
+          setRecommendationsError(requestError instanceof Error
+            ? requestError.message
+            : 'Could not load pharmacy recommendations.')
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setRecommendationsLoading(false)
+      })
+    return () => { cancelled = true }
+  }, [discoveryLatitude, discoveryLocation, discoveryLongitude, hasDiscoveryCoordinates, recommendationsRetry, session.token])
 
   const browsePharmacy = (pharmacyId: number) => {
     onSelectPharmacy(String(pharmacyId))
@@ -2859,6 +3141,20 @@ function CustomerHomePage({
         <span aria-hidden="true"><Store className="icon" /></span>
       </section>
 
+      <CustomerDiscoveryLocationPicker
+        session={session}
+        location={discoveryLocation}
+        onChange={onDiscoveryLocationChange}
+      />
+      {recommendationsError && (
+        <div className="c01-catalog-error" role="alert">
+          <p>{recommendationsError}</p>
+          <button type="button" onClick={() => setRecommendationsRetry((value) => value + 1)} disabled={recommendationsLoading}>
+            Retry
+          </button>
+        </div>
+      )}
+
       <section className="section-block c01-section">
         <div className="section-header">
           <h3>Shop by category</h3>
@@ -2885,36 +3181,127 @@ function CustomerHomePage({
         ) : <p className="c01-empty-state">{catalogLoading ? 'Loading categories…' : 'No categories are available right now.'}</p>}
       </section>
 
-      <section className="section-block c01-section" id="c01-pharmacies">
-        <div className="section-header">
-          <h3>Approved pharmacies</h3>
-          {pharmacyOptions.length > 2 && (
-            <button type="button" onClick={() => navigate('/pharmacies')}>See all ›</button>
+      {hasDiscoveryCoordinates ? (
+        <section className="section-block c01-section" id="c01-pharmacies">
+          <div className="section-header">
+            <h3>Nearby pharmacies</h3>
+            <button type="button" onClick={() => navigate('/pharmacies')}>Explore ›</button>
+          </div>
+          {recommendationsLoading && <p className="c01-empty-state" role="status">Finding available pharmacies within 5 km…</p>}
+          {!recommendationsLoading && nearbyPharmacies.length > 0 ? (
+            <div className="c01-pharmacy-list">
+              {nearbyPharmacies.slice(0, 3).map((pharmacy) => (
+                <article className="c01-nearby-card" key={pharmacy.id}>
+                  <span className="c01-pharmacy-icon"><Store className="icon" aria-hidden="true" /></span>
+                  <div className="c01-pharmacy-copy">
+                    <strong>{pharmacy.name}</strong>
+                    <small>{[pharmacy.city, pharmacy.state].filter(Boolean).join(', ') || 'Approved pharmacy'}</small>
+                    <small>{pharmacy.distanceKm.toFixed(1)} km straight-line · {pharmacy.availableProductCount} available products</small>
+                    <small>{[
+                      pharmacy.deliveryAvailable ? 'Delivery' : '',
+                      pharmacy.pickupAvailable ? 'Pickup' : '',
+                    ].filter(Boolean).join(' · ') || 'No online fulfillment listed'}</small>
+                  </div>
+                  <button type="button" className="c01-nearby-action" onClick={() => navigate(`/pharmacies/${pharmacy.id}`)}>
+                    View
+                  </button>
+                </article>
+              ))}
+            </div>
+          ) : !recommendationsLoading && !recommendationsError ? (
+            <p className="c01-empty-state">No pharmacies with available products are within 5 km. The search radius has not been expanded.</p>
+          ) : null}
+          <p className="c01-location-hint">Distances are straight-line estimates from {discoveryLocation?.label ?? 'your selected location'}; service areas may differ.</p>
+          {recommendations?.nearby.hasMore && (
+            <button type="button" className="c01-clear-pharmacy" onClick={() => navigate('/pharmacies')}>
+              See all nearby pharmacies
+            </button>
           )}
-        </div>
-        {visiblePharmacies.length > 0 ? (
+        </section>
+      ) : (
+        <section className="section-block c01-section" id="c01-pharmacies">
+          <div className="section-header">
+            <h3>Approved pharmacies</h3>
+            {pharmacyOptions.length > 2 && (
+              <button type="button" onClick={() => navigate('/pharmacies')}>See all ›</button>
+            )}
+          </div>
+          {visiblePharmacies.length > 0 ? (
+            <div className="c01-pharmacy-list">
+              {visiblePharmacies.map((pharmacy) => (
+                <button
+                  type="button"
+                  key={pharmacy.id}
+                  className={selectedPharmacyId === String(pharmacy.id) ? 'c01-pharmacy-card selected' : 'c01-pharmacy-card'}
+                  onClick={() => browsePharmacy(pharmacy.id)}
+                >
+                  <span className="c01-pharmacy-icon"><Store className="icon" aria-hidden="true" /></span>
+                  <span className="c01-pharmacy-copy">
+                    <strong>{pharmacy.name}</strong>
+                    <small>{[pharmacy.city, pharmacy.state].filter(Boolean).join(', ') || 'Approved pharmacy'}</small>
+                  </span>
+                  <span className="c01-approved-badge">Approved</span>
+                </button>
+              ))}
+            </div>
+          ) : <p className="c01-empty-state">{catalogLoading ? 'Loading approved pharmacies…' : pharmacies.length ? 'No approved pharmacies match your search.' : 'No approved pharmacies are available yet.'}</p>}
+          {selectedPharmacyId && (
+            <button type="button" className="c01-clear-pharmacy" onClick={() => onSelectPharmacy('')}>Browse all pharmacies</button>
+          )}
+        </section>
+      )}
+
+      {recentlyPurchasedPharmacies.length > 0 && (
+        <section className="section-block c01-section">
+          <div className="section-header"><h3>Recently purchased</h3></div>
           <div className="c01-pharmacy-list">
-            {visiblePharmacies.map((pharmacy) => (
-              <button
-                type="button"
-                key={pharmacy.id}
-                className={selectedPharmacyId === String(pharmacy.id) ? 'c01-pharmacy-card selected' : 'c01-pharmacy-card'}
-                onClick={() => browsePharmacy(pharmacy.id)}
-              >
+            {recentlyPurchasedPharmacies.map((pharmacy) => (
+              <article className="c01-nearby-card" key={pharmacy.id}>
                 <span className="c01-pharmacy-icon"><Store className="icon" aria-hidden="true" /></span>
-                <span className="c01-pharmacy-copy">
+                <div className="c01-pharmacy-copy">
                   <strong>{pharmacy.name}</strong>
                   <small>{[pharmacy.city, pharmacy.state].filter(Boolean).join(', ') || 'Approved pharmacy'}</small>
-                </span>
-                <span className="c01-approved-badge">Approved</span>
-              </button>
+                  <small>{pharmacy.successfulPurchaseCount} successful purchase{pharmacy.successfulPurchaseCount === 1 ? '' : 's'}</small>
+                </div>
+                <button type="button" className="c01-nearby-action" onClick={() => navigate(`/pharmacies/${pharmacy.id}`)}>
+                  View
+                </button>
+              </article>
             ))}
           </div>
-        ) : <p className="c01-empty-state">{catalogLoading ? 'Loading approved pharmacies…' : pharmacies.length ? 'No approved pharmacies match your search.' : 'No approved pharmacies are available yet.'}</p>}
-        {selectedPharmacyId && (
-          <button type="button" className="c01-clear-pharmacy" onClick={() => onSelectPharmacy('')}>Browse all pharmacies</button>
-        )}
-      </section>
+        </section>
+      )}
+
+      {buyAgainItems.length > 0 && (
+        <section className="section-block c01-section">
+          <div className="section-header"><h3>Buy again</h3></div>
+          <div className="c01-buy-again-grid">
+            {buyAgainItems.map((item, index) => (
+              <article className="c01-buy-again-card" key={`${item.medicineId ?? item.medicineName}-${item.pharmacyId}-${index}`}>
+                <div className="c01-buy-again-image">
+                  {item.imageUrl
+                    ? <img src={item.imageUrl} alt="" loading="lazy" onError={(event) => { event.currentTarget.hidden = true }} />
+                    : <Pill className="icon" aria-hidden="true" />}
+                </div>
+                <strong>{item.medicineName}</strong>
+                <small>{item.pharmacyName}</small>
+                <small>{item.pack || [item.packQuantity, item.packUnit].filter(Boolean).join(' ') || 'Pack configuration unavailable'}</small>
+                <div className="c01-buy-again-meta">
+                  {item.available && item.currentPrice !== null
+                    ? <strong>₹{item.currentPrice.toLocaleString('en-IN')}</strong>
+                    : <span>Unavailable</span>}
+                  {item.prescriptionRequired && <span>Prescription required</span>}
+                </div>
+                {item.available
+                  ? <button type="button" className="c01-view-product" disabled={!item.medicineId} onClick={() => {
+                    if (item.medicineId) navigate(`/product/${item.medicineId}`)
+                  }}>View medicine</button>
+                  : <button type="button" className="c01-view-product" disabled>Currently unavailable</button>}
+              </article>
+            ))}
+          </div>
+        </section>
+      )}
 
       <section className="section-block c01-section" id="c01-products">
         <div className="section-header">
@@ -2993,7 +3380,7 @@ function pharmacyDistanceKm(origin: PharmacyCoordinates | null, pharmacy: Pharma
     Math.sin(longitudeDelta / 2) ** 2
   const a = Math.min(1, Math.max(0, haversine))
   const distance = 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))
-  return Number.isFinite(distance) ? Math.round(distance * 10) / 10 : null
+  return Number.isFinite(distance) ? distance : null
 }
 
 function CustomerPharmacyDirectoryPage({
@@ -3001,19 +3388,35 @@ function CustomerPharmacyDirectoryPage({
   catalogLoading,
   catalogError,
   onCatalogChange,
+  session,
+  discoveryLocation,
+  onDiscoveryLocationChange,
 }: {
   pharmacies: PharmacyChoice[]
   catalogLoading: boolean
   catalogError: string
   onCatalogChange: () => void
+  session: AccountSession
+  discoveryLocation: CustomerDiscoveryLocation | null
+  onDiscoveryLocationChange: (value: CustomerDiscoveryLocation | null) => void
 }) {
   const navigate = useNavigate()
   const [query, setQuery] = useState('')
   const [availabilityFilter, setAvailabilityFilter] = useState<'all' | 'delivery' | 'pickup'>('all')
-  const [origin, setOrigin] = useState<PharmacyCoordinates | null>(null)
-  const [locationError, setLocationError] = useState('')
-  const [locationLoading, setLocationLoading] = useState(false)
+  const [nearbyPage, setNearbyPage] = useState(1)
+  const [recommendations, setRecommendations] = useState<PharmacyRecommendations | null>(null)
+  const [nearbyLoading, setNearbyLoading] = useState(false)
+  const [nearbyError, setNearbyError] = useState('')
   const normalizedQuery = query.trim().toLowerCase()
+  const locationLatitude = discoveryLocation?.latitude
+  const locationLongitude = discoveryLocation?.longitude
+  const origin = useMemo<PharmacyCoordinates | null>(() => {
+    if (typeof locationLatitude !== 'number' || typeof locationLongitude !== 'number') return null
+    return { latitude: locationLatitude, longitude: locationLongitude }
+  }, [locationLatitude, locationLongitude])
+  const hasDiscoveryCoordinates = origin !== null
+  const nearbyPharmacies = recommendations?.nearby.items ?? []
+  const nearbyIds = new Set(nearbyPharmacies.map((pharmacy) => pharmacy.id))
   const visiblePharmacies = pharmacies.filter((pharmacy) => {
     const matchesSearch = `${pharmacy.name} ${pharmacy.address ?? ''} ${pharmacy.city ?? ''} ${pharmacy.state ?? ''}`
       .toLowerCase()
@@ -3021,48 +3424,41 @@ function CustomerPharmacyDirectoryPage({
     const matchesAvailability = availabilityFilter === 'all' ||
       (availabilityFilter === 'delivery' && pharmacy.deliveryAvailable === true) ||
       (availabilityFilter === 'pickup' && pharmacy.pickupAvailable === true)
-    return matchesSearch && matchesAvailability
+    return matchesSearch && matchesAvailability && (!hasDiscoveryCoordinates || !nearbyIds.has(pharmacy.id))
   })
 
-  const requestLocation = () => {
-    if (!navigator.geolocation) {
-      setLocationError('Location is not available in this browser. Distance is unavailable.')
-      return
+  useEffect(() => {
+    let cancelled = false
+    // oxlint-disable-next-line react/set-state-in-effect
+    setNearbyLoading(true)
+    setNearbyError('')
+    const body = {
+      ...(hasDiscoveryCoordinates && origin ? origin : {}),
+      page: nearbyPage,
+      pageSize: 6,
+      search: query.trim(),
+      ...(availabilityFilter === 'all' ? {} : { fulfillmentMethod: availabilityFilter }),
     }
-    setLocationLoading(true)
-    setLocationError('')
-    navigator.geolocation.getCurrentPosition(
-      (position) => {
-        const coordinates = {
-          latitude: position.coords.latitude,
-          longitude: position.coords.longitude,
+    void authenticatedApiFetch('/api/me/pharmacy-recommendations', session.token, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+      .then(async (response) => {
+        const result = await response.json() as PharmacyRecommendations & { error?: string }
+        if (!response.ok) throw new Error(result.error || 'Could not load nearby pharmacies.')
+        if (!cancelled) setRecommendations(result)
+      })
+      .catch((requestError: unknown) => {
+        if (!cancelled) {
+          setNearbyError(requestError instanceof Error ? requestError.message : 'Could not load nearby pharmacies.')
         }
-        if (
-          !Number.isFinite(coordinates.latitude) ||
-          !Number.isFinite(coordinates.longitude) ||
-          coordinates.latitude < -90 ||
-          coordinates.latitude > 90 ||
-          coordinates.longitude < -180 ||
-          coordinates.longitude > 180
-        ) {
-          setOrigin(null)
-          setLocationError('Current location could not be determined. Distance is unavailable.')
-          setLocationLoading(false)
-          return
-        }
-        setOrigin(coordinates)
-        setLocationLoading(false)
-      },
-      (error) => {
-        setOrigin(null)
-        setLocationError(error.code === error.PERMISSION_DENIED
-          ? 'Location permission was denied. Distance is unavailable.'
-          : 'Current location could not be determined. Distance is unavailable.')
-        setLocationLoading(false)
-      },
-      { enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 },
-    )
-  }
+      })
+      .finally(() => {
+        if (!cancelled) setNearbyLoading(false)
+      })
+    return () => { cancelled = true }
+  }, [availabilityFilter, discoveryLocation, hasDiscoveryCoordinates, nearbyPage, origin, query, session.token])
 
   return (
     <motion.div initial={{ opacity: 0, y: 18 }} animate={{ opacity: 1, y: 0 }} className="screen customer-screen c02-directory-screen">
@@ -3076,10 +3472,19 @@ function CustomerPharmacyDirectoryPage({
             type="search"
             placeholder="Search pharmacy name"
             value={query}
-            onChange={(event) => setQuery(event.target.value)}
+            onChange={(event) => {
+              setQuery(event.target.value)
+              setNearbyPage(1)
+            }}
           />
         </label>
       </header>
+
+      <CustomerDiscoveryLocationPicker
+        session={session}
+        location={discoveryLocation}
+        onChange={onDiscoveryLocationChange}
+      />
 
       <div className="c02-availability-filters" role="group" aria-label="Filter by fulfillment availability">
         {([
@@ -3092,12 +3497,71 @@ function CustomerPharmacyDirectoryPage({
             type="button"
             className={availabilityFilter === value ? 'active' : ''}
             aria-pressed={availabilityFilter === value}
-            onClick={() => setAvailabilityFilter(value)}
+            onClick={() => {
+              setAvailabilityFilter(value)
+              setNearbyPage(1)
+            }}
           >
             {label}
           </button>
         ))}
       </div>
+
+      {hasDiscoveryCoordinates && (
+        <section className="c02-nearby-section" aria-labelledby="c02-nearby-title">
+          <div className="section-header">
+            <h2 id="c02-nearby-title">Nearby · 5 km</h2>
+            <span>{recommendations?.nearby.total ?? 0}</span>
+          </div>
+          {nearbyLoading && <p className="c02-loading" role="status">Finding eligible pharmacies…</p>}
+          {nearbyError && <p className="c02-error" role="alert">{nearbyError}</p>}
+          {!nearbyLoading && !nearbyError && nearbyPharmacies.length === 0 && (
+            <p className="c02-empty-state">No approved pharmacies with available products match this location and filter within 5 km.</p>
+          )}
+          <div className="c02-pharmacy-list">
+            {nearbyPharmacies.map((pharmacy) => (
+              <article key={pharmacy.id} className="c02-pharmacy-card">
+                <div className="c02-pharmacy-art" aria-hidden="true"><Store className="icon" /></div>
+                <div className="c02-pharmacy-heading">
+                  <h2>{pharmacy.name}</h2>
+                  <span className="c02-approved-badge">Approved</span>
+                </div>
+                <p className="c02-pharmacy-details">
+                  {[pharmacy.address, [pharmacy.city, pharmacy.state].filter(Boolean).join(', ')].filter(Boolean).join(' · ') || 'Business location not provided'}
+                  <span aria-hidden="true"> · </span>
+                  {[
+                    pharmacy.deliveryAvailable ? 'Delivery' : '',
+                    pharmacy.pickupAvailable ? 'Pickup' : '',
+                  ].filter(Boolean).join(' & ') || 'No online fulfillment listed'}
+                </p>
+                <div className="c02-pharmacy-actions">
+                  <p>{pharmacy.distanceKm.toFixed(1)} km straight-line · {pharmacy.availableProductCount} available products</p>
+                  <button
+                    type="button"
+                    onClick={() => navigate(`/pharmacies/${pharmacy.id}`, { state: { origin } })}
+                  >
+                    View pharmacy
+                  </button>
+                </div>
+              </article>
+            ))}
+          </div>
+          {(nearbyPage > 1 || recommendations?.nearby.hasMore) && (
+            <nav className="c02-pagination" aria-label="Nearby pharmacy pages">
+              <button type="button" disabled={nearbyPage <= 1 || nearbyLoading} onClick={() => setNearbyPage((page) => page - 1)}>
+                Previous
+              </button>
+              <span>Page {nearbyPage}</span>
+              <button type="button" disabled={!recommendations?.nearby.hasMore || nearbyLoading} onClick={() => setNearbyPage((page) => page + 1)}>
+                Next
+              </button>
+            </nav>
+          )}
+          <p className="c02-distance-note">
+            Straight-line distance from {discoveryLocation?.label ?? 'selected location'}; actual delivery areas may differ.
+          </p>
+        </section>
+      )}
 
       {catalogError && (
         <div className="c02-error" role="alert">
@@ -3152,21 +3616,6 @@ function CustomerPharmacyDirectoryPage({
               : 'No approved pharmacies are available yet.'}
         </p>
       )}
-
-      <aside className="c02-distance-note">
-        <MapPin className="icon" aria-hidden="true" />
-        <p>
-          {locationError && `${locationError} `}
-          Distance is approximate, not route distance or a delivery-radius filter.
-        </p>
-        {origin ? (
-          <button type="button" onClick={() => { setOrigin(null); setLocationError('') }}>Clear location</button>
-        ) : (
-          <button type="button" onClick={requestLocation} disabled={locationLoading}>
-            {locationLoading ? 'Checking…' : 'Use my location'}
-          </button>
-        )}
-      </aside>
 
       <CustomerBottomNav />
     </motion.div>
@@ -3854,7 +4303,8 @@ function CustomerMedicineEnquiriesPage({
   }, [session.token])
 
   useEffect(() => {
-    void loadEnquiries()
+    const timer = window.setTimeout(() => { void loadEnquiries() }, 0)
+    return () => window.clearTimeout(timer)
   }, [loadEnquiries])
 
   const filters = [
@@ -7478,6 +7928,7 @@ function CustomerAccountHubPage({
     { title: 'Family profiles', description: 'Manage linked personal profiles', path: '/profile/family', icon: Users },
     { title: 'Favorites', description: 'Saved medicine listings', path: '/favorites', icon: Heart },
     { title: 'Reminders & stock alerts', description: 'Manage your opt-ins', path: '/profile/reminders', icon: BellRing },
+    { title: 'Pharmacy communication', description: 'Manage consent and contact methods', path: '/profile/communications', icon: MessageCircle },
     { title: 'Preferences', description: 'Language, theme, text size', path: '/profile/preferences', icon: SlidersHorizontal },
   ]
   const initials = displayName.trim().split(/\s+/).slice(0, 2).map((part) => part.charAt(0)).join('').toUpperCase() || 'U'
@@ -7539,6 +7990,7 @@ function CustomerProfilePage({
     family: 'Family profiles',
     reminders: 'Reminders and stock alerts',
     preferences: 'Profile & preferences',
+    communications: 'Pharmacy communication',
   }
   const photoInput = useRef<HTMLInputElement>(null)
   const [profile, setProfile] = useState<CustomerProfile | null>(null)
@@ -7585,7 +8037,7 @@ function CustomerProfilePage({
   const currentLanguageName = supportedCustomerLocales.find((locale) => locale.code === settingsForm.language)?.name
     ?? supportedCustomerLocales[0].name
   const hasPresetTextScale = customerTextScaleOptions.some((option) => option.value === settingsForm.textScale)
-  const profileSections = ['edit', 'addresses', 'family', 'reminders', 'preferences']
+  const profileSections = ['edit', 'addresses', 'family', 'reminders', 'preferences', 'communications']
 
   const applyProfile = (nextProfile: CustomerProfile) => {
     setProfile(nextProfile)
@@ -8496,6 +8948,7 @@ function CustomerProfilePage({
               <span>Reminders do not replace medical advice. Alerts appear in the in-app inbox; native push delivery is not configured.</span>
             </p>
           </section>}
+          {section === 'communications' && <PharmacyCommunicationSettings token={session.token} />}
           {section === 'addresses' && <section className={`profile-edit-card c27-addresses-card${addressMode === 'add' ? ' c31-address-form-card' : ''}`}>
             {addressMode !== 'add' && (
               <>
@@ -8974,6 +9427,7 @@ function CustomerProfilePage({
 function ProductDetailPage({
   products,
   session,
+  discoveryLocation,
   onAddToCart,
   onToggleFavorite,
   favoriteIds,
@@ -8983,6 +9437,7 @@ function ProductDetailPage({
 }: {
   products: Product[]
   session: AccountSession
+  discoveryLocation: CustomerDiscoveryLocation | null
   onAddToCart: (product: Product, quantity: number) => boolean
   onToggleFavorite: (productId: number) => Promise<boolean>
   favoriteIds: number[]
@@ -9024,6 +9479,10 @@ function ProductDetailPage({
   const [refillSaving, setRefillSaving] = useState(false)
   const [refillMessage, setRefillMessage] = useState('')
   const [today] = useState(() => new Date().toISOString().slice(0, 10))
+  const [medicineRecommendations, setMedicineRecommendations] = useState<PharmacyRecommendations | null>(null)
+  const [medicineRecommendationsLoading, setMedicineRecommendationsLoading] = useState(false)
+  const [medicineRecommendationsError, setMedicineRecommendationsError] = useState('')
+  const [medicineRecommendationsRetry, setMedicineRecommendationsRetry] = useState(0)
 
   useEffect(() => {
     let cancelled = false
@@ -9107,6 +9566,58 @@ function ProductDetailPage({
     void loadReviews()
     return () => { cancelled = true }
   }, [productId, reviewRefresh, reviewsOnly, session.token])
+
+  useEffect(() => {
+    let cancelled = false
+    if (!product?.catalogueProductId) {
+      // oxlint-disable-next-line react/set-state-in-effect
+      setMedicineRecommendations(null)
+      // oxlint-disable-next-line react/set-state-in-effect
+      setMedicineRecommendationsLoading(false)
+      // oxlint-disable-next-line react/set-state-in-effect
+      setMedicineRecommendationsError('')
+      return () => { cancelled = true }
+    }
+    // oxlint-disable-next-line react/set-state-in-effect
+    setMedicineRecommendationsLoading(true)
+    // oxlint-disable-next-line react/set-state-in-effect
+    setMedicineRecommendationsError('')
+    const body: {
+      catalogueProductId: number
+      pageSize: number
+      latitude?: number
+      longitude?: number
+    } = {
+      catalogueProductId: product.catalogueProductId,
+      pageSize: 6,
+    }
+    if (discoveryLocation && typeof discoveryLocation.latitude === 'number' &&
+        typeof discoveryLocation.longitude === 'number') {
+      body.latitude = discoveryLocation.latitude
+      body.longitude = discoveryLocation.longitude
+    }
+    void authenticatedApiFetch('/api/me/pharmacy-recommendations', session.token, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+      .then(async (response) => {
+        const result = await response.json() as PharmacyRecommendations & { error?: string }
+        if (!response.ok) throw new Error(result.error || 'Could not load pharmacies for this medicine.')
+        if (!cancelled) setMedicineRecommendations(result)
+      })
+      .catch((requestError: unknown) => {
+        if (!cancelled) {
+          setMedicineRecommendationsError(requestError instanceof Error
+            ? requestError.message
+            : 'Could not load pharmacies for this medicine.')
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setMedicineRecommendationsLoading(false)
+      })
+    return () => { cancelled = true }
+  }, [discoveryLocation, medicineRecommendationsRetry, product?.catalogueProductId, session.token])
 
   const submitReview = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -9485,6 +9996,65 @@ function ProductDetailPage({
             {product.warnings?.map((warning) => <p className="compare-location-notice" key={warning} role="note">{warning}</p>)}
             {cartActionError && <p className="owner-form-error" role="alert">{cartActionError}</p>}
             {favoritesError && <p className="owner-form-error" role="alert">{favoritesError}</p>}
+            <section className="c07-medicine-recommendations" aria-label="Pharmacies for this medicine">
+              <div className="section-header compact">
+                <h3>Pharmacies with this medicine</h3>
+                {discoveryLocation && <small>Within 5 km</small>}
+              </div>
+              {medicineRecommendationsLoading ? (
+                <p className="c07-recommendation-status" role="status">Checking approved pharmacy stock…</p>
+              ) : medicineRecommendationsError ? (
+                <div className="c07-recommendation-error" role="alert">
+                  <p>{medicineRecommendationsError}</p>
+                  <button type="button" onClick={() => setMedicineRecommendationsRetry((value) => value + 1)}>Try again</button>
+                </div>
+              ) : !product.catalogueProductId ? (
+                <p className="c07-recommendation-status">Exact pharmacy matching is available for approved catalogue variants.</p>
+              ) : medicineRecommendations ? (
+                <>
+                  {medicineRecommendations.nearby.items.length > 0 ? (
+                    <div className="c07-recommendation-list">
+                      {medicineRecommendations.nearby.items.map((pharmacy) => (
+                        <button type="button" className="c07-recommendation-card" key={pharmacy.id} onClick={() => navigate(`/pharmacies/${pharmacy.id}`)}>
+                          <span className="c07-recommendation-icon"><Store className="icon" /></span>
+                          <span className="c07-recommendation-copy">
+                            <strong>{pharmacy.name}</strong>
+                            <small>
+                              {pharmacy.distanceKm !== null ? `${pharmacy.distanceKm.toFixed(2)} km` : 'Distance unavailable'}
+                              {' · '}₹{pharmacy.currentPrice?.toLocaleString('en-IN') ?? 'Price unavailable'}
+                            </small>
+                            <small>
+                              {pharmacy.pickupAvailable ? 'Pickup available' : 'Pickup unavailable'}
+                              {' · '}
+                              {pharmacy.deliveryAvailable ? 'Delivery available' : 'Delivery unavailable'}
+                            </small>
+                          </span>
+                          <ArrowUpRight className="icon" aria-hidden="true" />
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="c07-recommendation-status">No approved pharmacy with sellable stock was found near your location.</p>
+                  )}
+                  {medicineRecommendations.recentlyPurchased.length > 0 && (
+                    <div className="c07-recent-recommendations">
+                      <h4>Previously purchased</h4>
+                      {medicineRecommendations.recentlyPurchased.map((pharmacy) => (
+                        <button type="button" className="c07-recommendation-card" key={`recent-${pharmacy.id}`} onClick={() => navigate(`/pharmacies/${pharmacy.id}`)}>
+                          <span className="c07-recommendation-copy">
+                            <strong>{pharmacy.name}</strong>
+                            <small>{pharmacy.distanceKm !== null ? `${pharmacy.distanceKm.toFixed(2)} km away` : 'Outside the current radius'}</small>
+                          </span>
+                          <ArrowUpRight className="icon" aria-hidden="true" />
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </>
+              ) : (
+                <p className="c07-recommendation-status">No exact catalogue variant is associated with this medicine.</p>
+              )}
+            </section>
             <div className="description-block">
               <div className="section-header compact"><h3>Description</h3></div>
               <p>{product.description || 'Product information has not been added yet.'}</p>
@@ -12306,7 +12876,10 @@ function AdminMedicineCatalogueScreen({ session }: { session: AccountSession }) 
     }
   }, [loadProducts, loadSourceStatus, loadTaxonomy, requestStatus, session, tab])
 
-  useEffect(() => { void reload() }, [reload])
+  useEffect(() => {
+    const timer = window.setTimeout(() => { void reload() }, 0)
+    return () => window.clearTimeout(timer)
+  }, [reload])
 
   const updateProductField = (field: keyof CatalogueAdminForm, value: string | boolean) => {
     setForm((current) => ({ ...current, [field]: value }))
@@ -12939,7 +13512,7 @@ function DashboardPage({
     : sidebarItems.filter(({ label }) => {
       if (ownerSession.user.staffRole === 'cashier') return label === 'POS'
       if (ownerSession.user.staffRole === 'inventory') return ['Inventory', 'Suppliers', 'Purchases', 'Stock alerts'].includes(label)
-      return ['POS', 'Prescriptions', 'Medicine enquiries'].includes(label)
+      return ['POS', 'Prescriptions', 'Medicine enquiries', 'Customers', 'Follow-ups'].includes(label)
     })
   const accessibleSections = new Set([
     ...visibleSidebarItems.map(({ section: itemSection }) => itemSection),
@@ -12993,6 +13566,18 @@ function DashboardPage({
       description: 'Reply to questions',
       icon: MessageCircle,
       links: [{ label: 'Open enquiries', section: 'medicine-enquiries' }],
+    },
+    {
+      label: 'Customer management',
+      description: 'Pharmacy-scoped purchase history and consent',
+      icon: Users,
+      links: [{ label: 'Open customers', section: 'customers' }],
+    },
+    {
+      label: 'Patient follow-ups',
+      description: 'Consent-based staff scheduling and due list',
+      icon: CalendarDays,
+      links: [{ label: 'Open follow-ups', section: 'followups' }],
     },
     {
       label: 'Prescription review',
@@ -13081,6 +13666,7 @@ function DashboardPage({
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: shouldReduceMotion ? 0 : 0.2, ease: 'easeOut' }}
           >
+          <Suspense fallback={<p role="status">Loading workspace…</p>}>
           {isOwner && activeSection === 'home' && (
             <OwnerDashboard
               session={{
@@ -13101,7 +13687,16 @@ function DashboardPage({
           )}
 
           {isOwner && activeSection === 'orders' && <PharmacyOrdersScreen token={ownerSession.token} orderId={orderId} orderView={orderView} />}
-          {activeSection === 'pos' && <PharmacyPosScreen token={ownerSession.token} />}
+          {activeSection === 'pos' && <PharmacyPosScreen
+            token={ownerSession.token}
+            canAssociateCustomer={isOwner || ownerSession.user.staffRole === 'pharmacist'}
+          />}
+          {(isOwner || ownerSession.user.staffRole === 'pharmacist') && activeSection === 'customers' && (
+            <OwnerCustomerManagement token={ownerSession.token} />
+          )}
+          {(isOwner || ownerSession.user.staffRole === 'pharmacist') && activeSection === 'followups' && (
+            <OwnerFollowups token={ownerSession.token} accountId={ownerSession.user.id} />
+          )}
           {isOwner && activeSection === 'settings' && <MarketplaceSettingsScreen token={ownerSession.token} onPharmacyNameChange={onPharmacyNameChange} />}
           {isOwner && activeSection === 'finance' && <PharmacyFinanceScreen token={ownerSession.token} view="finance" />}
           {isOwner && activeSection === 'invoices' && <PharmacyFinanceScreen token={ownerSession.token} view="invoices" />}
@@ -13146,6 +13741,7 @@ function DashboardPage({
               onAppearanceChange={updateOwnerAppearance}
             />
           )}
+          </Suspense>
       </motion.div>
     </OwnerApplicationShell>
   )
@@ -13847,7 +14443,9 @@ function PharmacySuppliersScreen({ token }: { token: string }) {
   }, [token])
 
   useEffect(() => {
-    if (!previewMode) void loadSuppliers()
+    if (previewMode) return
+    const timer = window.setTimeout(() => { void loadSuppliers() }, 0)
+    return () => window.clearTimeout(timer)
   }, [loadSuppliers, previewMode])
 
   const reset = () => {
@@ -14336,7 +14934,10 @@ function PharmacyPurchaseOrdersScreen({
     }
   }, [apiFetch, token])
 
-  useEffect(() => { void loadData() }, [loadData])
+  useEffect(() => {
+    const timer = window.setTimeout(() => { void loadData() }, 0)
+    return () => window.clearTimeout(timer)
+  }, [loadData])
 
   const resetDraft = () => {
     setEditingOrderId(null)
@@ -16042,12 +16643,30 @@ type PosPrescription = {
   items: Array<{ medicineId: number; medicineName: string; remainingQuantity: number }>
 }
 
-function PharmacyPosScreen({ token }: { token: string }) {
+type PosAssociableCustomer = {
+  id: number
+  fullName: string
+  phone: string | null
+  communicationConsent: boolean
+  posAssociationConsent: boolean
+}
+
+function PharmacyPosScreen({
+  token,
+  canAssociateCustomer,
+}: {
+  token: string
+  canAssociateCustomer: boolean
+}) {
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
   const [inventory, setInventory] = useState<InventoryRecord[]>([])
   const [sales, setSales] = useState<PosSaleSummary[]>([])
   const [prescriptions, setPrescriptions] = useState<PosPrescription[]>([])
+  const [posCustomers, setPosCustomers] = useState<PosAssociableCustomer[]>([])
+  const [customerSearch, setCustomerSearch] = useState('')
+  const [associatedCustomerId, setAssociatedCustomerId] = useState('')
+  const [customerSearchError, setCustomerSearchError] = useState('')
   const [prescriptionAccessDenied, setPrescriptionAccessDenied] = useState(false)
   const [cart, setCart] = useState<Array<{ medicine: InventoryRecord; quantity: number; prescriptionId: string }>>([])
   const [search, setSearch] = useState('')
@@ -16109,8 +16728,31 @@ function PharmacyPosScreen({ token }: { token: string }) {
   }, [cart.length, invoice, requestedStep, setSearchParams])
 
   useEffect(() => {
+    if (!canAssociateCustomer) return
+    let cancelled = false
+    const timer = window.setTimeout(async () => {
+      try {
+        const params = new URLSearchParams({ q: customerSearch.trim(), pageSize: '50' })
+        const response = await ownerApiFetch(`/api/owner/customers?${params}`, token)
+        const result = await response.json() as { customers?: PosAssociableCustomer[]; error?: string }
+        if (!response.ok) throw new Error(result.error || 'Could not load customers who authorized POS association.')
+        if (!cancelled) {
+          setPosCustomers((result.customers ?? []).filter((customer) => customer.posAssociationConsent))
+          setCustomerSearchError('')
+        }
+      } catch (requestError) {
+        if (!cancelled) setCustomerSearchError(requestError instanceof Error ? requestError.message : 'Could not load authorized customer associations.')
+      }
+    }, 200)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [canAssociateCustomer, customerSearch, token])
+
+  useEffect(() => {
     idempotencyKey.current = null
-  }, [cart, paymentMethod, paymentReference])
+  }, [associatedCustomerId, cart, paymentMethod, paymentReference])
 
   const matchingMedicines = inventory
     .filter((medicine) => {
@@ -16213,6 +16855,7 @@ function PharmacyPosScreen({ token }: { token: string }) {
           })),
           paymentMethod,
           ...(paymentReference.trim() ? { paymentReference: paymentReference.trim() } : {}),
+          ...(associatedCustomerId ? { customerId: Number(associatedCustomerId) } : {}),
         }),
       })
       const result = await response.json()
@@ -16229,6 +16872,7 @@ function PharmacyPosScreen({ token }: { token: string }) {
       } as PosSaleSummary)
       setCart([])
       setPaymentReference('')
+      setAssociatedCustomerId('')
       idempotencyKey.current = null
       setSearchParams({ step: 'complete' })
       await loadPosData()
@@ -16258,6 +16902,7 @@ function PharmacyPosScreen({ token }: { token: string }) {
     setSearch('')
     setPaymentMethod('cash')
     setPaymentReference('')
+    setAssociatedCustomerId('')
     setInvoice(null)
     setCurrentSale(null)
     setError('')
@@ -16433,8 +17078,28 @@ function PharmacyPosScreen({ token }: { token: string }) {
           <section className="o13-sale-total">
             <p>POS / CURRENT SALE</p>
             <strong>₹{((invoiceTotals.subtotalCents + invoiceTotals.taxCents) / 100).toFixed(2)}</strong>
-            <small>{cart.reduce((sum, line) => sum + line.quantity, 0)} units · Walk-in customer</small>
+            <small>{cart.reduce((sum, line) => sum + line.quantity, 0)} units · {
+              posCustomers.find((customer) => String(customer.id) === associatedCustomerId)?.fullName ?? 'Walk-in customer'
+            }</small>
           </section>
+          {canAssociateCustomer && (
+            <section className="pos-customer-association">
+              <label className="pos-field">Search customer (optional)
+                <input type="search" maxLength={100} value={customerSearch} disabled={saving}
+                  onChange={(event) => setCustomerSearch(event.target.value)} placeholder="Name, phone or email" />
+              </label>
+              <label className="pos-field">Associate sale
+                <select value={associatedCustomerId} disabled={saving} onChange={(event) => setAssociatedCustomerId(event.target.value)}>
+                  <option value="">Walk-in / anonymous sale</option>
+                  {posCustomers.map((customer) => (
+                    <option key={customer.id} value={customer.id}>{customer.fullName}{customer.phone ? ` · ${customer.phone}` : ''}</option>
+                  ))}
+                </select>
+              </label>
+              <p>Only customers who explicitly authorized POS association are listed. Walk-in sales stay anonymous by default.</p>
+              {customerSearchError && <p className="owner-form-error" role="alert">{customerSearchError}</p>}
+            </section>
+          )}
           <fieldset className="o13-payment-options" disabled={saving}>
             <legend>Record payment state</legend>
             <label className={paymentMethod === 'cash' ? 'o13-payment-option selected' : 'o13-payment-option'}>
@@ -17614,7 +18279,7 @@ function PharmacyMedicinesScreen({ onCatalogChange, token }: { onCatalogChange: 
 
   const handleInventoryAuditSaved = async (
     medicineId: number,
-    mode: 'adjustment' | 'count',
+    mode: 'adjustment' | 'count' | 'release',
     sessionId: string,
     authorizer: string,
   ) => {
@@ -17623,7 +18288,7 @@ function PharmacyMedicinesScreen({ onCatalogChange, token }: { onCatalogChange: 
       delete next[medicineId]
       return next
     })
-    setInventoryAuditNotice(`${mode === 'count' ? 'Count' : 'Adjustment'} ${sessionId} recorded by ${authorizer}.`)
+    setInventoryAuditNotice(`${mode === 'count' ? 'Count' : mode === 'release' ? 'Condition release' : 'Adjustment'} ${sessionId} recorded by ${authorizer}.`)
     closeInventoryAdjustment()
     await loadInventory()
     onCatalogChange()
@@ -18181,7 +18846,7 @@ function PharmacyMedicinesScreen({ onCatalogChange, token }: { onCatalogChange: 
                 <input maxLength={100} value={form.sku} onChange={(event) => setForm({ ...form, sku: event.target.value })} />
               </label>
               <label>Barcode
-                <input maxLength={100} value={form.barcode} onChange={(event) => setForm({ ...form, barcode: event.target.value })} />
+                <input maxLength={100} readOnly={form.catalogueProductId !== null} value={form.barcode} onChange={(event) => setForm({ ...form, barcode: event.target.value })} />
               </label>
               <label>Manufacturer
                 <input maxLength={200} readOnly={form.catalogueProductId !== null} value={form.manufacturer} onChange={(event) => setForm({ ...form, manufacturer: event.target.value })} />
@@ -18230,7 +18895,7 @@ function PharmacyMedicinesScreen({ onCatalogChange, token }: { onCatalogChange: 
             </label>
             <label>
               <span><strong>Prescription required</strong><small>Keep dispensing rules accurate; this does not approve any prescription.</small></span>
-              <input type="checkbox" checked={form.prescriptionRequired} onChange={(event) => setForm({ ...form, prescriptionRequired: event.target.checked })} />
+              <input type="checkbox" disabled={form.catalogueProductId !== null} checked={form.prescriptionRequired} onChange={(event) => setForm({ ...form, prescriptionRequired: event.target.checked })} />
             </label>
           </section>
           <section className="o31-batch-guidance">
@@ -18410,7 +19075,7 @@ function PharmacyMedicinesScreen({ onCatalogChange, token }: { onCatalogChange: 
                 <label>Manufacturing date<input type="date" max={form.expiry || undefined} value={form.manufacturingDate} onChange={(event) => setForm({ ...form, manufacturingDate: event.target.value })} /></label>
                 <label>Expiry date<input required={Number(form.stock) > 0} type="date" min={form.manufacturingDate || undefined} value={form.expiry} onChange={(event) => setForm({ ...form, expiry: event.target.value })} /></label>
                 <label>SKU<input maxLength={100} title="Use letters, numbers, dots, underscores, slashes, or hyphens." placeholder="Optional" value={form.sku} onChange={(event) => setForm({ ...form, sku: event.target.value })} /></label>
-                <label>Barcode<input maxLength={100} title="Use letters, numbers, dots, underscores, slashes, or hyphens." placeholder="Optional" value={form.barcode} onChange={(event) => setForm({ ...form, barcode: event.target.value })} /></label>
+                <label>Barcode<input maxLength={100} readOnly={form.catalogueProductId !== null} title="Use letters, numbers, dots, underscores, slashes, or hyphens." placeholder="Optional" value={form.barcode} onChange={(event) => setForm({ ...form, barcode: event.target.value })} /></label>
                 <label>Manufacturer<input readOnly={form.catalogueProductId !== null} placeholder="Optional" value={form.manufacturer} onChange={(event) => setForm({ ...form, manufacturer: event.target.value })} /></label>
                 <label>Batch number<input maxLength={100} title="Use letters, numbers, dots, underscores, slashes, or hyphens." placeholder="Optional" value={form.batchNumber} onChange={(event) => setForm({ ...form, batchNumber: event.target.value })} /></label>
                 <label>GST rate (%)<input type="number" min="0" max="100" step="0.01" value={form.gstRate} onChange={(event) => setForm({ ...form, gstRate: event.target.value })} /></label>
@@ -18436,7 +19101,7 @@ function PharmacyMedicinesScreen({ onCatalogChange, token }: { onCatalogChange: 
                     setStepError('')
                   }}
                 />
-                <label className="medicine-prescription-toggle"><input type="checkbox" checked={form.prescriptionRequired} onChange={(event) => setForm({ ...form, prescriptionRequired: event.target.checked })} /><span><strong>Prescription required</strong><small>Mark this product as prescription-only.</small></span></label>
+                <label className="medicine-prescription-toggle"><input type="checkbox" disabled={form.catalogueProductId !== null} checked={form.prescriptionRequired} onChange={(event) => setForm({ ...form, prescriptionRequired: event.target.checked })} /><span><strong>Prescription required</strong><small>Mark this product as prescription-only.</small></span></label>
               </div>
               <footer className="medicine-editor-actions">
                 <button type="button" className="quiet-action" onClick={closeMedicineEditor}>Cancel</button>
@@ -18747,17 +19412,26 @@ function PharmacyInventoryAdjustmentScreen({
   initialMedicineId: number | null
   initialMode: 'adjustment' | 'count'
   onCancel: () => void
-  onSaved: (medicineId: number, mode: 'adjustment' | 'count', sessionId: string, authorizer: string) => Promise<void>
+  onSaved: (medicineId: number, mode: 'adjustment' | 'count' | 'release', sessionId: string, authorizer: string) => Promise<void>
 }) {
+  type StockCondition = 'sellable' | 'damaged' | 'quarantined' | 'expired' | 'other' | 'unclassified'
+  type CountedConditions = Record<Exclude<StockCondition, 'sellable'>, string>
   const [medicineId, setMedicineId] = useState(initialMedicineId)
   const [batches, setBatches] = useState<InventoryBatch[]>([])
   const [batchId, setBatchId] = useState<number | null>(null)
-  const [mode, setMode] = useState<'adjustment' | 'count'>(initialMode)
+  const [mode, setMode] = useState<'adjustment' | 'count' | 'release'>(initialMode)
   const [direction, setDirection] = useState<'increase' | 'decrease'>('decrease')
-  const [stockCondition, setStockCondition] = useState<'sellable' | 'non_sellable'>('sellable')
+  const [stockCondition, setStockCondition] = useState<StockCondition>('sellable')
   const [quantity, setQuantity] = useState('')
   const [countedQuantity, setCountedQuantity] = useState('')
   const [countedSellableQuantity, setCountedSellableQuantity] = useState('')
+  const [countedConditions, setCountedConditions] = useState<CountedConditions>({
+    damaged: '0',
+    quarantined: '0',
+    expired: '0',
+    other: '0',
+    unclassified: '0',
+  })
   const [reason, setReason] = useState('')
   const [auditNote, setAuditNote] = useState('')
   const [loadingBatches, setLoadingBatches] = useState(false)
@@ -18767,22 +19441,29 @@ function PharmacyInventoryAdjustmentScreen({
   const availableMedicines = medicines.filter((medicine) => medicine.available)
   const selectedMedicine = availableMedicines.find((medicine) => medicine.id === medicineId) ?? null
   const selectedBatch = batches.find((batch) => batch.id === batchId) ?? null
+  const releasableBlockedQuantity = selectedBatch
+    ? selectedBatch.quantityDamaged + selectedBatch.quantityQuarantined +
+      selectedBatch.quantityOtherBlocked + selectedBatch.quantityUnclassifiedBlocked
+    : 0
 
   useEffect(() => {
     if (inventoryLoading) return
     const firstAvailableMedicine = medicines.find((medicine) => medicine.available)
     if (!firstAvailableMedicine) return
     if (medicineId === null || !medicines.some((medicine) => medicine.id === medicineId && medicine.available)) {
-      setMedicineId(firstAvailableMedicine.id)
+      const timer = window.setTimeout(() => setMedicineId(firstAvailableMedicine.id), 0)
+      return () => window.clearTimeout(timer)
     }
   }, [inventoryLoading, medicines, medicineId])
 
   useEffect(() => {
     if (!selectedMedicine) {
-      setBatches([])
-      setBatchId(null)
-      setError('')
-      return
+      const timer = window.setTimeout(() => {
+        setBatches([])
+        setBatchId(null)
+        setError('')
+      }, 0)
+      return () => window.clearTimeout(timer)
     }
 
     let cancelled = false
@@ -18813,10 +19494,20 @@ function PharmacyInventoryAdjustmentScreen({
 
   useEffect(() => {
     if (!selectedBatch) return
-    setCountedQuantity(String(selectedBatch.quantityRemaining))
-    setCountedSellableQuantity(String(selectedBatch.sellableQuantity))
-    setStockCondition(selectedBatch.isExpired ? 'non_sellable' : 'sellable')
-    setQuantity('')
+    const timer = window.setTimeout(() => {
+      setCountedQuantity(String(selectedBatch.quantityRemaining))
+      setCountedSellableQuantity(String(selectedBatch.sellableQuantity))
+      setCountedConditions({
+        damaged: String(selectedBatch.quantityDamaged),
+        quarantined: String(selectedBatch.quantityQuarantined),
+        expired: String(selectedBatch.quantityExpired),
+        other: String(selectedBatch.quantityOtherBlocked),
+        unclassified: String(selectedBatch.quantityUnclassifiedBlocked),
+      })
+      setStockCondition(selectedBatch.isExpired ? 'expired' : 'sellable')
+      setQuantity('')
+    }, 0)
+    return () => window.clearTimeout(timer)
   }, [selectedBatch])
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
@@ -18837,15 +19528,23 @@ function PharmacyInventoryAdjustmentScreen({
     const quantityNumber = Number(quantity)
     const countedNumber = Number(countedQuantity)
     const sellableNumber = Number(countedSellableQuantity)
-    if (mode === 'adjustment' && (!Number.isSafeInteger(quantityNumber) || quantityNumber < 1 || quantityNumber > 2147483647)) {
+    if (mode !== 'count' && (!Number.isSafeInteger(quantityNumber) || quantityNumber < 1 || quantityNumber > 2147483647)) {
       setError('Adjustment quantity must be a positive whole number.')
       return
     }
+    const conditionNumbers = Object.fromEntries(
+      Object.entries(countedConditions).map(([condition, value]) => [condition, Number(value)]),
+    ) as Record<keyof CountedConditions, number>
+    const conditionTotal = selectedBatch.isExpired
+      ? countedNumber
+      : Object.values(conditionNumbers).reduce((sum, value) => sum + value, 0)
     if (mode === 'count' && (
       !Number.isSafeInteger(countedNumber) || countedNumber < 0 || countedNumber > 2147483647 ||
-      !Number.isSafeInteger(sellableNumber) || sellableNumber < 0 || sellableNumber > countedNumber
+      !Number.isSafeInteger(sellableNumber) || sellableNumber < 0 || sellableNumber > countedNumber ||
+      Object.values(conditionNumbers).some((value) => !Number.isSafeInteger(value) || value < 0) ||
+      conditionTotal !== countedNumber - sellableNumber
     )) {
-      setError('Physical and sellable counted quantities must be valid whole numbers.')
+      setError('Physical, sellable, and blocked-condition quantities must be valid and account for the entire batch.')
       return
     }
     if (mode === 'count' && selectedBatch.isExpired && sellableNumber > 0) {
@@ -18865,9 +19564,15 @@ function PharmacyInventoryAdjustmentScreen({
           items: [{
             medicineId: selectedMedicine.id,
             batchId: selectedBatch.id,
-            ...(mode === 'adjustment'
-              ? { quantity: quantityNumber, direction, stockCondition }
-              : { countedQuantity: countedNumber, countedSellableQuantity: sellableNumber }),
+            ...(mode === 'count'
+              ? {
+                  countedQuantity: countedNumber,
+                  countedSellableQuantity: sellableNumber,
+                  conditionQuantities: selectedBatch.isExpired
+                    ? { expired: countedNumber }
+                    : conditionNumbers,
+                }
+              : { quantity: quantityNumber, ...(mode === 'adjustment' ? { direction } : {}), stockCondition }),
           }],
         }),
       })
@@ -18902,7 +19607,10 @@ function PharmacyInventoryAdjustmentScreen({
             </select>
           </label>
           <label>Batch
-            <select required value={batchId ?? ''} disabled={loadingBatches || batches.length === 0} onChange={(event) => setBatchId(Number(event.target.value))}>
+            <select required value={batchId ?? ''} disabled={loadingBatches || batches.length === 0} onChange={(event) => {
+              setBatchId(Number(event.target.value))
+              setMode('adjustment')
+            }}>
               <option value="" disabled>{loadingBatches ? 'Loading batches…' : 'Choose batch'}</option>
               {batches.map((batch) => (
                 <option key={batch.id} value={batch.id}>
@@ -18919,27 +19627,37 @@ function PharmacyInventoryAdjustmentScreen({
             <>
               <div className="o25-mode-tabs" role="tablist" aria-label="Inventory operation">
                 <button type="button" role="tab" aria-selected={mode === 'adjustment'} className={mode === 'adjustment' ? 'active' : ''} onClick={() => setMode('adjustment')}>Adjust</button>
+                <button type="button" role="tab" aria-selected={mode === 'release'} className={mode === 'release' ? 'active' : ''} disabled={selectedBatch.isExpired || releasableBlockedQuantity === 0} onClick={() => {
+                  setMode('release')
+                  setStockCondition(selectedBatch.quantityQuarantined > 0 ? 'quarantined'
+                    : selectedBatch.quantityDamaged > 0 ? 'damaged'
+                      : selectedBatch.quantityOtherBlocked > 0 ? 'other' : 'unclassified')
+                }}>Release condition</button>
                 <button type="button" role="tab" aria-selected={mode === 'count'} className={mode === 'count' ? 'active' : ''} onClick={() => setMode('count')}>Stock count</button>
               </div>
               <p className="o25-current-stock">
                 System quantity: <strong>{selectedBatch.quantityRemaining} physical</strong> · <strong>{selectedBatch.sellableQuantity} sellable</strong>
                 {selectedBatch.isExpired && <span> · Expired; not sellable</span>}
               </p>
-              {mode === 'adjustment' ? (
+              {mode !== 'count' ? (
                 <>
-                  <label>Adjustment quantity
+                  <label>{mode === 'release' ? 'Quantity to release' : 'Adjustment quantity'}
                     <input required type="number" min="1" max="2147483647" step="1" value={quantity} onChange={(event) => setQuantity(event.target.value)} placeholder="Enter whole units" />
                   </label>
-                  <label>Direction
+                  {mode === 'adjustment' && <label>Direction
                     <select value={direction} onChange={(event) => setDirection(event.target.value as typeof direction)}>
                       <option value="increase">Add quantity</option>
                       <option value="decrease">Remove quantity</option>
                     </select>
-                  </label>
-                  <label>Stock condition
+                  </label>}
+                  <label>{mode === 'release' ? 'Condition to release' : 'Stock condition'}
                     <select value={stockCondition} onChange={(event) => setStockCondition(event.target.value as typeof stockCondition)}>
-                      <option value="sellable" disabled={selectedBatch.isExpired}>Sellable</option>
-                      <option value="non_sellable">Non-sellable</option>
+                      {mode === 'adjustment' && <option value="sellable" disabled={selectedBatch.isExpired}>Sellable</option>}
+                      <option value="damaged">Damaged</option>
+                      <option value="quarantined">Quarantined</option>
+                      {mode === 'adjustment' && <option value="expired">Expired</option>}
+                      <option value="other">Other blocked stock</option>
+                      <option value="unclassified">Unclassified blocked stock</option>
                     </select>
                   </label>
                 </>
@@ -18958,12 +19676,34 @@ function PharmacyInventoryAdjustmentScreen({
                   <label>Verified sellable quantity
                     <input required type="number" min="0" max={countedQuantity || '0'} step="1" disabled={selectedBatch.isExpired} value={selectedBatch.isExpired ? '0' : countedSellableQuantity} onChange={(event) => setCountedSellableQuantity(event.target.value)} />
                   </label>
+                  <fieldset className="o25-condition-counts">
+                    <legend>Blocked condition quantities</legend>
+                    {(['damaged', 'quarantined', 'expired', 'other', 'unclassified'] as const).map((condition) => (
+                      <label key={condition}>{condition === 'other' ? 'Other blocked' : condition[0].toUpperCase() + condition.slice(1)}
+                        <input
+                          required
+                          type="number"
+                          min="0"
+                          max={countedQuantity || '0'}
+                          step="1"
+                          disabled={selectedBatch.isExpired}
+                          value={selectedBatch.isExpired && condition === 'expired' ? countedQuantity : selectedBatch.isExpired ? '0' : countedConditions[condition]}
+                          onChange={(event) => setCountedConditions((current) => ({ ...current, [condition]: event.target.value }))}
+                        />
+                      </label>
+                    ))}
+                  </fieldset>
                 </>
               )}
               <label>Reason
                 <select required value={reason} onChange={(event) => {
                   setReason(event.target.value)
-                  if (['Damaged stock', 'Quarantined stock', 'Expired stock'].includes(event.target.value)) setStockCondition('non_sellable')
+                  if (mode === 'adjustment') {
+                    if (event.target.value === 'Damaged stock') setStockCondition('damaged')
+                    if (event.target.value === 'Quarantined stock') setStockCondition('quarantined')
+                    if (event.target.value === 'Expired stock') setStockCondition('expired')
+                    if (event.target.value === 'Other') setStockCondition('other')
+                  }
                 }}>
                   <option value="" disabled>Select reason</option>
                   <option>Physical count discrepancy</option>
@@ -18984,7 +19724,7 @@ function PharmacyInventoryAdjustmentScreen({
           <footer className="o25-adjustment-actions">
             <button type="button" className="quiet-action" disabled={saving} onClick={onCancel}>Cancel</button>
             <button type="submit" className="accept-action" disabled={saving || loadingBatches || !selectedBatch}>
-              {saving ? 'Saving audit…' : mode === 'count' ? 'Save audited count' : 'Save audited adjustment'}
+              {saving ? 'Saving audit…' : mode === 'count' ? 'Save audited count' : mode === 'release' ? 'Release selected condition' : 'Save audited adjustment'}
             </button>
           </footer>
         </form>

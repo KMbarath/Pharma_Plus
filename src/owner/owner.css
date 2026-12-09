@@ -44,6 +44,7 @@ html[data-owner-theme="dark"] .owner-app-shell {
   grid-template-columns: 248px minmax(0, 1fr);
   color: var(--owner-text);
   background: var(--owner-bg);
+  zoom: var(--owner-ui-scale, 1);
 }
 
 .owner-sidebar {
@@ -89,14 +90,14 @@ html[data-owner-theme="dark"] .owner-app-shell {
 }
 
 .owner-brand-copy strong {
-  font-size: max(14px, calc(15px * var(--owner-font-scale, 1)));
+  font-size: 15px;
   line-height: 1.25;
 }
 
 .owner-brand-copy small {
   overflow: hidden;
   color: var(--owner-muted);
-  font-size: max(12px, calc(12px * var(--owner-font-scale, 1)));
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -138,7 +139,7 @@ html[data-owner-theme="dark"] .owner-app-shell {
   padding: 8px 10px;
   border-radius: 9px;
   color: var(--owner-muted);
-  font-size: max(13px, calc(14px * var(--owner-font-scale, 1)));
+  font-size: 14px;
   font-weight: 600;
   text-decoration: none;
   transition: background-color .15s ease, color .15s ease;
@@ -217,7 +218,7 @@ html[data-owner-theme="dark"] .owner-app-shell {
 .owner-app-bar-context {
   overflow: hidden;
   color: var(--owner-muted);
-  font-size: max(13px, calc(14px * var(--owner-font-scale, 1)));
+  font-size: 14px;
   font-weight: 650;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -241,7 +242,7 @@ html[data-owner-theme="dark"] .owner-app-shell {
   align-items: center;
   gap: 5px;
   color: var(--owner-sage);
-  font-size: max(13px, calc(14px * var(--owner-font-scale, 1)));
+  font-size: 14px;
   font-weight: 700;
   text-decoration: none;
 }
@@ -259,7 +260,7 @@ html[data-owner-theme="dark"] .owner-app-shell {
   max-width: 240px;
   overflow: hidden;
   color: var(--owner-muted);
-  font-size: max(12px, calc(13px * var(--owner-font-scale, 1)));
+  font-size: 13px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -279,7 +280,7 @@ html[data-owner-theme="dark"] .owner-app-shell {
   color: var(--owner-text);
   background: var(--owner-surface);
   font: inherit;
-  font-size: max(12px, calc(13px * var(--owner-font-scale, 1)));
+  font-size: 13px;
   font-weight: 650;
   cursor: pointer;
 }
@@ -933,5 +934,219 @@ html[data-owner-theme="dark"] .owner-app-shell {
 @media (prefers-reduced-motion: reduce) {
   .owner-nav-link {
     transition: none;
+  }
+}
+
+.owner-customer-management,
+.owner-followups,
+.owner-customer-detail {
+  display: grid;
+  min-width: 0;
+  gap: 14px;
+}
+
+.owner-customer-toolbar {
+  display: grid;
+  grid-template-columns: minmax(180px, 1fr) minmax(150px, .55fr) auto auto;
+  align-items: end;
+  gap: 10px;
+}
+
+.owner-customer-toolbar label,
+.owner-customer-search label,
+.owner-followup-form-fields label,
+.owner-followup-reschedule label,
+.pharmacy-communication-card > label:not(.c30-preference-row) {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+  color: var(--owner-text);
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.owner-customer-toolbar input,
+.owner-customer-toolbar select,
+.owner-customer-search input,
+.owner-followup-form-fields input,
+.owner-followup-form-fields select,
+.owner-followup-reschedule input,
+.pharmacy-communication-card select {
+  width: 100%;
+  min-width: 0;
+  min-height: 42px;
+  padding: 9px 11px;
+  border: 1px solid var(--owner-border);
+  border-radius: 9px;
+  color: var(--owner-text);
+  background: var(--owner-elevated);
+  font: inherit;
+}
+
+.owner-customer-list,
+.owner-customer-record-list,
+.owner-followup-list {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+}
+
+.owner-customer-list > button,
+.owner-customer-record-list > article,
+.owner-followup-list > article {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid var(--owner-border);
+  border-radius: 10px;
+  color: var(--owner-text);
+  background: var(--owner-elevated);
+  text-align: left;
+}
+
+.owner-customer-list > button {
+  width: 100%;
+  cursor: pointer;
+}
+
+.owner-customer-list > button > span,
+.owner-customer-record-list > article > span,
+.owner-followup-copy {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+}
+
+.owner-customer-list small,
+.owner-customer-record-list span,
+.owner-followup-copy > span,
+.owner-followup-copy > a {
+  color: var(--owner-muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.owner-customer-consent {
+  max-width: 180px;
+  color: var(--owner-muted);
+  font-size: 12px;
+  text-align: right;
+}
+
+.owner-customer-summary dl {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+  margin: 0;
+}
+
+.owner-customer-summary dl > div {
+  min-width: 0;
+}
+
+.owner-customer-summary dt {
+  color: var(--owner-muted);
+  font-size: 12px;
+}
+
+.owner-customer-summary dd {
+  margin: 4px 0 0;
+  color: var(--owner-text);
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.owner-customer-pagination,
+.owner-followup-actions,
+.owner-followup-filters,
+.owner-followup-reschedule,
+.owner-customer-search {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px;
+}
+
+.owner-customer-pagination {
+  justify-content: center;
+  margin-top: 14px;
+  color: var(--owner-muted);
+}
+
+.owner-followup-form,
+.owner-followup-form-fields {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+}
+
+.owner-followup-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.owner-customer-search {
+  align-items: end;
+}
+
+.owner-customer-search label,
+.owner-followup-copy {
+  flex: 1 1 240px;
+}
+
+.owner-followup-list > article {
+  flex-wrap: wrap;
+  align-items: flex-start;
+}
+
+.owner-followup-actions {
+  justify-content: flex-end;
+}
+
+.owner-followup-reschedule {
+  flex: 1 0 100%;
+}
+
+.owner-followup-audit p {
+  overflow-wrap: anywhere;
+}
+
+.pharmacy-communication-card {
+  display: grid;
+  gap: 12px;
+}
+
+.pharmacy-communication-card input[type="checkbox"] {
+  accent-color: var(--owner-sage);
+}
+
+@media (max-width: 760px) {
+  .owner-customer-toolbar {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .owner-customer-summary dl {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 420px) {
+  .owner-customer-toolbar,
+  .owner-followup-form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .owner-customer-list > button {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .owner-customer-consent {
+    max-width: none;
+    text-align: left;
   }
 }

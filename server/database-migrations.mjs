@@ -7,6 +7,9 @@ const migrationSources = [
   ['2026-12-06-owner-catalogue-push', new URL('../database/migrations/2026-12-06-owner-catalogue-push.sql', import.meta.url)],
   ['2026-12-07-medicine-catalogue-details', new URL('../database/migrations/2026-12-07-medicine-catalogue-details.sql', import.meta.url)],
   ['2026-12-08-product-image-uploads', new URL('../database/migrations/2026-12-08-product-image-uploads.sql', import.meta.url)],
+  ['2026-12-09-inventory-condition-quantities', new URL('../database/migrations/2026-12-09-inventory-condition-quantities.sql', import.meta.url)],
+  ['2026-12-10-pharmacy-evidence-storage-key', new URL('../database/migrations/2026-12-10-pharmacy-evidence-storage-key.sql', import.meta.url)],
+  ['2026-12-11-owner-customer-followups', new URL('../database/migrations/2026-12-11-owner-customer-followups.sql', import.meta.url)],
 ]
 
 export const databaseMigrations = await Promise.all(migrationSources.map(async ([version, path]) => {
@@ -32,6 +35,10 @@ const requiredRelations = [
   'push_devices',
   'push_delivery_queue',
   'product_image_uploads',
+  'pharmacy_customer_preferences',
+  'pharmacy_customer_preference_audit_events',
+  'pharmacy_customer_followups',
+  'pharmacy_customer_followup_audit_events',
 ]
 const requiredColumns = [
   ['customer_settings', 'refill_reminders_enabled'],

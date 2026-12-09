@@ -583,6 +583,35 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 .c01-promo-banner p { margin-top: 9px; color: rgba(255,255,255,.84); font-size: 12px; line-height: 1.45; }
 .c01-promo-banner > span { z-index: 1; display: grid; width: 63px; height: 63px; flex: 0 0 auto; place-items: center; border-radius: 18px; color: #fff; background: rgba(255,255,255,.12); }
 .c01-promo-banner > span .icon { width: 34px; height: 34px; }
+.c01-location-panel { display: grid; gap: 10px; margin-top: 13px; padding: 13px; border: 1px solid #dfe7df; border-radius: 18px; background: #fff; }
+.c01-location-summary { display: flex; min-width: 0; align-items: center; gap: 10px; }
+.c01-location-icon { display: grid; width: 38px; height: 38px; flex: 0 0 auto; place-items: center; border-radius: 12px; color: #237b50; background: #e7f1e5; }
+.c01-location-icon .icon { width: 18px; height: 18px; }
+.c01-location-summary > div { display: grid; min-width: 0; gap: 3px; }
+.c01-location-summary strong { overflow-wrap: anywhere; color: #293a29; font-size: 13px; }
+.c01-location-summary small, .c01-location-accuracy, .c01-location-privacy, .c01-location-hint { color: #718078; font-size: 11px; line-height: 1.45; }
+.c01-location-actions { display: flex; min-width: 0; flex-wrap: wrap; align-items: center; gap: 7px; }
+.c01-location-primary, .c01-location-clear, .c01-location-manage { min-height: 38px; padding: 0 11px; border: 1px solid #dfe7df; border-radius: 11px; color: #293a29; background: #fff; font-size: 11px; font-weight: 750; }
+.c01-location-primary { border-color: #243820; color: #fff; background: #243820; }
+.c01-address-select { flex: 1 1 140px; min-width: 0; }
+.c01-address-select select { width: 100%; min-height: 38px; padding: 0 28px 0 10px; border: 1px solid #dfe7df; border-radius: 11px; color: #293a29; background: #fff; font-size: 11px; }
+.c01-location-manage { border: 0; color: #237b50; background: transparent; }
+.c01-location-error { color: #8c332b; font-size: 11px; line-height: 1.45; }
+.c01-nearby-card { display: flex; min-width: 0; align-items: center; gap: 10px; padding: 11px; border: 1px solid #e1e7df; border-radius: 17px; color: #293a29; background: #fff; }
+.c01-nearby-card .c01-pharmacy-copy { gap: 4px; }
+.c01-nearby-action { min-height: 35px; flex: 0 0 auto; padding: 0 10px; border: 0; border-radius: 10px; color: #237b50; background: #e6f1e5; font-size: 11px; font-weight: 800; }
+.c01-buy-again-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
+.c01-buy-again-card { display: grid; min-width: 0; align-content: start; gap: 6px; padding: 9px; border: 1px solid #e1e7df; border-radius: 16px; color: #293a29; background: #fff; }
+.c01-buy-again-image { display: grid; height: 90px; place-items: center; overflow: hidden; border-radius: 12px; color: #237b50; background: #eaf1e4; }
+.c01-buy-again-image .icon { width: 28px; height: 28px; }
+.c01-buy-again-image img { width: 100%; height: 100%; object-fit: contain; }
+.c01-buy-again-card > strong, .c01-buy-again-card > small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.c01-buy-again-card > strong { color: #293a29; font-size: 12px; }
+.c01-buy-again-card > small { color: #718078; font-size: 10px; }
+.c01-buy-again-meta { display: flex; min-width: 0; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 5px; }
+.c01-buy-again-meta strong { color: #293a29; font-size: 13px; }
+.c01-buy-again-meta span { color: #718078; font-size: 9px; }
+.c01-buy-again-card .c01-view-product:disabled { color: #718078; background: #eef1ed; }
 .c01-section { margin-top: 17px; }
 .c01-category-row { display: flex; gap: 9px; overflow-x: auto; padding: 1px 1px 5px; }
 .c01-category-card { display: grid; min-width: 112px; min-height: 99px; flex: 1 0 112px; justify-items: center; align-content: center; gap: 7px; padding: 9px; border: 1px solid var(--border-default); border-radius: 20px; color: var(--text-primary); background: var(--surface-primary); font-size: 12px; font-weight: 750; }
@@ -641,6 +670,14 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 .c04-browse-button { min-height: 39px; padding: 0 14px; border: 0; border-radius: 13px; color: var(--action-secondary-text); background: var(--action-secondary); font-size: 12px; font-weight: 850; }
 .c02-empty-state { padding: 15px; border: 1px dashed #d4dfd4; border-radius: 14px; color: var(--muted); background: rgba(255,255,255,.55); font-size: 12px; line-height: 1.45; }
 .c02-distance-note { display: flex; align-items: flex-start; gap: 9px; margin-top: 1px; padding: 13px; border: 1px solid var(--border-default); border-radius: 15px; color: var(--info-text); background: var(--info-background); }
+.c02-nearby-section { display: grid; gap: 10px; padding: 13px; border: 1px solid var(--border-default); border-radius: 18px; background: var(--surface-secondary); }
+.c02-nearby-section > .section-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.c02-nearby-section > .section-header h2 { color: var(--text-primary); font-size: 14px; font-weight: 850; }
+.c02-nearby-section > .section-header > span { color: var(--text-muted); font-size: 11px; }
+.c02-pagination { display: flex; align-items: center; justify-content: space-between; gap: 9px; }
+.c02-pagination button { min-height: 36px; padding: 0 12px; border: 1px solid var(--border-default); border-radius: 10px; color: var(--text-primary); background: var(--surface-primary); font-size: 11px; font-weight: 750; }
+.c02-pagination button:disabled { cursor: not-allowed; opacity: .5; }
+.c02-pagination span { color: var(--text-muted); font-size: 11px; }
 .c02-distance-note > .icon { width: 18px; height: 18px; flex: 0 0 auto; margin-top: 1px; }
 .c02-distance-note p { flex: 1; font-size: 11px; line-height: 1.5; }
 .c02-distance-note button { flex: 0 0 auto; padding: 2px 0; border: 0; color: var(--info-text); background: transparent; font-size: 10px; font-weight: 850; white-space: nowrap; }
@@ -1360,6 +1397,22 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 .c07-buy-now-button:disabled { border-color: var(--customer-border, #dce5df); color: var(--customer-muted, #64756a); background: var(--customer-elevated, #fff); cursor: not-allowed; }
 .c07-compare-button:focus-visible,
 .c07-buy-now-button:focus-visible { outline: 3px solid var(--customer-primary, var(--action-primary)); outline-offset: 3px; }
+.c07-medicine-recommendations { display: grid; gap: 10px; }
+.c07-medicine-recommendations .section-header small { color: var(--customer-muted, var(--muted)); font-size: 11px; }
+.c07-recommendation-status { margin: 0; padding: 12px; border: 1px solid var(--customer-border, var(--line)); border-radius: 12px; color: var(--customer-muted, var(--muted)); background: var(--customer-elevated, var(--surface)); font-size: 12px; }
+.c07-recommendation-error { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px; border: 1px solid var(--danger-background); border-radius: 12px; color: var(--danger-text); background: var(--danger-background); font-size: 12px; }
+.c07-recommendation-error p { margin: 0; }
+.c07-recommendation-error button { min-height: 34px; border: 0; border-radius: 9px; color: var(--action-primary-text); background: var(--action-primary); font-size: 11px; font-weight: 800; }
+.c07-recommendation-list,
+.c07-recent-recommendations { display: grid; gap: 8px; }
+.c07-recent-recommendations h4 { margin: 4px 0 0; color: var(--ink); font-size: 12px; }
+.c07-recommendation-card { display: flex; width: 100%; min-width: 0; min-height: 58px; align-items: center; gap: 10px; padding: 10px; border: 1px solid var(--customer-border, var(--line)); border-radius: 14px; color: var(--ink); background: var(--customer-elevated, var(--surface)); text-align: left; }
+.c07-recommendation-card > .icon { width: 18px; height: 18px; flex: 0 0 auto; margin-left: auto; }
+.c07-recommendation-icon { display: grid; width: 38px; height: 38px; flex: 0 0 auto; place-items: center; border-radius: 11px; color: var(--customer-primary, var(--action-primary)); background: var(--customer-selected, var(--surface-secondary)); }
+.c07-recommendation-icon .icon { width: 18px; height: 18px; }
+.c07-recommendation-copy { display: grid; min-width: 0; gap: 2px; }
+.c07-recommendation-copy strong { overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.c07-recommendation-copy small { color: var(--customer-muted, var(--muted)); font-size: 10px; }
 .c07-unavailable-message { color: #9e3b32; font-size: 10px; line-height: 1.45; }
 .c07-action-bar { position: fixed; z-index: 20; bottom: 0; left: 50%; display: grid; width: min(100%, 560px); grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; padding: 10px 22px calc(10px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); background: rgba(248,250,248,.97); box-shadow: 0 -5px 18px rgba(27,62,42,.06); transform: translateX(-50%); backdrop-filter: blur(12px); }
 .c07-add-cart-button, .c07-ask-pharmacy-button { display: inline-flex; min-height: 52px; align-items: center; justify-content: center; gap: 8px; padding: 10px 12px; border-radius: 14px; font-size: 14px; font-weight: 850; }
@@ -2863,7 +2916,7 @@ html[data-customer-theme='dark'] .c23-selected-attachment span { color: #edf7f0;
 .owner-app-shell .medicine-image-upload-file small { color: var(--owner-muted); }
 .owner-app-shell .medicine-image-upload-error { color: #a3332d; }
 .medicine-prescription-toggle { display: flex !important; grid-column: 1 / -1; align-items: center; gap: 10px !important; padding: 11px; border: 1px solid var(--line); border-radius: 11px; background: #f8fbf8; }
-.medicine-prescription-toggle input { width: 18px; min-height: 18px; accent-color: var(--green); }
+.medicine-prescription-toggle input { width: 18px; height: 18px; min-height: 18px; flex: 0 0 18px; accent-color: var(--green); }
 .medicine-prescription-toggle strong, .medicine-prescription-toggle small { display: block; }
 .medicine-prescription-toggle small { margin-top: 3px; color: var(--muted); font-size: 9px; }
 .medicine-editor-actions { position: sticky; bottom: 0; display: flex; justify-content: flex-end; gap: 8px; margin: 14px -16px -15px; padding: 10px 16px max(10px, env(safe-area-inset-bottom)); border-top: 1px solid var(--line); background: rgba(255,255,255,.97); }
@@ -2907,6 +2960,9 @@ html[data-customer-theme='dark'] .c23-selected-attachment span { color: #edf7f0;
   .owner-app-shell .app-frame { padding: 18px 0 0; }
   .dashboard-main { padding: 23px 26px 34px; }
   .customer-screen { gap: 7px; }
+  .c01-buy-again-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .c01-buy-again-image { height: 118px; }
+  .c02-nearby-section > .c02-pharmacy-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .customer-screen .product-row { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); overflow: visible; }
   .customer-screen .product-card { width: auto; min-width: 0; }
   .customer-screen .home-promo-banner { min-height: 160px; }
@@ -5035,7 +5091,11 @@ html[data-customer-theme] .app-shell:not(.owner-app-shell) :is(
   .cart-summary-card,
   .c01-category-card,
   .c01-pharmacy-card,
+  .c01-location-panel,
+  .c01-nearby-card,
+  .c01-buy-again-card,
   .c01-product-card,
+  .c02-nearby-section,
   .c02-pharmacy-card,
   .c03-product-card,
   .c04-availability-card,
@@ -5104,6 +5164,7 @@ html[data-customer-theme] .app-shell:not(.owner-app-shell) :is(
   .c15-order-action,
   .c21-new-enquiry-button,
   .c21-open-conversation.answered,
+  .c01-location-primary,
   .c30-save-preferences-button,
   .c09-primary-action,
   .c10-continue-button,
@@ -5124,6 +5185,9 @@ html[data-customer-theme] .app-shell:not(.owner-app-shell) :is(
 html[data-customer-theme] .app-shell:not(.owner-app-shell) :is(
   .payment-option.selected,
   .c01-category-card.active,
+  .c01-nearby-action,
+  .c01-location-clear,
+  .c01-location-manage,
   .c02-availability-filters button.active,
   .c03-category-row button.active,
   .c30-text-scale-options button.selected
@@ -5135,6 +5199,10 @@ html[data-customer-theme] .app-shell:not(.owner-app-shell) :is(
 
 html[data-customer-theme] .app-shell:not(.owner-app-shell) :is(
   .customer-page-header h1,
+  .c01-location-summary strong,
+  .c01-buy-again-card > strong,
+  .c01-buy-again-meta strong,
+  .c02-nearby-section h2,
   .c01-product-card h4,
   .c01-product-price strong,
   .c02-directory-header h1,
@@ -5149,6 +5217,14 @@ html[data-customer-theme] .app-shell:not(.owner-app-shell) :is(
 html[data-customer-theme] .app-shell:not(.owner-app-shell) :is(
   .customer-page-header > p:last-child,
   .c01-pharmacy-copy small,
+  .c01-location-summary small,
+  .c01-location-accuracy,
+  .c01-location-privacy,
+  .c01-location-hint,
+  .c01-buy-again-card > small,
+  .c01-buy-again-meta span,
+  .c02-pagination span,
+  .c02-nearby-section > .section-header > span,
   .c01-product-card > small,
   .c02-directory-header > p,
   .c03-catalog-header > p,
@@ -5524,7 +5600,7 @@ html[data-owner-theme="dark"] .owner-app-shell {
   font-size: 13px;
 }
 
-.owner-app-shell .dashboard-route-content .medicine-editor-fields :is(input, select, textarea) {
+.owner-app-shell .dashboard-route-content .medicine-editor-fields :is(input:not([type="checkbox"]):not([type="radio"]):not([type="file"]), select, textarea) {
   width: 100%;
   min-width: 0;
   padding: 9px 11px;
@@ -5948,7 +6024,7 @@ html[data-owner-theme="dark"] .owner-app-shell {
 }
 
 .owner-app-shell .dashboard-route-content .o04-search-row {
-  grid-template-columns: minmax(0, 1fr) minmax(200px, 250px) minmax(180px, 240px);
+  grid-template-columns: repeat(2, minmax(180px, 1fr));
   align-items: end;
 }
 
@@ -6229,6 +6305,7 @@ html[data-owner-theme="dark"] .owner-app-shell {
 
 .owner-app-shell .dashboard-route-content .o25-mode-tabs {
   background: var(--owner-sand);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
 .owner-app-shell .dashboard-route-content .o25-mode-tabs button {
@@ -6255,6 +6332,50 @@ html[data-owner-theme="dark"] .owner-app-shell {
   color: var(--owner-warning);
   background: var(--owner-sand);
   font-size: max(12px, calc(13px * var(--owner-font-scale, 1)));
+}
+
+.owner-app-shell .dashboard-route-content .o25-condition-counts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  min-width: 0;
+  margin: 0;
+  padding: 14px;
+  border: 1px solid var(--owner-border);
+  border-radius: 12px;
+}
+
+.owner-app-shell .dashboard-route-content .o25-condition-counts legend {
+  padding: 0 6px;
+  color: var(--owner-text);
+  font-size: max(13px, calc(14px * var(--owner-font-scale, 1)));
+  font-weight: 700;
+}
+
+.owner-app-shell .dashboard-route-content .o25-condition-counts label {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+  color: var(--owner-text);
+  font-size: max(12px, calc(13px * var(--owner-font-scale, 1)));
+  font-weight: 600;
+}
+
+.owner-app-shell .dashboard-route-content .o25-condition-counts :is(input, select) {
+  width: 100%;
+  min-width: 0;
+  min-height: 46px;
+  border-color: var(--owner-border);
+  color: var(--owner-text);
+  background: var(--owner-elevated);
+  font-size: max(14px, calc(15px * var(--owner-font-scale, 1)));
+}
+
+@media (max-width: 380px) {
+  .owner-app-shell .dashboard-route-content .o25-mode-tabs button {
+    padding-inline: 5px;
+    font-size: 12px;
+  }
 }
 
 .owner-app-shell .dashboard-route-content .o04-add-medicine-page > :not(.o04-add-editor-page),
@@ -6340,9 +6461,9 @@ html[data-owner-theme="dark"] .owner-app-shell {
   font-size: max(13px, calc(14px * var(--owner-font-scale, 1)));
 }
 
-.owner-app-shell .dashboard-route-content .o04-add-editor .medicine-editor-fields :is(input, select, textarea),
-.owner-app-shell .dashboard-route-content .o04-receive-editor .medicine-editor-fields :is(input, select, textarea),
-.owner-app-shell .dashboard-route-content .o04-add-editor .medicine-catalogue-picker :is(input, select, textarea) {
+.owner-app-shell .dashboard-route-content .o04-add-editor .medicine-editor-fields :is(input:not([type="checkbox"]):not([type="radio"]):not([type="file"]), select, textarea),
+.owner-app-shell .dashboard-route-content .o04-receive-editor .medicine-editor-fields :is(input:not([type="checkbox"]):not([type="radio"]):not([type="file"]), select, textarea),
+.owner-app-shell .dashboard-route-content .o04-add-editor .medicine-catalogue-picker :is(input:not([type="checkbox"]):not([type="radio"]):not([type="file"]), select, textarea) {
   width: 100%;
   min-width: 0;
   min-height: 46px;
@@ -6360,7 +6481,7 @@ html[data-owner-theme="dark"] .owner-app-shell {
   min-height: 96px;
 }
 
-.owner-app-shell .dashboard-route-content .o04-add-editor .medicine-editor-fields :is(input, select, textarea):read-only,
+.owner-app-shell .dashboard-route-content .o04-add-editor .medicine-editor-fields :is(input:not([type="checkbox"]):not([type="radio"]):not([type="file"]), select, textarea):read-only,
 .owner-app-shell .dashboard-route-content .o04-add-editor .medicine-catalogue-picker :is(input, select, textarea):disabled {
   color: var(--owner-muted);
   background: var(--owner-sand);
@@ -6562,7 +6683,7 @@ html[data-owner-theme="dark"] .owner-app-shell {
   font-size: max(14px, calc(15px * var(--owner-font-scale, 1)));
 }
 
-.owner-app-shell .dashboard-route-content .o31-edit-field-grid :is(input, select, textarea):read-only,
+.owner-app-shell .dashboard-route-content .o31-edit-field-grid :is(input:not([type="file"]), select, textarea):read-only,
 .owner-app-shell .dashboard-route-content .o31-edit-field-grid select:disabled {
   color: var(--owner-muted);
   background: var(--owner-sand);
@@ -6751,6 +6872,10 @@ html[data-owner-theme="dark"] .owner-app-shell {
     padding: 16px 14px calc(104px + env(safe-area-inset-bottom));
   }
 
+  .owner-app-shell .dashboard-route-content .o04-inventory-screen {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .owner-app-shell .dashboard-route-content .o04-page-heading {
     display: grid;
     gap: 12px;
@@ -6767,8 +6892,16 @@ html[data-owner-theme="dark"] .owner-app-shell {
   }
 
   .owner-app-shell .dashboard-route-content .o04-inventory-overview article {
-    min-height: 76px;
-    padding: 11px;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    align-content: center;
+    min-height: 64px;
+    gap: 5px;
+    padding: 9px;
+  }
+
+  .owner-app-shell .dashboard-route-content .o04-inventory-overview article > strong {
+    text-align: right;
   }
 
   .owner-app-shell .dashboard-route-content .o04-search-row {
@@ -6894,6 +7027,35 @@ html[data-owner-theme="dark"] .owner-app-shell {
 }
 
 @media (max-width: 360px) {
+  .owner-app-shell .dashboard-route-content .o04-inventory-screen {
+    gap: 10px;
+  }
+
+  .owner-app-shell .dashboard-route-content .o04-page-heading {
+    gap: 10px;
+  }
+
+  .owner-app-shell .dashboard-route-content .o04-page-heading p {
+    display: none;
+  }
+
+  .owner-app-shell .dashboard-route-content .o04-heading-actions {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .owner-app-shell .dashboard-route-content .o04-heading-actions > * {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .owner-app-shell .dashboard-route-content .o04-selected-actions {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .owner-app-shell .dashboard-route-content .o04-selected-actions > div {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .owner-app-shell .dashboard-route-content .o04-medicine-row {
     grid-template-columns: 36px minmax(0, 1fr);
   }

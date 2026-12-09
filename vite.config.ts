@@ -10,7 +10,23 @@ export default defineConfig({
     noDiscovery: true,
     include: ['react', 'react-dom/client', 'react-router-dom', 'framer-motion', 'recharts'],
   },
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: 'framework', test: /node_modules\/(?:react|react-dom|react-router-dom)\// },
+            { name: 'motion', test: /node_modules\/framer-motion\// },
+            { name: 'charts', test: /node_modules\/(?:recharts|recharts-scale|react-smooth|d3-[^/]+)\// },
+          ],
+        },
+      },
+    },
+  },
   server: {
+    host: '127.0.0.1',
+    port: 5173,
+    strictPort: true,
     watch: {
       ignored: ['**/android/**'],
     },

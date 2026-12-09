@@ -75,7 +75,7 @@ export function OwnerApplicationShell({
   return (
     <div
       className="owner-workspace-shell"
-      style={{ '--owner-font-scale': fontScale } as CSSProperties}
+      style={{ '--owner-ui-scale': fontScale } as CSSProperties}
     >
       <aside className="owner-sidebar" aria-label="Pharmacy workspace navigation">
         <NavLink className="owner-brand" to="/dashboard" aria-label="Pharma Plus overview">

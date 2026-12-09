@@ -224,6 +224,10 @@ CREATE TABLE IF NOT EXISTS inventory_batches (
   quantity_received INTEGER NOT NULL CHECK (quantity_received >= 0),
   quantity_remaining INTEGER NOT NULL CHECK (quantity_remaining >= 0),
   quantity_blocked INTEGER NOT NULL DEFAULT 0,
+  quantity_damaged INTEGER NOT NULL DEFAULT 0 CHECK (quantity_damaged >= 0),
+  quantity_quarantined INTEGER NOT NULL DEFAULT 0 CHECK (quantity_quarantined >= 0),
+  quantity_expired INTEGER NOT NULL DEFAULT 0 CHECK (quantity_expired >= 0),
+  quantity_other_blocked INTEGER NOT NULL DEFAULT 0 CHECK (quantity_other_blocked >= 0),
   purchase_price NUMERIC(12, 2) NOT NULL DEFAULT 0 CHECK (purchase_price >= 0),
   purchase_cost_known BOOLEAN NOT NULL DEFAULT false,
   manufacturing_date DATE,
@@ -298,6 +302,23 @@ ALTER TABLE inventory_batches ADD COLUMN IF NOT EXISTS quantity_blocked INTEGER 
 ALTER TABLE inventory_batches DROP CONSTRAINT IF EXISTS inventory_batches_quantity_blocked_check;
 ALTER TABLE inventory_batches ADD CONSTRAINT inventory_batches_quantity_blocked_check
   CHECK (quantity_blocked >= 0 AND quantity_blocked <= quantity_remaining);
+ALTER TABLE inventory_batches
+  ADD COLUMN IF NOT EXISTS quantity_damaged INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE inventory_batches
+  ADD COLUMN IF NOT EXISTS quantity_quarantined INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE inventory_batches
+  ADD COLUMN IF NOT EXISTS quantity_expired INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE inventory_batches
+  ADD COLUMN IF NOT EXISTS quantity_other_blocked INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE inventory_batches DROP CONSTRAINT IF EXISTS inventory_batches_condition_quantities_check;
+ALTER TABLE inventory_batches ADD CONSTRAINT inventory_batches_condition_quantities_check
+  CHECK (
+    quantity_damaged >= 0 AND
+    quantity_quarantined >= 0 AND
+    quantity_expired >= 0 AND
+    quantity_other_blocked >= 0 AND
+    quantity_damaged + quantity_quarantined + quantity_expired + quantity_other_blocked <= quantity_blocked
+  );
 
 CREATE INDEX IF NOT EXISTS inventory_batches_available_idx
   ON inventory_batches(medicine_id, expiry_date, received_at)
@@ -354,6 +375,8 @@ CREATE TABLE IF NOT EXISTS inventory_audits (
   reason TEXT NOT NULL CHECK (char_length(reason) BETWEEN 3 AND 1000),
   authorizer_user_id BIGINT NOT NULL REFERENCES user_accounts(id) ON DELETE RESTRICT,
   authorizer_name TEXT NOT NULL,
+  system_condition_quantities JSONB,
+  counted_condition_quantities JSONB,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   CHECK (counted_sellable_quantity <= counted_quantity),
   CHECK (system_sellable_quantity <= system_quantity),
