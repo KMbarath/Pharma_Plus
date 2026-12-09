@@ -1780,7 +1780,8 @@ test('scanner-disabled mode permits text enquiries but blocks every image submis
     fields: { message: 'Image attachment test' },
     file: { name: 'medicine.png', type: 'image/png', bytes: png },
   })
-  assert.equal(replyImageAttempt.response.status, 400)
+  assert.equal(replyImageAttempt.response.status, 503)
+  assert.match(replyImageAttempt.body.error, /malware scanning is enabled/i)
   const enquiryList = await apiRequest('/api/me/medicine-enquiries', { token: customerSession.token })
   const enquirySummary = enquiryList.body.find(({ id }) => id === textEnquiry.body.id)
   assert.equal(enquirySummary.question, enquiryMessage)
@@ -1962,6 +1963,69 @@ test('opening inventory with stock requires a valid batch expiry date', async ()
   })
   assert.equal(response.status, 400)
   assert.match(body.error, /expiry date is required/i)
+})
+
+test('real ClamAV scans and retrieves medicine enquiry images', {
+  skip: !uploadIntegrationEnabled,
+}, async () => {
+  const pharmacyId = ownerSession.user.pharmacyId
+  await testPool.query(
+    "UPDATE pharmacies SET approval_status = 'approved' WHERE id = $1",
+    [pharmacyId],
+  )
+  const png = await sharp({
+    create: {
+      width: 24,
+      height: 24,
+      channels: 4,
+      background: { r: 30, g: 130, b: 80, alpha: 1 },
+    },
+  }).png().toBuffer()
+  const enquiry = await apiMultipartRequest('/api/me/medicine-enquiries', {
+    token: customerSession.token,
+    fields: { pharmacyId: String(pharmacyId), message: 'Can you identify this package?' },
+    file: { name: 'medicine.png', type: 'image/png', bytes: png },
+  })
+  assert.equal(enquiry.response.status, 201, enquiry.body?.error)
+  const firstThread = await apiRequest(`/api/me/medicine-enquiries/${enquiry.body.id}`, {
+    token: customerSession.token,
+  })
+  assert.equal(firstThread.response.status, 200, firstThread.body?.error)
+  assert.equal(firstThread.body.messages[0].attachments.length, 1)
+  const initialAttachmentId = firstThread.body.messages[0].attachments[0].id
+  const initialImage = await apiFileRequest(`/api/me/medicine-enquiries/attachments/${initialAttachmentId}/file`, {
+    token: customerSession.token,
+  })
+  assert.equal(initialImage.response.status, 200)
+  assert.deepEqual(initialImage.bytes, png)
+  const pharmacyImage = await apiFileRequest(`/api/owner/medicine-enquiries/attachments/${initialAttachmentId}/file`, {
+    token: ownerSession.token,
+  })
+  assert.equal(pharmacyImage.response.status, 200)
+  assert.deepEqual(pharmacyImage.bytes, png)
+  const otherCustomerImage = await apiFileRequest(`/api/me/medicine-enquiries/attachments/${initialAttachmentId}/file`, {
+    token: secondCustomerSession.token,
+  })
+  assert.equal(otherCustomerImage.response.status, 404)
+
+  const reply = await apiMultipartRequest(`/api/me/medicine-enquiries/${enquiry.body.id}/messages`, {
+    token: customerSession.token,
+    fields: { message: 'Here is a follow-up photo.' },
+    file: { name: 'medicine-follow-up.png', type: 'image/png', bytes: png },
+  })
+  assert.equal(reply.response.status, 201, reply.body?.error)
+  const repliedThread = await apiRequest(`/api/me/medicine-enquiries/${enquiry.body.id}`, {
+    token: customerSession.token,
+  })
+  assert.equal(repliedThread.response.status, 200, repliedThread.body?.error)
+  assert.equal(repliedThread.body.messages[1].body, 'Here is a follow-up photo.')
+  assert.equal(repliedThread.body.messages[1].attachments.length, 1)
+  const followUpId = repliedThread.body.messages[1].attachments[0].id
+  const followUpImage = await apiFileRequest(`/api/me/medicine-enquiries/attachments/${followUpId}/file`, {
+    token: customerSession.token,
+  })
+  assert.equal(followUpImage.response.status, 200)
+  assert.deepEqual(followUpImage.bytes, png)
 })
 
 test('real ClamAV scans isolated product images and encrypted prescriptions with scoped retrieval', {

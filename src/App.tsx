@@ -1968,17 +1968,39 @@ function isValidMedicineDate(value: string) {
     parsed.toISOString().slice(0, 10) === value
 }
 
-const categories = [
-  { name: 'Tablets', icon: '💊' },
-  { name: 'Capsules', icon: '🧴' },
-  { name: 'Syrups', icon: '🥤' },
-  { name: 'First Aid', icon: '🩹' },
-  { name: 'Syringes', icon: '💉' },
-  { name: 'ORS', icon: '🧃' },
-  { name: 'Sprays', icon: '🧪' },
-  { name: 'Vitamins', icon: '🌿' },
-  { name: 'Medical Devices', icon: '🩺' },
-]
+const categoryIconByName: Record<string, string> = {
+  'allergy care': '🌼',
+  antibiotics: '🧫',
+  'baby care': '🍼',
+  'blood pressure': '📈',
+  capsules: '💊',
+  'cardiac care': '❤️',
+  'cold and cough': '🤧',
+  'diabetes care': '🩸',
+  'digestive health': '🍽️',
+  'ear care': '👂',
+  'eye care': '👁️',
+  'fever and inflammation': '🌡️',
+  'first aid': '🩹',
+  'healthcare products': '🛍️',
+  'medical devices': '🩺',
+  medicines: '⚕️',
+  ors: '🧃',
+  other: '📦',
+  'other medicines': '🧪',
+  'pain relief': '🤕',
+  'personal care': '🧼',
+  'respiratory care': '🫁',
+  'skin care': '🧴',
+  sprays: '💨',
+  'surgical products': '🏥',
+  syringes: '💉',
+  syrups: '🥤',
+  tablets: '🔵',
+  vitamins: '🌿',
+  'vitamins and supplements': '🥬',
+  "women's health": '🌸',
+}
 
 const ownerMedicineCategoryOptions = [
   'Tablets', 'Capsules', 'Syrups', 'ORS', 'Sprays', 'Vitamins',
@@ -2072,7 +2094,7 @@ function Application() {
       setProducts((medicinesResult as InventoryRecord[]).map(mapCatalogProduct))
       setStoreCategories((categoriesResult as Array<{ name: string }>).map(({ name }) => ({
         name,
-        icon: categories.find((category) => category.name === name)?.icon ?? '💊',
+        icon: categoryIconByName[name.trim().toLowerCase()] ?? '📦',
       })))
       setPharmacies(pharmaciesResult as PharmacyChoice[])
       setCatalogError('')
@@ -4192,14 +4214,73 @@ function CustomerMedicineEnquiryThreadPage({
   locale: CustomerLocale
 }) {
   const navigate = useNavigate()
+  const cameraInput = useRef<HTMLInputElement>(null)
+  const galleryInput = useRef<HTMLInputElement>(null)
   const { id } = useParams()
   const enquiryId = Number(id)
   const [enquiry, setEnquiry] = useState<MedicineEnquiry | null>(null)
   const [reply, setReply] = useState('')
+  const [selectedImage, setSelectedImage] = useState<{ file: File; preview: string } | null>(null)
+  const [uploadCapability, setUploadCapability] = useState<{
+    scannerEnabled: boolean
+    encryptionConfigured: boolean
+    medicineEnquiryImageUploadAvailable: boolean
+  } | null>(null)
+  const [capabilityError, setCapabilityError] = useState('')
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const text = (key: Parameters<typeof customerText>[1]) => customerText(locale, key)
+  const selectImage = (file: File | undefined) => {
+    if (!file) return
+    if (file.size > 5 * 1024 * 1024) {
+      setError('Enquiry images must be 5 MB or smaller.')
+      setSelectedImage(null)
+      if (cameraInput.current) cameraInput.current.value = ''
+      if (galleryInput.current) galleryInput.current.value = ''
+      return
+    }
+    setError('')
+    setSelectedImage({ file, preview: URL.createObjectURL(file) })
+  }
+
+  const selectedImagePreview = selectedImage?.preview
+  useEffect(() => () => {
+    if (selectedImagePreview) URL.revokeObjectURL(selectedImagePreview)
+  }, [selectedImagePreview])
+
+  useEffect(() => {
+    let cancelled = false
+    void authenticatedApiFetch('/api/me/prescriptions/capability', session.token)
+      .then(async (response) => {
+        const result = await response.json() as {
+          scannerEnabled?: boolean
+          encryptionConfigured?: boolean
+          medicineEnquiryImageUploadAvailable?: boolean
+          error?: string
+        }
+        if (!response.ok) throw new Error(result.error || 'Could not check secure image availability.')
+        if (typeof result.medicineEnquiryImageUploadAvailable !== 'boolean') {
+          throw new Error('Could not verify secure image availability.')
+        }
+        if (!cancelled) {
+          setUploadCapability({
+            scannerEnabled: result.scannerEnabled === true,
+            encryptionConfigured: result.encryptionConfigured === true,
+            medicineEnquiryImageUploadAvailable: result.medicineEnquiryImageUploadAvailable,
+          })
+          setCapabilityError('')
+        }
+      })
+      .catch((requestError: unknown) => {
+        if (!cancelled) {
+          setCapabilityError(requestError instanceof Error
+            ? requestError.message
+            : 'Could not check secure image availability.')
+        }
+      })
+    return () => { cancelled = true }
+  }, [session.token])
 
   const loadThread = useCallback(async () => {
     if (!Number.isSafeInteger(enquiryId) || enquiryId < 1) {
@@ -4233,17 +4314,30 @@ function CustomerMedicineEnquiryThreadPage({
   const submitReply = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (!enquiry || busy) return
+    if (selectedImage && selectedImage.file.size > 5 * 1024 * 1024) {
+      setError('Enquiry images must be 5 MB or smaller.')
+      return
+    }
+    if (selectedImage && uploadCapability?.medicineEnquiryImageUploadAvailable !== true) {
+      setError(text('enquiry.imageUnavailable'))
+      return
+    }
     setBusy(true)
     setError('')
     try {
+      const form = new FormData()
+      form.set('message', reply.trim())
+      if (selectedImage) form.set('file', selectedImage.file)
       const response = await authenticatedApiFetch(`/api/me/medicine-enquiries/${enquiry.id}/messages`, session.token, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: reply.trim() }),
+        body: form,
       })
       const result = await response.json() as { error?: string }
       if (!response.ok) throw new Error(result.error || 'Could not send your reply.')
       setReply('')
+      setSelectedImage(null)
+      if (cameraInput.current) cameraInput.current.value = ''
+      if (galleryInput.current) galleryInput.current.value = ''
       await loadThread()
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : 'Could not send your reply.')
@@ -4253,6 +4347,16 @@ function CustomerMedicineEnquiryThreadPage({
   }
 
   const firstCustomerMessage = enquiry?.messages.find((message) => message.senderRole === 'customer')
+  const canAttachImage = uploadCapability?.medicineEnquiryImageUploadAvailable === true
+  const attachmentUnavailableMessage = capabilityError
+    ? `${text('enquiry.imageUnavailable')}: ${capabilityError}`
+    : !uploadCapability
+      ? text('enquiry.checkingImageAvailability')
+      : !uploadCapability.scannerEnabled
+        ? text('enquiry.imageUnavailableScanner')
+        : !uploadCapability.encryptionConfigured
+          ? text('enquiry.imageUnavailableEncryption')
+          : text('enquiry.imageUnavailableStorage')
   const subjectMatch = firstCustomerMessage?.body.match(/^Subject: ([^\r\n]+)\r?\n\r?\n/)
   const conversationMessages = enquiry
     ? enquiry.messages.map((message) => message.id === firstCustomerMessage?.id && subjectMatch
@@ -4317,6 +4421,62 @@ function CustomerMedicineEnquiryThreadPage({
             <p>{text('enquiry.threadNotice')}</p>
           </aside>
           <form className="c23-message-composer" onSubmit={submitReply}>
+            {selectedImage && (
+              <div className="c23-selected-attachment">
+                <img src={selectedImage.preview} alt={text('enquiry.imagePreview')} />
+                <span>{selectedImage.file.name}</span>
+                <button
+                  type="button"
+                  aria-label="Remove selected image"
+                  onClick={() => {
+                    setSelectedImage(null)
+                    if (cameraInput.current) cameraInput.current.value = ''
+                    if (galleryInput.current) galleryInput.current.value = ''
+                  }}
+                >
+                  <X className="icon" aria-hidden="true" />
+                </button>
+              </div>
+            )}
+            <input
+              ref={cameraInput}
+              className="medicine-enquiry-file-input"
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              capture="environment"
+              aria-label={text('enquiry.camera')}
+              disabled={!canAttachImage || busy}
+              onChange={(event) => selectImage(event.target.files?.[0])}
+            />
+            <input
+              ref={galleryInput}
+              className="medicine-enquiry-file-input"
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              aria-label={text('enquiry.gallery')}
+              disabled={!canAttachImage || busy}
+              onChange={(event) => selectImage(event.target.files?.[0])}
+            />
+            <button
+              type="button"
+              className="c23-attach-button"
+              disabled={!canAttachImage || busy}
+              aria-label={text('enquiry.camera')}
+              title={canAttachImage ? text('enquiry.camera') : attachmentUnavailableMessage}
+              onClick={() => cameraInput.current?.click()}
+            >
+              <Camera className="icon" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="c23-attach-button"
+              disabled={!canAttachImage || busy}
+              aria-label={text('enquiry.gallery')}
+              title={canAttachImage ? text('enquiry.gallery') : attachmentUnavailableMessage}
+              onClick={() => galleryInput.current?.click()}
+            >
+              <ImagePlus className="icon" aria-hidden="true" />
+            </button>
             <textarea
               id="customer-enquiry-reply"
               required
@@ -4327,10 +4487,13 @@ function CustomerMedicineEnquiryThreadPage({
               placeholder={text('enquiry.threadReplyPlaceholder')}
               aria-label={text('enquiry.reply')}
             />
-            <button type="submit" disabled={busy || !reply.trim()} aria-label={text('enquiry.sendMessage')}>
+            <button type="submit" className="c23-send-button" disabled={busy || !reply.trim()} aria-label={text('enquiry.sendMessage')}>
               <Send className="icon" aria-hidden="true" />
               <span>{busy ? text('enquiry.sending') : text('enquiry.sendMessage')}</span>
             </button>
+            <small className="c23-attachment-status">
+              {canAttachImage ? text('enquiry.imageGuidance') : attachmentUnavailableMessage}
+            </small>
           </form>
         </>
       ) : null}

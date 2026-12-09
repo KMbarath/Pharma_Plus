@@ -785,6 +785,7 @@ function scanUploadedBuffer(buffer) {
   return scanForMalware(buffer, {
     enabled: clamAvEnabled,
     scannerPath: process.env.CLAMSCAN_PATH || 'clamscan',
+    databaseDirectory: process.env.CLAMAV_DATABASE_DIR,
   })
 }
 
@@ -5181,6 +5182,9 @@ app.post('/api/me/medicine-enquiries', requireCustomer, parseMedicineEnquiryUplo
   }
   if (!message) return response.status(400).json({ error: 'Enter a question of 1 to 2000 characters.' })
   if (imageError) return response.status(400).json({ error: imageError })
+  if (request.file && !/^[\da-f]{64}$/i.test(prescriptionStorageKey)) {
+    return response.status(503).json({ error: 'Encrypted image storage is not configured. The enquiry was not saved.' })
+  }
   if (request.file && !objectStorage) {
     return response.status(503).json({ error: 'Private image storage is unavailable. The enquiry was not saved.' })
   }
@@ -5299,15 +5303,42 @@ app.get('/api/me/medicine-enquiries/:id', requireCustomer, async (request, respo
 async function replyToMedicineEnquiry(request, response, next, { scopeColumn, scopeId, senderRole, status }) {
   const enquiryId = Number(request.params.id)
   const message = validateMedicineEnquiryMessage(request.body?.message)
+  const imageError = validateMedicineEnquiryImage(request.file)
   if (!Number.isSafeInteger(enquiryId) || enquiryId < 1) {
     return response.status(400).json({ error: 'Invalid medicine enquiry ID.' })
   }
   if (!message) return response.status(400).json({ error: 'Enter a reply of 1 to 2000 characters.' })
+  if (imageError) return response.status(400).json({ error: imageError })
+  if (request.file && !/^[\da-f]{64}$/i.test(prescriptionStorageKey)) {
+    return response.status(503).json({ error: 'Encrypted image storage is not configured. The reply was not sent.' })
+  }
+  if (request.file && !objectStorage) {
+    return response.status(503).json({ error: 'Private image storage is unavailable. The reply was not sent.' })
+  }
 
   let client
+  let uploadedKey
+  let transactionStarted = false
   try {
+    if (request.file) {
+      const authorizedEnquiry = await pool.query(
+        `SELECT 1 FROM medicine_enquiries WHERE id = $1 AND ${scopeColumn} = $2`,
+        [enquiryId, scopeId],
+      )
+      if (!authorizedEnquiry.rowCount) {
+        return response.status(404).json({ error: 'Medicine enquiry was not found.' })
+      }
+      await scanUploadedBuffer(request.file.buffer)
+      uploadedKey = `medicine-enquiries/${enquiryId}/${randomUUID()}.bin`
+      await objectStorage.put(uploadedKey, encryptPrescription(request.file.buffer), {
+        contentType: 'application/octet-stream',
+        cacheControl: 'no-store',
+      })
+    }
+
     client = await pool.connect()
     await client.query('BEGIN')
+    transactionStarted = true
     const enquiry = await client.query(
       `SELECT id, customer_account_id AS "customerAccountId", pharmacy_id AS "pharmacyId"
        FROM medicine_enquiries
@@ -5317,6 +5348,14 @@ async function replyToMedicineEnquiry(request, response, next, { scopeColumn, sc
     )
     if (!enquiry.rowCount) {
       await rollbackTransaction(client)
+      transactionStarted = false
+      if (uploadedKey) {
+        try {
+          await objectStorage.delete(uploadedKey)
+        } catch (cleanupError) {
+          console.error('Could not remove an uncommitted medicine enquiry image:', safeErrorDetails(cleanupError))
+        }
+      }
       return response.status(404).json({ error: 'Medicine enquiry was not found.' })
     }
     const inserted = await client.query(
@@ -5325,6 +5364,15 @@ async function replyToMedicineEnquiry(request, response, next, { scopeColumn, sc
        RETURNING id::int AS id, body, sender_role AS "senderRole", created_at AS "createdAt"`,
       [enquiryId, request.user.id, senderRole, message],
     )
+    if (request.file) {
+      await client.query(
+        `INSERT INTO medicine_enquiry_attachments
+           (message_id, storage_key, mime_type, file_size, file_sha256)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [inserted.rows[0].id, uploadedKey, request.file.mimetype, request.file.buffer.length,
+          createHash('sha256').update(request.file.buffer).digest('hex')],
+      )
+    }
     await client.query(
       `UPDATE medicine_enquiries SET status = $2, updated_at = now() WHERE id = $1`,
       [enquiryId, status],
@@ -5349,17 +5397,25 @@ async function replyToMedicineEnquiry(request, response, next, { scopeColumn, sc
       })],
     )
     await client.query('COMMIT')
+    transactionStarted = false
     response.set('Cache-Control', 'no-store')
     response.status(201).json(inserted.rows[0])
   } catch (error) {
-    if (client) await rollbackTransaction(client)
+    if (client && transactionStarted) await rollbackTransaction(client)
+    if (uploadedKey) {
+      try {
+        await objectStorage.delete(uploadedKey)
+      } catch (cleanupError) {
+        console.error('Could not remove an uncommitted medicine enquiry image:', safeErrorDetails(cleanupError))
+      }
+    }
     next(error)
   } finally {
     client?.release()
   }
 }
 
-app.post('/api/me/medicine-enquiries/:id/messages', requireCustomer, (request, response, next) => {
+app.post('/api/me/medicine-enquiries/:id/messages', requireCustomer, parseMedicineEnquiryUpload, requireMalwareScannerForFile, (request, response, next) => {
   void replyToMedicineEnquiry(request, response, next, {
     scopeColumn: 'customer_account_id',
     scopeId: request.user.id,
