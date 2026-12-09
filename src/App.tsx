@@ -3462,7 +3462,6 @@ function CustomerCatalogPage({
       product.dosageForm,
       product.pack,
       product.category,
-      product.pharmacyName,
       product.manufacturer,
     ].filter(Boolean).join(' ').toLowerCase()
     const matchesText = !normalizedQuery || searchText.includes(normalizedQuery)
@@ -3508,8 +3507,8 @@ function CustomerCatalogPage({
           <Search className="icon" aria-hidden="true" />
           <input
             type="search"
-            aria-label="Search by name, ingredient or strength"
-            placeholder="Search by name, ingredient or strength"
+            aria-label="Search by name, brand, ingredient or strength"
+            placeholder="Search by name, brand, ingredient or strength"
             value={query}
             onChange={(event) => updateSearchQuery(event.target.value)}
           />
@@ -3559,7 +3558,11 @@ function CustomerCatalogPage({
                 </button>
               </div>
               <h2>{product.name}</h2>
-              <p>{product.pack || product.category}</p>
+              <p className="c03-product-meta">{[
+                product.brandName && product.brandName.toLowerCase() !== product.name.toLowerCase() ? product.brandName : null,
+                product.genericName && product.genericName.toLowerCase() !== product.name.toLowerCase() ? product.genericName : null,
+                product.pack || product.category,
+              ].filter(Boolean).join(' · ')}</p>
               {product.prescriptionRequired && <span className="c03-rx-label">Prescription required</span>}
               <div className="c03-product-price">
                 <strong>₹{product.price.toLocaleString('en-IN')}</strong>
@@ -4102,10 +4105,12 @@ function CustomerMedicineEnquiryCreatePage({
   return (
     <motion.main initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} className="screen customer-screen c22-new-enquiry-screen">
       <header className="c22-new-enquiry-header">
-        <BackButton fallback="/medicine-enquiries" />
-        <div>
+        <div className="c22-new-enquiry-heading">
           <p className="eyebrow">CUSTOMER</p>
-          <h1>{text('enquiry.start')}</h1>
+          <div className="c22-new-enquiry-title-row">
+            <BackButton fallback="/medicine-enquiries" />
+            <h1>{text('enquiry.start')}</h1>
+          </div>
         </div>
       </header>
       {error && <p className="owner-form-error" role="alert">{error}</p>}
@@ -5042,7 +5047,7 @@ function CustomerCartPage({
     <motion.main className="screen customer-page-screen cart-page-screen c10-cart-screen" initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }}>
       <header className="customer-page-header c10-cart-header">
         <div className="c10-cart-title-row">
-          <BackButton fallback="/catalog" />
+          <BackButton fallback="/catalog" forceFallback />
           <span>
             <p className="eyebrow">CUSTOMER</p>
             <h1>Your cart</h1>
@@ -5105,18 +5110,20 @@ function CustomerCartPage({
             <PackageCheck className="icon" />
             <span>One pharmacy per cart. This cart stays in this browser session and resets on reload. Stock is not reserved; availability is checked again at checkout.</span>
           </p>
-          <section className="c10-subtotal-card" aria-label="Cart subtotal">
-            <span>Items subtotal</span><strong>₹{subtotal.toLocaleString('en-IN')}</strong>
-            <span>Delivery</span><strong>Calculated at checkout</strong>
-          </section>
-          <button
-            type="button"
-            className="c10-continue-button"
-            onClick={() => navigate('/checkout')}
-            disabled={mixedPharmacyCart}
-          >
-            Continue to checkout
-          </button>
+          <div className="c10-cart-summary">
+            <section className="c10-subtotal-card" aria-label="Cart subtotal">
+              <span>Items subtotal</span><strong>₹{subtotal.toLocaleString('en-IN')}</strong>
+              <span>Delivery</span><strong>Calculated at checkout</strong>
+            </section>
+            <button
+              type="button"
+              className="c10-continue-button"
+              onClick={() => navigate('/checkout')}
+              disabled={mixedPharmacyCart}
+            >
+              Continue to checkout
+            </button>
+          </div>
         </>
       ) : (
         <div className="empty-state-card checkout-empty c10-empty-cart">
@@ -5130,11 +5137,11 @@ function CustomerCartPage({
   )
 }
 
-function BackButton({ fallback = '/' }: { fallback?: string }) {
+function BackButton({ fallback = '/', forceFallback = false }: { fallback?: string; forceFallback?: boolean }) {
   const navigate = useNavigate()
   return (
     <button type="button" className="page-back-button" onClick={() => {
-      if (window.history.state?.idx > 0) navigate(-1)
+      if (!forceFallback && window.history.state?.idx > 0) navigate(-1)
       else navigate(fallback)
     }}>
       <ArrowLeft className="icon" /> <span>Back</span>
@@ -10698,7 +10705,7 @@ function AuthenticationPage({
         {requestError && <p className="auth-error" role="alert">{requestError}</p>}
         <form className="auth-form" onSubmit={submit}>
           {isSignUp && (
-            <div className="auth-fields two-column">
+            <div className="auth-fields auth-signup-fields">
               <label>
                 {role === 'customer' ? 'Your name' : 'Owner name'}
                 <input autoComplete="name" required minLength={2} placeholder="Full name" value={form.fullName} onChange={(event) => setForm({ ...form, fullName: event.target.value })} />

@@ -2,23 +2,117 @@
   font-family: 'Inter', 'Segoe UI', sans-serif;
   line-height: 1.5;
   font-weight: 400;
-  color: #050505;
-  background: #f7f7f7;
+  color: var(--text-primary);
+  background: var(--app-background);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  --app-background: #f2f4f6;
+  --surface-primary: #fff;
+  --surface-secondary: #f7f8fa;
+  --surface-elevated: #fff;
+  --surface-input: #fff;
+  --surface-hover: #e9edf2;
+  --surface-selected: #e4ecf7;
+  --text-primary: #20262f;
+  --text-secondary: #46515e;
+  --text-muted: #606b78;
+  --text-disabled: #9099a5;
+  --border-subtle: #e3e7ec;
+  --border-default: #d7dde4;
+  --border-strong: #8995a3;
+  --brand-racing-blue: #164c94;
+  --brand-sky-blue: #036b9c;
+  --brand-motorsport-red: #c72c41;
+  --brand-silver: #d7dde4;
+  --action-primary: #164c94;
+  --action-primary-text: #fff;
+  --action-primary-hover: #103b76;
+  --action-secondary: #e4ecf7;
+  --action-secondary-text: #164c94;
+  --accent-cobalt: #3659b5;
+  --accent-emerald: #18734b;
+  --accent-violet: #6746a6;
+  --accent-amber: #946000;
+  --accent-rose: #a63d65;
+  --accent-cyan: #087685;
+  --accent-silver: #606b78;
+  --success-text: #18734b;
+  --success-background: #e5f3ea;
+  --warning-text: #946000;
+  --warning-background: #fff1db;
+  --danger-text: #b42335;
+  --danger-background: #fce8eb;
+  --info-text: #164c94;
+  --info-background: #e7effb;
+  --focus-ring: #164c94;
+  --font-family: 'Inter', 'Segoe UI', sans-serif;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --radius-control: 10px;
+  --radius-card: 16px;
+  --radius-panel: 20px;
+  --control-height: 42px;
+}
+
+html[data-customer-theme='dark'],
+html[data-owner-theme='dark'] {
+  color-scheme: dark;
+  --app-background: #111214;
+  --surface-primary: #202227;
+  --surface-secondary: #191b20;
+  --surface-elevated: #282c33;
+  --surface-input: #171a1f;
+  --surface-hover: #2b3038;
+  --surface-selected: #24344a;
+  --text-primary: #f1f3f6;
+  --text-secondary: #c9ced7;
+  --text-muted: #a4acb8;
+  --text-disabled: #747d89;
+  --border-subtle: #30343c;
+  --border-default: #41454d;
+  --border-strong: #606978;
+  --brand-racing-blue: #305fcc;
+  --brand-sky-blue: #71c7ff;
+  --brand-motorsport-red: #e64c59;
+  --brand-silver: #c9ced7;
+  --action-primary: #71c7ff;
+  --action-primary-text: #111214;
+  --action-primary-hover: #94d5ff;
+  --action-secondary: #303a48;
+  --action-secondary-text: #f1f3f6;
+  --accent-cobalt: #8ba6f7;
+  --accent-emerald: #77cb9f;
+  --accent-violet: #b5a1e7;
+  --accent-amber: #f0b567;
+  --accent-rose: #f0a2b8;
+  --accent-cyan: #6dd5df;
+  --accent-silver: #c9ced7;
+  --success-text: #77cb9f;
+  --success-background: #20382d;
+  --warning-text: #f0b567;
+  --warning-background: #403122;
+  --danger-text: #ff8993;
+  --danger-background: #40252b;
+  --info-text: #71c7ff;
+  --info-background: #203449;
+  --focus-ring: #71c7ff;
 }
 
 html {
-  background: #f3f3f1;
+  background: var(--app-background);
 }
 
 body {
   margin: 0;
   min-width: 320px;
   min-height: 100vh;
-  background: #f3f3f1;
+  background: var(--app-background);
 }
 
 #root {

@@ -1,40 +1,40 @@
 .owner-app-shell {
-  --owner-bg: #f4f1ea;
-  --owner-surface: #fffefa;
-  --owner-elevated: #ffffff;
-  --owner-text: #2f3a2f;
-  --owner-muted: #59645b;
-  --owner-border: #ded8cb;
-  --owner-sage: #5e7a5b;
-  --owner-sage-soft: #e7eee4;
-  --owner-sand: #f4f1ea;
-  --owner-oat: #d9cbb3;
-  --owner-focus: #456b43;
-  --owner-danger: #9c322b;
-  --owner-success: #2d6844;
-  --owner-warning: #805d19;
-  --owner-button-text: #ffffff;
+  --owner-bg: var(--app-background);
+  --owner-surface: var(--surface-primary);
+  --owner-elevated: var(--surface-elevated);
+  --owner-text: var(--text-primary);
+  --owner-muted: var(--text-muted);
+  --owner-border: var(--border-default);
+  --owner-sage: var(--action-primary);
+  --owner-sage-soft: var(--surface-selected);
+  --owner-sand: var(--surface-secondary);
+  --owner-oat: var(--border-subtle);
+  --owner-focus: var(--focus-ring);
+  --owner-danger: var(--danger-text);
+  --owner-success: var(--success-text);
+  --owner-warning: var(--warning-text);
+  --owner-button-text: var(--action-primary-text);
   color: var(--owner-text);
   color-scheme: light;
   background: var(--owner-bg);
 }
 
 html[data-owner-theme="dark"] .owner-app-shell {
-  --owner-bg: #171d17;
-  --owner-surface: #202a21;
-  --owner-elevated: #283329;
-  --owner-text: #edf2e9;
-  --owner-muted: #b7c1b4;
-  --owner-border: #465146;
-  --owner-sage: #a4c29b;
-  --owner-sage-soft: #30402f;
-  --owner-sand: #302f28;
-  --owner-oat: #665c49;
-  --owner-focus: #b4d7a7;
-  --owner-danger: #ffb9ae;
-  --owner-success: #a7d6b1;
-  --owner-warning: #efcf83;
-  --owner-button-text: #172217;
+  --owner-bg: var(--app-background);
+  --owner-surface: var(--surface-primary);
+  --owner-elevated: var(--surface-elevated);
+  --owner-text: var(--text-primary);
+  --owner-muted: var(--text-muted);
+  --owner-border: var(--border-default);
+  --owner-sage: var(--action-primary);
+  --owner-sage-soft: var(--surface-selected);
+  --owner-sand: var(--surface-secondary);
+  --owner-oat: var(--border-subtle);
+  --owner-focus: var(--focus-ring);
+  --owner-danger: var(--danger-text);
+  --owner-success: var(--success-text);
+  --owner-warning: var(--warning-text);
+  --owner-button-text: var(--action-primary-text);
   color-scheme: dark;
 }
 
@@ -124,7 +124,7 @@ html[data-owner-theme="dark"] .owner-app-shell {
   margin: 0;
   padding: 4px 10px 6px;
   color: var(--owner-muted);
-  font-size: max(11px, calc(11px * var(--owner-font-scale, 1)));
+  font-size: max(12px, calc(12px * var(--owner-font-scale, 1)));
   font-weight: 750;
   letter-spacing: .04em;
 }
@@ -173,7 +173,7 @@ html[data-owner-theme="dark"] .owner-app-shell {
   border-radius: 99px;
   color: var(--owner-button-text);
   background: var(--owner-sage);
-  font-size: 11px;
+  font-size: max(12px, calc(12px * var(--owner-font-scale, 1)));
   font-weight: 800;
   text-align: center;
 }
@@ -489,7 +489,7 @@ html[data-owner-theme="dark"] .owner-app-shell {
 
 .owner-kpi-card > strong {
   overflow-wrap: anywhere;
-  font-size: clamp(19px, 2vw, 25px);
+  font-size: clamp(28px, calc(30px * var(--owner-font-scale, 1)), 36px);
   font-variant-numeric: tabular-nums;
   line-height: 1.2;
 }
@@ -853,7 +853,7 @@ html[data-owner-theme="dark"] .owner-app-shell {
     padding: 4px 2px;
     border-radius: 9px;
     color: var(--owner-muted);
-    font-size: max(11px, calc(11px * var(--owner-font-scale, 1)));
+    font-size: max(12px, calc(12px * var(--owner-font-scale, 1)));
     font-weight: 650;
     line-height: 1.15;
     text-decoration: none;

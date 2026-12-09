@@ -43,7 +43,7 @@ export default function OwnerSalesChart({
           tickFormatter={(value: number) => value >= 1000 ? `₹${(value / 1000).toLocaleString('en-IN')}k` : `₹${value}`}
         />
         <Tooltip
-          cursor={{ fill: 'rgba(20, 91, 52, 0.06)' }}
+          cursor={{ fill: 'var(--surface-hover)' }}
           labelFormatter={(bucket) => dateLabels.get(String(bucket)) ?? ''}
           formatter={(value, name) => [
             formatOwnerCurrency(Number(value)),
@@ -51,8 +51,8 @@ export default function OwnerSalesChart({
           ]}
           contentStyle={{ border: '1px solid var(--owner-border)', borderRadius: 10, color: 'var(--owner-text)', backgroundColor: 'var(--owner-surface)', boxShadow: '0 8px 24px rgb(20 45 28 / 10%)', fontSize: 13 }}
         />
-        <Bar xAxisId="sales-date" dataKey="grossSales" name="Gross order value" fill="var(--owner-sage)" radius={[4, 4, 0, 0]} maxBarSize={24} />
-        <Bar xAxisId="sales-date" dataKey="collectedPayments" name="Collected payments" fill="var(--owner-oat)" radius={[4, 4, 0, 0]} maxBarSize={24} />
+        <Bar xAxisId="sales-date" dataKey="grossSales" name="Gross order value" fill="var(--brand-racing-blue)" radius={[4, 4, 0, 0]} maxBarSize={24} />
+        <Bar xAxisId="sales-date" dataKey="collectedPayments" name="Collected payments" fill="var(--accent-emerald)" radius={[4, 4, 0, 0]} maxBarSize={24} />
       </BarChart>
     </ResponsiveContainer>
   )
