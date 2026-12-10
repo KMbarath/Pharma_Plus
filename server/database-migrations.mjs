@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 
 const migrationSources = [
-  ['0000-schema-baseline', new URL('../database/schema.sql', import.meta.url)],
+  ['0000-schema-baseline', new URL('../database/migrations/0000-schema-baseline.sql', import.meta.url)],
   ['2026-12-05-database-schema-compatibility', new URL('../database/migrations/2026-12-05-database-schema-compatibility.sql', import.meta.url)],
   ['2026-12-06-owner-catalogue-push', new URL('../database/migrations/2026-12-06-owner-catalogue-push.sql', import.meta.url)],
   ['2026-12-07-medicine-catalogue-details', new URL('../database/migrations/2026-12-07-medicine-catalogue-details.sql', import.meta.url)],
