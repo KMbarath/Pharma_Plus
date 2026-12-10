@@ -4219,8 +4219,8 @@ html[data-customer-theme='dark'] .c25-push-notice { border-color: #34483c; color
 .pos-totals p, .pos-invoice-totals p { display: flex; justify-content: space-between; gap: 12px; color: var(--muted); font-size: 13px; }
 .pos-totals .pos-grand-total { color: var(--ink); font-size: 16px; }
 .pos-submit { width: 100%; margin-top: 14px; }
-.pos-recent-sales { display: grid; gap: 8px; }
-.pos-recent-sales button { display: flex; justify-content: space-between; gap: 12px; padding: 11px; border: 1px solid var(--line); border-radius: 10px; color: var(--ink); background: #fff; text-align: left; }
+.pos-recent-sales { display: grid; gap: 8px; color: var(--color-text, var(--ink)); background: var(--color-surface, #fff); }
+.pos-recent-sales button { display: flex; justify-content: space-between; gap: 12px; padding: 11px; border: 1px solid var(--color-border, var(--line)); border-radius: 10px; color: var(--color-text, var(--ink)); background: var(--color-surface, #fff); text-align: left; }
 .pos-recent-sales button > span:last-child { display: grid; gap: 4px; justify-items: end; font-size: 13px; font-weight: 700; }
 .pos-invoice-print { display: grid; gap: 16px; }
 .pos-invoice-header { display: flex; justify-content: space-between; gap: 16px; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
@@ -4284,10 +4284,13 @@ html[data-customer-theme='dark'] .c25-push-notice { border-color: #34483c; color
 .o12-proceed-button, .o13-complete-button { width: 100%; min-height: 46px; }
 .o13-back-button { display: grid; flex: 0 0 36px; width: 36px; height: 36px; place-items: center; border: 1px solid var(--line); border-radius: 11px; color: var(--ink); background: var(--color-surface); font-size: 23px; line-height: 1; }
 .o13-payment-form { display: grid; gap: 11px; max-width: 680px; }
-.o13-sale-total { display: grid; gap: 5px; padding: 17px; border: 0; color: var(--color-on-brand); background: var(--color-primary); }
-.o13-sale-total p { margin: 0; color: var(--color-primary); font-size: 9px; font-weight: 850; letter-spacing: .12em; }
+.o13-sale-total { display: grid; gap: 5px; padding: 17px; border: 0; color: var(--action-primary-text); background: var(--color-primary); }
+.o13-sale-total p { margin: 0; color: var(--action-primary-text); font-size: 12px; font-weight: 850; letter-spacing: .12em; }
 .o13-sale-total strong { font-size: 23px; }
-.o13-sale-total small { color: var(--color-primary); font-size: 10px; }
+.o13-sale-total small { color: var(--action-primary-text); font-size: 12px; }
+html[data-owner-theme] .owner-app-shell .dashboard-route-content .o13-sale-total p:not(.owner-form-error):not(.verification-success):not([role="alert"]):not([role="status"]),
+html[data-owner-theme] .owner-app-shell .dashboard-route-content .o13-sale-total strong,
+html[data-owner-theme] .owner-app-shell .dashboard-route-content .o13-sale-total small { color: var(--action-primary-text); }
 .o13-payment-options { display: grid; gap: 8px; margin: 0; padding: 9px; }
 .o13-payment-options legend { padding: 0 5px; color: var(--ink); font-size: 12px; font-weight: 800; }
 .o13-payment-option { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 18px; align-items: center; gap: 10px; padding: 11px; border: 1px solid var(--line); border-radius: 12px; cursor: pointer; }
