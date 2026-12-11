@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { motion, useReducedMotion } from 'framer-motion'
 import ArrowLeft from 'lucide-react/icons/arrow-left'
@@ -2422,6 +2422,9 @@ function ApplicationRoutes({
   const navigate = useNavigate()
   const location = useLocation()
   const previousPathname = useRef(location.pathname)
+  useLayoutEffect(() => {
+    window.scrollTo(0, 0)
+  }, [location.pathname])
   const [accountSession, setAccountSession] = useState<AccountSession | null>(null)
   const [customerAddressCheck, setCustomerAddressCheck] = useState<{
     userId: number
@@ -3050,6 +3053,7 @@ function ApplicationRoutes({
           </section>
         </div>
       )}
+      {!addressPromptOpen && <CustomerScrollHeader />}
     </div>
   )
 }
@@ -3334,7 +3338,8 @@ function CustomerHomePage({
         <div className="c01-home-eyebrow">
           <small>PHARMA PLUS / CUSTOMER</small>
           <button type="button" className="c01-notifications" aria-label={`Notifications${notificationCount ? `, ${notificationCount} unread` : ''}`} onClick={() => navigate('/notifications')}>
-            <Bell className="icon" />
+            <Bell className="icon" aria-hidden="true" />
+            <span className="c01-notifications-label">Notifications</span>
             {notificationCount > 0 && <span className="notification-badge">{notificationCount > 9 ? '9+' : notificationCount}</span>}
           </button>
         </div>
@@ -3570,7 +3575,7 @@ function CustomerHomePage({
                         />
                       ))}
                     </span>
-                    <span>{(product.rating ?? 0).toFixed(1)} ({product.reviewCount ?? 0} {(product.reviewCount ?? 0) === 1 ? 'rating' : 'ratings'})</span>
+                    <span>{(product.rating ?? 0).toFixed(1)} ({product.reviewCount ?? 0})</span>
                   </span>
                 </div>
                 <div className="c01-product-price">
@@ -4517,6 +4522,101 @@ function CustomerBottomNav() {
           </button>
         )
       })}
+    </nav>,
+    document.body,
+  )
+}
+
+function customerPageTitle(pathname: string) {
+  const exactTitles: Record<string, string> = {
+    '/': 'Home',
+    '/pharmacies': 'Find a pharmacy',
+    '/catalog': 'Explore medicines',
+    '/catalog/filters': 'Filter & sort',
+    '/favorites': 'Your favorites',
+    '/cart': 'Your cart',
+    '/medicine-enquiries': 'Medicine enquiries',
+    '/medicine-enquiries/new': 'New enquiry',
+    '/orders': 'My orders',
+    '/orders/history': 'Order history',
+    '/notifications': 'Notifications',
+    '/profile': 'My account',
+    '/profile/addresses/add': 'Add delivery address',
+    '/checkout': 'Checkout',
+  }
+  if (exactTitles[pathname]) return exactTitles[pathname]
+  if (/^\/pharmacies\/[^/]+$/.test(pathname)) return 'Pharmacy details'
+  if (/^\/medicine-enquiries\/[^/]+$/.test(pathname)) return 'Enquiry details'
+  if (/^\/product\/[^/]+\/reviews$/.test(pathname)) return 'Product reviews'
+  if (/^\/product\/[^/]+$/.test(pathname)) return 'Product details'
+  if (/^\/compare\/[^/]+$/.test(pathname)) return 'Compare medicines'
+  if (/^\/orders\/[^/]+\/confirmation$/.test(pathname)) return 'Order confirmation'
+  if (/^\/orders\/[^/]+\/delivery-code$/.test(pathname)) return 'Delivery code'
+  if (/^\/orders\/[^/]+\/return$/.test(pathname)) return 'Return request'
+  if (/^\/orders\/[^/]+\/progress$/.test(pathname)) return 'Order tracking'
+  if (/^\/orders\/[^/]+$/.test(pathname)) return 'Order details'
+  if (/^\/prescription-required\/[^/]+$/.test(pathname)) return 'Prescription required'
+  if (pathname.startsWith('/profile/')) {
+    const section = pathname.split('/')[2]
+    const sectionTitles: Record<string, string> = {
+      edit: 'Edit profile',
+      addresses: 'Saved addresses',
+      family: 'Family profiles',
+      reminders: 'Reminders and stock alerts',
+      preferences: 'Profile & preferences',
+      communications: 'Pharmacy communication',
+    }
+    return sectionTitles[section] || 'Account settings'
+  }
+  return 'Pharma Plus'
+}
+
+function CustomerScrollHeader() {
+  const navigate = useNavigate()
+  const location = useLocation()
+  const [visible, setVisible] = useState(false)
+  const title = customerPageTitle(location.pathname)
+
+  useEffect(() => {
+    let revealTimer: number | undefined
+    const handleScroll = () => {
+      window.clearTimeout(revealTimer)
+      setVisible(false)
+      if (window.scrollY < 90) return
+      revealTimer = window.setTimeout(() => setVisible(true), 220)
+    }
+
+    window.addEventListener('scroll', handleScroll, { passive: true })
+    return () => {
+      window.removeEventListener('scroll', handleScroll)
+      window.clearTimeout(revealTimer)
+    }
+  }, [])
+
+  const goBack = () => {
+    const historyState = window.history.state
+    if (
+      historyState && typeof historyState === 'object' &&
+      'idx' in historyState && typeof historyState.idx === 'number' && historyState.idx > 0
+    ) {
+      navigate(-1)
+      return
+    }
+    navigate('/')
+  }
+
+  return createPortal(
+    <nav
+      className={`customer-scroll-header${visible ? ' visible' : ''}`}
+      aria-label={`${title} navigation`}
+      aria-hidden={!visible}
+      inert={!visible}
+    >
+      <button className="customer-scroll-back" type="button" aria-label="Go back" onClick={goBack}>
+        <ArrowLeft className="icon" aria-hidden="true" />
+      </button>
+      <span className="customer-scroll-title">{title}</span>
+      <span className="customer-scroll-brand" aria-hidden="true">P+</span>
     </nav>,
     document.body,
   )
@@ -5951,7 +6051,6 @@ function OrderTimeline({ order, pendingPreview = false }: { order: CustomerOrder
 
 function OwnerOrderFulfillmentScreen({
   order,
-  handoffView,
   progressView = false,
   saving,
   note,
@@ -5959,12 +6058,10 @@ function OwnerOrderFulfillmentScreen({
   handoffFeedback,
   onNoteChange,
   onAdvance,
-  onOpenHandoff,
   onVerifyHandoff,
   onHandoffCodeChange,
 }: {
   order: CustomerOrder
-  handoffView: boolean
   progressView?: boolean
   saving: boolean
   note: string
@@ -5972,7 +6069,6 @@ function OwnerOrderFulfillmentScreen({
   handoffFeedback: { message: string; attemptsRemaining?: number; lockedUntil?: string } | null
   onNoteChange: (value: string) => void
   onAdvance: (status: string) => void
-  onOpenHandoff: () => void
   onVerifyHandoff: () => void
   onHandoffCodeChange: (value: string) => void
 }) {
@@ -6006,168 +6102,162 @@ function OwnerOrderFulfillmentScreen({
     : null
 
   return (
-    <section className={`o09-fulfillment-screen${handoffView ? ' o10-handoff-screen' : ''}${progressView ? ' o32-order-progress-screen' : ''}`}>
+    <section className={`o09-fulfillment-screen${progressView ? ' o32-order-progress-screen' : ''}`}>
       <header className="o09-header">
-        <BackButton fallback={handoffView ? `/dashboard/orders/${order.id}` : '/dashboard/orders?status=in_progress'} />
+        <BackButton fallback="/dashboard/orders?status=in_progress" />
         <div>
           <span>PHARMACY WORKSPACE</span>
-          <h1>{handoffView ? 'Handoff verification' : 'Order fulfillment'}</h1>
-          <p>{handoffView ? 'Confirm the customer handoff securely.' : progressView && order.status === 'accepted' ? 'Accepted order · preparation has not started.' : 'Recorded fulfillment timeline'}</p>
+          <h1>Order fulfillment</h1>
+          <p>{progressView && order.status === 'accepted' ? 'Accepted order · preparation has not started.' : 'Recorded fulfillment timeline'}</p>
         </div>
       </header>
 
-      {handoffView ? (
-        order.status === 'out_for_delivery' ? (
-          <>
-            <div className="o10-confirmation-heading">
-              <span><ShieldCheck className="icon" aria-hidden="true" /></span>
-              <h2>Confirm delivery</h2>
-              <p>Order #{order.orderNumber} · {orderStatusLabelForOrder(order, order.status)}</p>
-            </div>
-            <form
-              className="o10-verification-card"
-              onSubmit={(event) => {
-                event.preventDefault()
-                if (!saving && !verificationLocked && handoffCode.length === 6) onVerifyHandoff()
-              }}
-            >
-              <label className="o10-code-field">
-                {order.fulfillmentMethod === 'pickup' ? 'Customer pickup code' : 'Customer delivery code'}
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  autoComplete="one-time-code"
-                  aria-label="Customer handoff code"
-                  pattern="[0-9]{6}"
-                  maxLength={6}
-                  required
-                  value={handoffCode}
-                  disabled={saving || verificationLocked}
-                  onChange={(event) => onHandoffCodeChange(event.target.value)}
-                  placeholder="Enter code provided at handoff"
-                />
-              </label>
-              {handoffFeedback && (
-                <p className="o10-verification-error" role="alert">
-                  {handoffFeedback.message}
-                  {handoffFeedback.attemptsRemaining !== undefined && handoffFeedback.attemptsRemaining > 0 &&
-                    ` ${handoffFeedback.attemptsRemaining} attempt${handoffFeedback.attemptsRemaining === 1 ? '' : 's'} remaining.`}
-                  {verificationLocked && lockUntilLabel && ` Try again after ${lockUntilLabel}.`}
-                </p>
-              )}
-              <button
-                type="submit"
-                className="o09-primary-action"
-                disabled={saving || verificationLocked || handoffCode.length !== 6}
-              >
-                {saving ? 'Verifying…' : order.fulfillmentMethod === 'pickup' ? 'Verify and complete pickup' : 'Verify and complete delivery'}
-              </button>
-            </form>
-            <p className="o10-verification-warning">
-              <BadgeAlert className="icon" aria-hidden="true" />
-              Only complete at physical handoff. Failed attempts are limited and may temporarily lock verification.
-            </p>
-            <section className="o10-payment-card" aria-label="Order payment status">
-              <div><span>Payment status</span><strong className={`o10-payment-pill ${order.paymentStatus}`}>{order.paymentStatus.replaceAll('_', ' ')}</strong></div>
-              <p>Delivery verification is not payment gateway confirmation.</p>
-            </section>
-            <button type="button" className="o09-text-action" onClick={() => navigate(`/dashboard/orders/${order.id}`)}>
-              Back to fulfillment
-            </button>
-          </>
-        ) : (
-          <section className="o10-verification-card" role="status">
-            <h2>Verification unavailable</h2>
-            <p>This order is no longer out for delivery. Refresh the fulfillment page to see its current status.</p>
-            <button type="button" className="o09-primary-action" onClick={() => navigate(`/dashboard/orders/${order.id}`)}>
-              Back to fulfillment
-            </button>
-          </section>
-        )
-      ) : (
-        <>
-          <article className={`o09-status-hero ${order.status}`}>
-            <span>ORDER #{order.orderNumber}</span>
-            <strong>{orderStatusLabelForOrder(order, order.status)}</strong>
-            <small>
-              {order.items.length} {order.items.length === 1 ? 'item' : 'items'} · {order.paymentMethod === 'Cash on Delivery' ? 'COD' : order.paymentMethod === 'UPI Payment' ? 'UPI' : order.paymentMethod}
-            </small>
-            <span className="o09-hero-icon" aria-hidden="true">
-              {order.status === 'out_for_delivery' ? <Truck className="icon" /> : <PackageCheck className="icon" />}
-            </span>
-          </article>
+      <article className={`o09-status-hero ${order.status}`}>
+          <span>ORDER #{order.orderNumber}</span>
+          <strong>{orderStatusLabelForOrder(order, order.status)}</strong>
+          <small>
+            {order.items.length} {order.items.length === 1 ? 'item' : 'items'} · {order.paymentMethod === 'Cash on Delivery' ? 'COD' : order.paymentMethod === 'UPI Payment' ? 'UPI' : order.paymentMethod}
+          </small>
+          <span className="o09-hero-icon" aria-hidden="true">
+            {order.status === 'out_for_delivery' ? <Truck className="icon" /> : <PackageCheck className="icon" />}
+          </span>
+        </article>
 
-          <section className="o09-order-context" aria-label="Order details">
-            <div>
-              <strong>{order.customerName || 'Customer'}</strong>
-              {order.customerPhone && <span>{order.customerPhone}</span>}
-            </div>
-            <div>
-              <strong>{order.fulfillmentMethod === 'pickup' ? 'Pickup location' : 'Delivery address'}</strong>
-              <span>{formatOrderLocation(order)}</span>
-            </div>
-          </section>
+        <section className="o09-order-context" aria-label="Order details">
+          <div>
+            <strong>{order.customerName || 'Customer'}</strong>
+            {order.customerPhone && <span>{order.customerPhone}</span>}
+          </div>
+          <div>
+            <strong>{order.fulfillmentMethod === 'pickup' ? 'Pickup location' : 'Delivery address'}</strong>
+            <span>{formatOrderLocation(order)}</span>
+          </div>
+        </section>
 
-          <section className="o09-timeline-card" aria-labelledby="o09-timeline-title">
-            <h2 id="o09-timeline-title">Order progress</h2>
-            <div className="o09-timeline" aria-label="Recorded order status history">
-              {orderSteps.map((status, index) => {
-                const event = order.events.find((entry) => entry.status === status)
-                const active = order.status === status
-                const completed = Boolean(event) && (!active || order.status === 'delivered')
-                const isFuture = index > currentStepIndex
-                return (
-                  <div
-                    className={`o09-timeline-step${completed ? ' reached' : ''}${active ? ' current' : ''}`}
-                    aria-current={active ? 'step' : undefined}
-                    key={status}
-                  >
-                    <span className="o09-timeline-marker">
-                      {completed ? <Check className="icon" /> : active && status === 'out_for_delivery' ? <Truck className="icon" /> : active ? <span className="o09-timeline-current-dot" /> : !event ? <Clock3 className="icon" /> : null}
-                    </span>
-                    <div>
-                      <strong>{orderStatusLabelForOrder(order, status)}</strong>
-                      {event
-                        ? <small>{formatEventTime(event.createdAt)}</small>
-                        : isFuture && <small>{futureStepCopy[status]}</small>}
-                      {event?.note && <small className="o09-event-note">{event.note}</small>}
-                    </div>
+        <section className="o09-timeline-card" aria-labelledby="o09-timeline-title">
+          <h2 id="o09-timeline-title">Order progress</h2>
+          <div className="o09-timeline" aria-label="Recorded order status history">
+            {orderSteps.map((status, index) => {
+              const event = order.events.find((entry) => entry.status === status)
+              const active = order.status === status
+              const completed = Boolean(event) && (!active || order.status === 'delivered')
+              const isFuture = index > currentStepIndex
+              return (
+                <div
+                  className={`o09-timeline-step${completed ? ' reached' : ''}${active ? ' current' : ''}`}
+                  aria-current={active ? 'step' : undefined}
+                  key={status}
+                >
+                  <span className="o09-timeline-marker">
+                    {completed ? <Check className="icon" /> : active && status === 'out_for_delivery' ? <Truck className="icon" /> : active ? <span className="o09-timeline-current-dot" /> : !event ? <Clock3 className="icon" /> : null}
+                  </span>
+                  <div>
+                    <strong>{orderStatusLabelForOrder(order, status)}</strong>
+                    {event
+                      ? <small>{formatEventTime(event.createdAt)}</small>
+                      : isFuture && <small>{futureStepCopy[status]}</small>}
+                    {event?.note && <small className="o09-event-note">{event.note}</small>}
                   </div>
-                )
-              })}
-            </div>
-          </section>
+                </div>
+              )
+            })}
+          </div>
+        </section>
 
-          <section className="o09-next-action-card" aria-label="Next permitted action">
-            {order.status === 'out_for_delivery' ? (
-              <button type="button" className="o09-handoff-link" onClick={onOpenHandoff}>
-                <span><LockKeyhole className="icon" aria-hidden="true" /></span>
-                <span><strong>Handoff verification</strong><small>Customer code required to complete</small></span>
-                <ChevronRight className="icon" aria-hidden="true" />
-              </button>
-            ) : nextAction ? (
-              <>
-                <p>Next permitted step</p>
-                <label className="o09-transition-note">
-                  Optional update for the customer
-                  <textarea maxLength={500} rows={2} value={note} onChange={(event) => onNoteChange(event.target.value)} />
+        {order.status === 'out_for_delivery' ? (
+          <div className="o10-inline-verification">
+            <section className="o10-verification-card" aria-labelledby="o10-confirmation-title">
+              <header className="o10-confirmation-heading">
+                <span><ShieldCheck className="icon" aria-hidden="true" /></span>
+                <div>
+                  <small>SECURE HANDOFF</small>
+                  <h2 id="o10-confirmation-title">Confirm {order.fulfillmentMethod === 'pickup' ? 'pickup' : 'delivery'}</h2>
+                  <p>Order #{order.orderNumber} · Enter the six-digit code provided at handoff.</p>
+                </div>
+                <strong className="o10-handoff-status">{orderStatusLabelForOrder(order, order.status)}</strong>
+              </header>
+              <form
+                className="o10-verification-form"
+                onSubmit={(event) => {
+                  event.preventDefault()
+                  if (!saving && !verificationLocked && handoffCode.length === 6) onVerifyHandoff()
+                }}
+              >
+                <label className="o10-code-field">
+                  {order.fulfillmentMethod === 'pickup' ? 'Customer pickup code' : 'Customer delivery code'}
+                  <span className={`o10-code-entry${saving || verificationLocked ? ' disabled' : ''}`}>
+                    <span className="o10-code-digits" aria-hidden="true">
+                      {Array.from({ length: 6 }, (_, index) => (
+                        <span className={index === handoffCode.length && !verificationLocked ? 'current' : ''} key={index}>
+                          {handoffCode[index] ?? ''}
+                        </span>
+                      ))}
+                    </span>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                      aria-label="Customer handoff code"
+                      pattern="[0-9]{6}"
+                      maxLength={6}
+                      required
+                      value={handoffCode}
+                      disabled={saving || verificationLocked}
+                      onChange={(event) => onHandoffCodeChange(event.target.value)}
+                      placeholder="Enter code provided at handoff"
+                    />
+                  </span>
                 </label>
-                <button type="button" className="o09-primary-action" disabled={saving} onClick={() => onAdvance(nextAction.status)}>
-                  {saving ? 'Saving…' : nextAction.label}
+                {handoffFeedback && (
+                  <p className="o10-verification-error" role="alert">
+                    {handoffFeedback.message}
+                    {handoffFeedback.attemptsRemaining !== undefined && handoffFeedback.attemptsRemaining > 0 &&
+                      ` ${handoffFeedback.attemptsRemaining} attempt${handoffFeedback.attemptsRemaining === 1 ? '' : 's'} remaining.`}
+                    {verificationLocked && lockUntilLabel && ` Try again after ${lockUntilLabel}.`}
+                  </p>
+                )}
+                <button
+                  type="submit"
+                  className="o09-primary-action"
+                  disabled={saving || verificationLocked || handoffCode.length !== 6}
+                >
+                  {saving ? 'Verifying…' : order.fulfillmentMethod === 'pickup' ? 'Verify and complete pickup' : 'Verify and complete delivery'}
                 </button>
+              </form>
+              <p className="o10-verification-warning">
+                <BadgeAlert className="icon" aria-hidden="true" />
+                Only complete at physical handoff. Failed attempts are limited and may temporarily lock verification.
+              </p>
+              <div className="o10-payment-card" role="group" aria-label="Order payment status">
+                <div><span>Payment status</span><strong className={`o10-payment-pill ${order.paymentStatus}`}>{order.paymentStatus.replaceAll('_', ' ')}</strong></div>
+                <p>Handoff verification is not payment gateway confirmation.</p>
+              </div>
+            </section>
+          </div>
+        ) : (
+          <section className="o09-next-action-card" aria-label="Next permitted action">
+            {nextAction ? (
+              <>
+              <p>Next permitted step</p>
+              <label className="o09-transition-note">
+                Optional update for the customer
+                <textarea maxLength={500} rows={2} value={note} onChange={(event) => onNoteChange(event.target.value)} />
+              </label>
+              <button type="button" className="o09-primary-action" disabled={saving} onClick={() => onAdvance(nextAction.status)}>
+                {saving ? 'Saving…' : nextAction.label}
+              </button>
               </>
             ) : (
               <p role="status">No fulfillment action is available for this order status.</p>
             )}
           </section>
-          {progressView && (
-            <>
-              <p className="o32-transition-guidance"><ShieldCheck className="icon" aria-hidden="true" />Only the next action allowed for this order status can be saved. The server validates every transition.</p>
-              <button type="button" className="o32-back-queue" onClick={() => navigate('/dashboard/orders?status=in_progress')}>Back to order queue</button>
-            </>
-          )}
-        </>
-      )}
+        )}
+        {progressView && (
+          <>
+            <p className="o32-transition-guidance"><ShieldCheck className="icon" aria-hidden="true" />Only the next action allowed for this order status can be saved. The server validates every transition.</p>
+            <button type="button" className="o32-back-queue" onClick={() => navigate('/dashboard/orders?status=in_progress')}>Back to order queue</button>
+          </>
+        )}
     </section>
   )
 }
@@ -6541,7 +6631,7 @@ function OrderNotificationsPage({
           </div>
         </header>
       )}
-      <div className="notification-toolbar">
+      <div className={`notification-toolbar${isOwner ? ' owner-notification-toolbar' : ' c25-notification-toolbar'}`}>
         <span>{unreadCount} unread</span>
         <button type="button" className="quiet-action" disabled={unreadCount === 0} onClick={() => void markAllRead()}>
           Mark all as read
@@ -6636,14 +6726,12 @@ function OrderNotificationsPage({
       ) : (
         <>
           <p className="c25-notification-summary">
-            {unreadCount
-              ? `${unreadCount} unread update${unreadCount === 1 ? '' : 's'}`
-              : 'Order, enquiry and stock updates'}
+            {filter === 'unread' ? 'Unread updates' : 'Recent activity'}
           </p>
           {loading && !notifications.length ? (
             <p className="inventory-note" role="status">Loading notifications…</p>
           ) : visibleNotifications.length ? (
-            <div className="notification-inbox-list c25-notification-inbox-list">
+            <div className="notification-inbox-list">
               {visibleNotifications.map((notification) => {
                 const NotificationIcon = notification.referenceType === 'sales_order'
                   ? notification.eventStatus === 'out_for_delivery' ? Truck : PackageCheck
@@ -6658,7 +6746,7 @@ function OrderNotificationsPage({
                     ? `${notification.pharmacyName ?? 'Pharmacy name unavailable'} · Medicine enquiry`
                     : `${notification.medicineName ?? 'Medicine name unavailable'} · ${notification.type === 'stock_available' ? 'Stock available' : 'Refill reminder'}`
                 return (
-                  <article className="notification-entry" key={notification.id}>
+                  <article className={`notification-entry c25-notification-entry ${notification.isRead ? 'read' : 'unread'}`} key={notification.id}>
                     <button
                       type="button"
                       className={`notification-card c25-notification-card ${notification.isRead ? 'read' : 'unread'}`}
@@ -6679,7 +6767,7 @@ function OrderNotificationsPage({
                     </button>
                     <button
                       type="button"
-                      className="notification-read-action"
+                      className={`notification-read-action c25-notification-read-action ${notification.isRead ? 'read' : 'unread'}`}
                       onClick={() => void setNotificationReadState(notification, !notification.isRead)}
                     >
                       Mark as {notification.isRead ? 'unread' : 'read'}
@@ -14030,7 +14118,6 @@ function DashboardPage({
           <motion.div
             key={activeSection}
             className={`dashboard-route-content${activeSection === 'medicine-enquiries' && enquiryId ? ' o22-screen' : activeSection === 'more' ? ' o23-screen' : ''}`}
-            style={{ zoom: fontScale }}
             initial={shouldReduceMotion ? false : { opacity: 0, y: 6 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: shouldReduceMotion ? 0 : 0.2, ease: 'easeOut' }}
@@ -17956,24 +18043,14 @@ function PharmacyOrdersScreen({ token, orderId, orderView }: { token: string; or
             )
           )
           : selectedOrder && orderView === 'handoff' ? (
-            <OwnerOrderFulfillmentScreen
-              order={selectedOrder}
-              handoffView
-              saving={savingId === selectedOrder.id}
-              note={transitionNotes[selectedOrder.id] ?? ''}
-              handoffCode={otpInputs[selectedOrder.id] ?? ''}
-              handoffFeedback={deliveryVerificationFeedback?.orderId === selectedOrder.id ? deliveryVerificationFeedback : null}
-              onNoteChange={(value) => setTransitionNotes((current) => ({ ...current, [selectedOrder.id]: value }))}
-              onAdvance={(status) => void updateStatus(selectedOrder, status)}
-              onOpenHandoff={() => navigate(`/dashboard/orders/${selectedOrder.id}/handoff`)}
-              onVerifyHandoff={() => void updateStatus(selectedOrder, 'delivered')}
-              onHandoffCodeChange={(value) => updateDeliveryCode(selectedOrder.id, value)}
+            <Navigate
+              to={`/dashboard/orders/${selectedOrder.id}${selectedOrder.status === 'delivered' ? '/delivered' : ''}`}
+              replace
             />
           )
           : selectedOrder && ownerOrderQueueStatuses.in_progress.includes(selectedOrder.status) ? (
             <OwnerOrderFulfillmentScreen
               order={selectedOrder}
-              handoffView={false}
               progressView={orderView === 'progress'}
               saving={savingId === selectedOrder.id}
               note={transitionNotes[selectedOrder.id] ?? ''}
@@ -17981,7 +18058,6 @@ function PharmacyOrdersScreen({ token, orderId, orderView }: { token: string; or
               handoffFeedback={deliveryVerificationFeedback?.orderId === selectedOrder.id ? deliveryVerificationFeedback : null}
               onNoteChange={(value) => setTransitionNotes((current) => ({ ...current, [selectedOrder.id]: value }))}
               onAdvance={(status) => void updateStatus(selectedOrder, status)}
-              onOpenHandoff={() => navigate(`/dashboard/orders/${selectedOrder.id}/handoff`)}
               onVerifyHandoff={() => void updateStatus(selectedOrder, 'delivered')}
               onHandoffCodeChange={(value) => updateDeliveryCode(selectedOrder.id, value)}
             />
