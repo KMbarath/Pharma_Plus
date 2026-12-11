@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, readdir, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 import { createObjectStorage } from './object-storage.mjs'
 
@@ -78,9 +79,11 @@ test('explicit local object storage is isolated, private, and supports CRUD', as
   await storage.put('verification/00000000-0000-4000-8000-000000000000.bin', Buffer.from('encrypted'))
 
   assert.equal((await storage.get('verification/00000000-0000-4000-8000-000000000000.bin')).toString(), 'encrypted')
-  assert.equal((await stat(directory)).mode & 0o777, 0o700)
   const [storedFile] = await readdir(directory)
-  assert.equal((await stat(join(directory, storedFile))).mode & 0o777, 0o600)
+  if (process.platform !== 'win32') {
+    assert.equal((await stat(directory)).mode & 0o777, 0o700)
+    assert.equal((await stat(join(directory, storedFile))).mode & 0o777, 0o600)
+  }
   await assert.rejects(
     storage.put('verification/00000000-0000-4000-8000-000000000000.bin', Buffer.from('duplicate')),
     { code: 'EEXIST' },
@@ -115,7 +118,7 @@ test('local object storage rejects ambiguous, production, relative, and in-repos
   )
   assert.throws(
     () => createObjectStorage({
-      env: { PHARMA_LOCAL_OBJECT_STORAGE_DIR: new URL('../.test-storage', import.meta.url).pathname },
+      env: { PHARMA_LOCAL_OBJECT_STORAGE_DIR: fileURLToPath(new URL('../.test-storage', import.meta.url)) },
     }),
     /outside the application repository/,
   )

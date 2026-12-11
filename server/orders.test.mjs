@@ -356,7 +356,7 @@ test('pharmacy verification is owner-scoped and blocks incomplete or unscanned s
   assert.equal(verification.body.pharmacy.approvalStatus, 'pending')
   assert.equal(verification.body.evidenceUploadAvailable, false)
   assert.match(verification.body.evidenceUploadBlocker, /malware scanning is enabled/i)
-  assert.ok(Number.isFinite(Date.parse(verification.body.application.submittedAt)))
+  assert.equal(verification.body.application.submittedAt, null)
   assert.equal(verification.body.review, null)
   const pendingPharmacyCatalog = await apiRequest('/api/catalog/pharmacies')
   assert.equal(pendingPharmacyCatalog.response.status, 200)
@@ -502,36 +502,66 @@ test('admin directory, decisions, and audit APIs are role-protected and approval
   })
   assert.equal(ownerDecision.response.status, 403)
 
-  const queue = await apiRequest('/api/admin/pharmacies?status=pending&search=Order%20Test', {
+  const pendingQueue = await apiRequest('/api/admin/pharmacies?status=pending&search=Order%20Test', {
     token: adminSession.token,
   })
-  assert.equal(queue.response.status, 200, queue.body?.error)
-  const application = queue.body.items.find((item) => item.id === ownerSession.user.pharmacyId)
-  assert.ok(application)
-  assert.equal(application.approvalEligible, false)
-  assert.equal(application.evidenceAvailable, false)
-  assert.equal('evidenceUrl' in application, false)
-  assert.equal('evidenceStorageKey' in application, false)
+  assert.equal(pendingQueue.response.status, 200, pendingQueue.body?.error)
+  assert.equal(pendingQueue.body.items.some((item) => item.id === ownerSession.user.pharmacyId), false)
+  const incompleteQueue = await apiRequest('/api/admin/pharmacies?status=incomplete&search=Order%20Test', {
+    token: adminSession.token,
+  })
+  assert.equal(incompleteQueue.response.status, 200, incompleteQueue.body?.error)
+  const incompleteApplication = incompleteQueue.body.items.find((item) => item.id === ownerSession.user.pharmacyId)
+  assert.ok(incompleteApplication)
+  assert.equal(incompleteApplication.verificationSubmitted, false)
+  assert.equal(incompleteApplication.submittedAt, null)
 
-  const blockedApproval = await apiRequest(`/api/admin/pharmacies/${application.id}/decision`, {
+  const decisionBeforeSubmission = await apiRequest(`/api/admin/pharmacies/${incompleteApplication.id}/decision`, {
     token: adminSession.token,
     method: 'POST',
-    body: { decision: 'approved' },
+    body: { decision: 'rejected', reason: 'Submit verification first.' },
   })
-  assert.equal(blockedApproval.response.status, 503)
-  assert.equal(blockedApproval.body.code, 'VERIFICATION_EVIDENCE_UNAVAILABLE')
-  const notApproved = await testPool.query(
-    'SELECT approval_status FROM pharmacies WHERE id = $1',
-    [application.id],
+  assert.equal(decisionBeforeSubmission.response.status, 409)
+  assert.equal(decisionBeforeSubmission.body.code, 'VERIFICATION_NOT_SUBMITTED')
+
+  const submittedVerification = await testPool.query(
+    `INSERT INTO pharmacy_verifications
+       (pharmacy_id, registration_number, license_number, submitted_at, decision)
+     VALUES ($1, 'TEST-REGISTRATION', 'TEST-LICENSE', now(), 'pending')
+     RETURNING id`,
+    [ownerSession.user.pharmacyId],
   )
-  assert.equal(notApproved.rows[0].approval_status, 'pending')
-
-  const missingEvidence = await apiRequest(`/api/admin/pharmacies/${application.id}/evidence`, {
-    token: adminSession.token,
-  })
-  assert.equal(missingEvidence.response.status, 404)
-
   try {
+    const queue = await apiRequest('/api/admin/pharmacies?status=pending&search=Order%20Test', {
+      token: adminSession.token,
+    })
+    assert.equal(queue.response.status, 200, queue.body?.error)
+    const application = queue.body.items.find((item) => item.id === ownerSession.user.pharmacyId)
+    assert.ok(application)
+    assert.equal(application.verificationSubmitted, true)
+    assert.equal(application.approvalEligible, false)
+    assert.equal(application.evidenceAvailable, false)
+    assert.equal('evidenceUrl' in application, false)
+    assert.equal('evidenceStorageKey' in application, false)
+
+    const blockedApproval = await apiRequest(`/api/admin/pharmacies/${application.id}/decision`, {
+      token: adminSession.token,
+      method: 'POST',
+      body: { decision: 'approved' },
+    })
+    assert.equal(blockedApproval.response.status, 503)
+    assert.equal(blockedApproval.body.code, 'VERIFICATION_EVIDENCE_UNAVAILABLE')
+    const notApproved = await testPool.query(
+      'SELECT approval_status FROM pharmacies WHERE id = $1',
+      [application.id],
+    )
+    assert.equal(notApproved.rows[0].approval_status, 'pending')
+
+    const missingEvidence = await apiRequest(`/api/admin/pharmacies/${application.id}/evidence`, {
+      token: adminSession.token,
+    })
+    assert.equal(missingEvidence.response.status, 404)
+
     const rejection = await apiRequest(`/api/admin/pharmacies/${application.id}/decision`, {
       token: adminSession.token,
       method: 'POST',
@@ -550,9 +580,10 @@ test('admin directory, decisions, and audit APIs are role-protected and approval
     assert.equal(accessAudit.response.status, 200, accessAudit.body?.error)
     assert.ok(accessAudit.body.events.some((event) => event.action === 'admin_login'))
   } finally {
+    await testPool.query('DELETE FROM pharmacy_verifications WHERE id = $1', [submittedVerification.rows[0].id])
     await testPool.query(
       `UPDATE pharmacies SET approval_status = 'pending', rejection_reason = NULL WHERE id = $1`,
-      [application.id],
+      [ownerSession.user.pharmacyId],
     )
   }
 })
@@ -642,10 +673,16 @@ test('public registration rejects staff and admin roles and keeps new pharmacies
   assert.equal(ownerSignup.body.user.role, 'pharmacy_owner')
 
   const pharmacy = await testPoolRawQuery(
-    'SELECT approval_status FROM pharmacies WHERE id = $1',
+    'SELECT approval_status, onboarding_submitted_at FROM pharmacies WHERE id = $1',
     [ownerSignup.body.user.pharmacyId],
   )
   assert.equal(pharmacy.rows[0]?.approval_status, 'pending')
+  assert.equal(pharmacy.rows[0]?.onboarding_submitted_at, null)
+  const verificationStatus = await apiRequest('/api/owner/pharmacy/verification', {
+    token: ownerSignup.body.token,
+  })
+  assert.equal(verificationStatus.response.status, 200, verificationStatus.body?.error)
+  assert.equal(verificationStatus.body.application.submittedAt, null)
 
   const pendingMedicine = await createMedicine({
     name: `Pending Review ${process.pid}`,
@@ -1709,6 +1746,16 @@ before(async () => {
     missingColumns: [],
     missingTriggers: [],
   })
+
+  for (const migration of databaseMigrations.slice(0, 5)) {
+    assert.equal(migration.legacyChecksums.length, 1)
+    await testPool.query(
+      'UPDATE pharma_schema_migrations SET checksum = $2 WHERE version = $1',
+      [migration.version, migration.legacyChecksums[0]],
+    )
+  }
+  assert.equal((await assertDatabaseSchemaReady(testPool)).ready, true)
+  assert.deepEqual((await applyVersionedMigrations(migrationPool)).applied, [])
 
   await testPool.query(
     `CREATE TABLE pharma_test_migration_preserved (value TEXT NOT NULL);
@@ -5051,6 +5098,10 @@ test('only delivered buyers can create one order-linked review per medicine', as
     [ownerSession.user.pharmacyId],
   )
   const medicine = await createMedicine({ name: 'Verified Review Strip', stock: 3 })
+  const unratedCatalog = await apiRequest(`/api/catalog/medicines?q=${encodeURIComponent(medicine.name)}`)
+  const unratedMedicine = unratedCatalog.body.find((entry) => entry.id === medicine.id)
+  assert.equal(unratedMedicine.rating, 0)
+  assert.equal(unratedMedicine.reviewCount, 0)
   const placed = await apiRequest('/api/orders', {
     token: customerSession.token,
     method: 'POST',
@@ -5152,6 +5203,21 @@ test('only delivered buyers can create one order-linked review per medicine', as
   })
   assert.equal(duplicate.response.status, 201, duplicate.body?.error)
 
+  const secondOrder = await apiRequest('/api/orders', {
+    token: secondCustomerSession.token,
+    method: 'POST',
+    body: orderBody(medicine),
+    idempotencyKey: randomUUID(),
+  })
+  assert.equal(secondOrder.response.status, 201, secondOrder.body?.error)
+  await deliverOrder(secondOrder.body.id, { buyerToken: secondCustomerSession.token })
+  const secondCustomerReview = await apiRequest(reviewPath, {
+    token: secondCustomerSession.token,
+    method: 'POST',
+    body: { rating: 5, comment: 'Second verified customer' },
+  })
+  assert.equal(secondCustomerReview.response.status, 201, secondCustomerReview.body?.error)
+
   const reviewRows = await testPool.query(
     `SELECT medicine_id::int AS "medicineId", customer_id::int AS "customerId",
        order_id::int AS "orderId", rating, comment
@@ -5162,9 +5228,10 @@ test('only delivered buyers can create one order-linked review per medicine', as
   assert.equal(reviewRows.rows[0].rating, 3)
   assert.equal(reviewRows.rows[0].comment, 'Updated review')
 
+  const legacyCustomerSession = await createUniqueCustomerSession('legacy-rater')
   const nonBuyerCustomer = await testPool.query(
     'SELECT id FROM customers WHERE user_account_id = $1',
-    [secondCustomerSession.user.id],
+    [legacyCustomerSession.user.id],
   )
   await testPool.query(
     `INSERT INTO product_reviews (medicine_id, customer_id, rating, comment)
@@ -5173,16 +5240,21 @@ test('only delivered buyers can create one order-linked review per medicine', as
   )
   const publicReviews = await apiRequest(`/api/catalog/medicines/${medicine.id}/reviews`)
   assert.equal(publicReviews.response.status, 200)
-  assert.equal(publicReviews.body.rating, 3)
-  assert.equal(publicReviews.body.reviewCount, 1)
-  assert.deepEqual(publicReviews.body.ratingDistribution, { '3': 1 })
-  assert.equal(publicReviews.body.reviews.length, 1)
-  assert.equal(publicReviews.body.reviews[0].verifiedPurchase, true)
-  assert.equal(publicReviews.body.reviews[0].comment, 'Updated review')
+  assert.equal(publicReviews.body.rating, 4)
+  assert.equal(publicReviews.body.reviewCount, 2)
+  assert.deepEqual(publicReviews.body.ratingDistribution, { '3': 1, '5': 1 })
+  assert.equal(publicReviews.body.reviews.length, 2)
+  assert.ok(publicReviews.body.reviews.every((item) => item.verifiedPurchase))
+  assert.ok(publicReviews.body.reviews.some((item) => item.comment === 'Updated review'))
+  assert.ok(publicReviews.body.reviews.some((item) => item.comment === 'Second verified customer'))
   const catalog = await apiRequest(`/api/catalog/medicines?q=${encodeURIComponent(medicine.name)}`)
   const catalogMedicine = catalog.body.find((entry) => entry.id === medicine.id)
-  assert.equal(catalogMedicine.rating, 3)
-  assert.equal(catalogMedicine.reviewCount, 1)
+  assert.equal(catalogMedicine.rating, 4)
+  assert.equal(catalogMedicine.reviewCount, 2)
+  const medicineDetails = await apiRequest(`/api/medicines/${medicine.id}`)
+  assert.equal(medicineDetails.response.status, 200, medicineDetails.body?.error)
+  assert.equal(medicineDetails.body.medicine.rating, 4)
+  assert.equal(medicineDetails.body.medicine.reviewCount, 2)
   const updatedEligibility = await apiRequest(`/api/customer/medicines/${medicine.id}/review-eligibility`, {
     token: customerSession.token,
   })
@@ -6484,6 +6556,25 @@ test('pharmacy follow-ups enforce consent, dependent authorization, lifecycle au
     body: { communicationConsent: true, contactMethod: 'phone', posAssociationConsent: false },
   })
   assert.equal(allowedPreference.response.status, 200, allowedPreference.body?.error)
+  const availableContactMethods = await apiRequest('/api/me/pharmacy-communications', { token: customer.token })
+  assert.equal(availableContactMethods.response.status, 200, availableContactMethods.body?.error)
+  const savedPreference = availableContactMethods.body.pharmacies.find((item) => item.pharmacyId === pharmacyId)
+  assert.equal(savedPreference.phoneAvailable, true)
+  assert.equal(savedPreference.emailAvailable, true)
+
+  await testPool.query('UPDATE user_accounts SET phone = NULL WHERE id = $1', [customer.user.id])
+  const noPhonePreferences = await apiRequest('/api/me/pharmacy-communications', { token: customer.token })
+  assert.equal(noPhonePreferences.response.status, 200, noPhonePreferences.body?.error)
+  const noPhonePreference = noPhonePreferences.body.pharmacies.find((item) => item.pharmacyId === pharmacyId)
+  assert.equal(noPhonePreference.phoneAvailable, false)
+  assert.equal(noPhonePreference.emailAvailable, true)
+  const unavailablePhoneMethod = await apiRequest(`/api/me/pharmacy-communications/${pharmacyId}`, {
+    token: customer.token,
+    method: 'PUT',
+    body: { communicationConsent: true, contactMethod: 'phone', posAssociationConsent: false },
+  })
+  assert.equal(unavailablePhoneMethod.response.status, 409)
+  await testPool.query('UPDATE user_accounts SET phone = $2 WHERE id = $1', [customer.user.id, customer.user.phone])
 
   const scheduledAt = new Date(Date.now() + 60 * 60 * 1000).toISOString()
   const body = {

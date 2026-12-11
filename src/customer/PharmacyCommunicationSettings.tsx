@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
 
 type PharmacyPreference = {
   pharmacyId: number
@@ -6,6 +7,8 @@ type PharmacyPreference = {
   communicationConsent: boolean
   contactMethod: 'phone' | 'email' | null
   posAssociationConsent: boolean
+  phoneAvailable: boolean
+  emailAvailable: boolean
   updatedAt: string | null
 }
 
@@ -13,6 +16,12 @@ type DraftPreference = {
   communicationConsent: boolean
   contactMethod: 'phone' | 'email' | ''
   posAssociationConsent: boolean
+}
+
+function isContactMethodAvailable(preference: PharmacyPreference, method: DraftPreference['contactMethod'] | null) {
+  if (method === 'phone') return preference.phoneAvailable
+  if (method === 'email') return preference.emailAvailable
+  return false
 }
 
 export function PharmacyCommunicationSettings({ token }: { token: string }) {
@@ -39,7 +48,9 @@ export function PharmacyCommunicationSettings({ token }: { token: string }) {
           setPreferences(next)
           setDrafts(Object.fromEntries(next.map((preference) => [preference.pharmacyId, {
             communicationConsent: preference.communicationConsent,
-            contactMethod: preference.contactMethod ?? '',
+            contactMethod: isContactMethodAvailable(preference, preference.contactMethod)
+              ? preference.contactMethod ?? ''
+              : '',
             posAssociationConsent: preference.posAssociationConsent,
           }])))
         }
@@ -110,38 +121,55 @@ export function PharmacyCommunicationSettings({ token }: { token: string }) {
                   <strong>Allow pharmacy follow-ups</strong>
                   <small>Only for follow-ups scheduled by authorized pharmacy staff.</small>
                 </span>
-                <input type="checkbox" checked={draft.communicationConsent} onChange={(event) => setDrafts((current) => ({
-                  ...current,
-                  [preference.pharmacyId]: { ...draft, communicationConsent: event.target.checked },
-                }))} />
+                <input type="checkbox" checked={draft.communicationConsent} onChange={(event) => {
+                  setError('')
+                  setDrafts((current) => ({
+                    ...current,
+                    [preference.pharmacyId]: { ...draft, communicationConsent: event.target.checked },
+                  }))
+                }} />
               </label>
               <label>
                 Approved contact method
                 <select
                   value={draft.communicationConsent ? draft.contactMethod : ''}
-                  disabled={!draft.communicationConsent}
-                  onChange={(event) => setDrafts((current) => ({
-                    ...current,
-                    [preference.pharmacyId]: { ...draft, contactMethod: event.target.value as DraftPreference['contactMethod'] },
-                  }))}
+                  disabled={!draft.communicationConsent || (!preference.phoneAvailable && !preference.emailAvailable)}
+                  onChange={(event) => {
+                    setError('')
+                    setDrafts((current) => ({
+                      ...current,
+                      [preference.pharmacyId]: { ...draft, contactMethod: event.target.value as DraftPreference['contactMethod'] },
+                    }))
+                  }}
                 >
                   <option value="">Choose one</option>
-                  <option value="phone">Phone call</option>
-                  <option value="email">Email</option>
+                  <option value="phone" disabled={!preference.phoneAvailable}>Phone call</option>
+                  <option value="email" disabled={!preference.emailAvailable}>Email</option>
                 </select>
               </label>
+              {draft.communicationConsent && !preference.phoneAvailable && !preference.emailAvailable
+                ? <p className="pharmacy-communication-hint" role="status">Add a phone number or email address to your profile before enabling follow-ups. <Link to="/profile/edit">Update profile</Link>.</p>
+                : draft.communicationConsent && preference.contactMethod &&
+                  !isContactMethodAvailable(preference, preference.contactMethod)
+                  ? <p className="pharmacy-communication-hint" role="status">
+                    Your saved {preference.contactMethod === 'phone' ? 'phone' : 'email'} method is unavailable. Choose {preference.emailAvailable ? 'email' : 'phone'}, or <Link to="/profile/edit">update your contact details</Link>.
+                  </p>
+                  : null}
               <label className="c30-preference-row">
                 <span className="c30-preference-copy">
                   <strong>Allow association of future POS purchases</strong>
                   <small>Only explicitly selected by the pharmacy during a sale; walk-in purchases remain anonymous by default.</small>
                 </span>
-                <input type="checkbox" checked={draft.posAssociationConsent} onChange={(event) => setDrafts((current) => ({
-                  ...current,
-                  [preference.pharmacyId]: { ...draft, posAssociationConsent: event.target.checked },
-                }))} />
+                <input type="checkbox" checked={draft.posAssociationConsent} onChange={(event) => {
+                  setError('')
+                  setDrafts((current) => ({
+                    ...current,
+                    [preference.pharmacyId]: { ...draft, posAssociationConsent: event.target.checked },
+                  }))
+                }} />
               </label>
               <button type="button" className="accept-action" disabled={savingId === preference.pharmacyId ||
-                (draft.communicationConsent && !draft.contactMethod)}
+                (draft.communicationConsent && !isContactMethodAvailable(preference, draft.contactMethod))}
                 onClick={() => void save(preference)}>
                 {savingId === preference.pharmacyId ? 'Saving…' : 'Save preferences'}
               </button>

@@ -64,7 +64,7 @@ test('0000 baseline is the immutable pre-release schema snapshot', async () => {
     new URL('../database/migrations/0000-schema-baseline.sql', import.meta.url),
     'utf8',
   )
-  const checksum = createHash('sha256').update(baseline).digest('hex')
+  const checksum = createHash('sha256').update(baseline.replace(/\r\n/g, '\n')).digest('hex')
 
   assert.equal(checksum, historicalBaselineChecksum)
   assert.equal(databaseMigrations[0].version, '0000-schema-baseline')

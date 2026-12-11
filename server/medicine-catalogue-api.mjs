@@ -580,7 +580,8 @@ export function createMedicineCatalogueRouter({ express, pool, requireAdmin, req
         await client.query('ROLLBACK')
         return response.status(404).json({ error: 'Catalogue product was not found.' })
       }
-      if (decision === 'approved' && !approvedCatalogueSource(current.rows[0].dataSource, current.rows[0].licenseReference)) {
+      if (decision === 'approved' &&
+          !approvedCatalogueSource(current.rows[0].dataSource, current.rows[0].licenseReference)) {
         await client.query('ROLLBACK')
         return response.status(503).json({
           error: 'This product cannot be approved until its exact licensed data source is configured.',

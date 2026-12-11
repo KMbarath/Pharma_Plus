@@ -880,7 +880,7 @@ app.post('/api/auth/signup', async (request, response, next) => {
       )
       pharmacyId = pharmacyResult.rows[0].id
       await client.query(
-        `UPDATE pharmacies SET approval_status = 'pending', onboarding_submitted_at = now() WHERE id = $1`,
+        `UPDATE pharmacies SET approval_status = 'pending' WHERE id = $1`,
         [pharmacyId],
       )
     }
@@ -2712,13 +2712,23 @@ app.get(['/api/health', '/api/health/ready'], async (request, response) => {
 
 app.get('/api/admin/overview', requireAdmin, async (_request, response, next) => {
   try {
-    const [accounts, pharmacies, pharmacyStatuses, orders, lowStock, recentOrders] = await Promise.all([
+    const [accounts, pharmacies, pharmacyStatuses, orders, lowStock, recentOrders, reviewQueue, incompleteVerifications] = await Promise.all([
       pool.query(`SELECT role, COUNT(*)::int AS count FROM user_accounts GROUP BY role`),
       pool.query(`SELECT COUNT(*)::int AS count FROM pharmacies`),
       pool.query(`SELECT approval_status AS status, COUNT(*)::int AS count FROM pharmacies GROUP BY approval_status`),
       pool.query(`SELECT COUNT(*)::int AS count, COALESCE(SUM(total), 0)::float8 AS "deliveredOrderValue" FROM sales_orders WHERE status = 'delivered'`),
       pool.query(`SELECT m.id::int AS id, m.name, m.stock, m.reorder_level AS "reorderLevel", p.name AS "pharmacyName" FROM medicines m JOIN pharmacies p ON p.id = m.pharmacy_id WHERE m.is_active AND m.stock <= m.reorder_level ORDER BY m.stock ASC LIMIT 8`),
       pool.query(`SELECT o.id::int AS id, o.order_number AS "orderNumber", o.status, o.total::float8 AS total, p.name AS "pharmacyName", o.created_at AS "createdAt" FROM sales_orders o JOIN pharmacies p ON p.id = o.pharmacy_id ORDER BY o.created_at DESC LIMIT 8`),
+      pool.query(`SELECT COUNT(DISTINCT p.id)::int AS count
+        FROM pharmacies p JOIN pharmacy_verifications v ON v.pharmacy_id = p.id
+        WHERE p.approval_status = 'pending' AND v.submitted_at IS NOT NULL`),
+      pool.query(`SELECT COUNT(*)::int AS count
+        FROM pharmacies p
+        WHERE p.approval_status = 'pending'
+          AND NOT EXISTS (
+            SELECT 1 FROM pharmacy_verifications v
+            WHERE v.pharmacy_id = p.id AND v.submitted_at IS NOT NULL
+          )`),
     ])
     const statusCounts = Object.fromEntries(pharmacyStatuses.rows.map((row) => [row.status, row.count]))
     response.set('Cache-Control', 'no-store')
@@ -2726,7 +2736,8 @@ app.get('/api/admin/overview', requireAdmin, async (_request, response, next) =>
       accounts: Object.fromEntries(accounts.rows.map((row) => [row.role, row.count])),
       pharmacies: pharmacies.rows[0].count,
       pharmacyStatuses: statusCounts,
-      reviewQueueCount: statusCounts.pending || 0,
+      reviewQueueCount: reviewQueue.rows[0].count,
+      incompleteVerificationCount: incompleteVerifications.rows[0].count,
       deliveredOrders: orders.rows[0].count,
       deliveredOrderValue: orders.rows[0].deliveredOrderValue,
       lowStock: lowStock.rows,
@@ -2747,7 +2758,7 @@ app.get('/api/owner/pharmacy/verification', requireOwner, async (request, respon
           to_char(v.license_expiry_date, 'YYYY-MM-DD') AS "licenseExpiryDate",
           v.authorized_pharmacist_name AS "authorizedPharmacistName",
           v.authorized_pharmacist_registration AS "authorizedPharmacistRegistration",
-          COALESCE(v.submitted_at, p.onboarding_submitted_at) AS "submittedAt",
+          v.submitted_at AS "submittedAt",
           v.reviewed_at AS "reviewedAt",
           v.rejection_reason AS "verificationRejectionReason"
        FROM pharmacies p
@@ -2968,9 +2979,12 @@ async function loadAdminPharmacy(id) {
 
 function mapAdminPharmacy(row, today) {
   const evidenceAvailable = Boolean(row.evidenceStorageKey && row.evidenceScanStatus === 'clean')
-  const approvalEligible = pharmacyEvidenceReady() && hasCompletePharmacyVerification(row, today)
-  let approvalBlocker = pharmacyEvidenceBlocker()
-  if (!approvalBlocker && !approvalEligible) {
+  const verificationSubmitted = Boolean(row.submittedAt)
+  const approvalEligible = verificationSubmitted && pharmacyEvidenceReady() && hasCompletePharmacyVerification(row, today)
+  let approvalBlocker = !verificationSubmitted
+    ? 'The pharmacy has registered but has not submitted verification details for review.'
+    : pharmacyEvidenceBlocker()
+  if (verificationSubmitted && !approvalBlocker && !approvalEligible) {
     approvalBlocker = 'Approval requires current licensing details and a clean, privately stored evidence document.'
   }
   const {
@@ -2978,7 +2992,7 @@ function mapAdminPharmacy(row, today) {
     evidenceSha256: _sha256,
     ...publicRow
   } = row
-  return { ...publicRow, evidenceAvailable, approvalEligible, approvalBlocker }
+  return { ...publicRow, verificationSubmitted, evidenceAvailable, approvalEligible, approvalBlocker }
 }
 
 async function listAdminPharmacies(request, response, next) {
@@ -2986,7 +3000,7 @@ async function listAdminPharmacies(request, response, next) {
     const legacyQueuePath = request.path.endsWith('/pending')
     const pathStatus = legacyQueuePath ? 'open' : 'all'
     const status = typeof request.query.status === 'string' ? request.query.status : pathStatus
-    if (!['all', 'open', 'pending', 'approved', 'rejected', 'revoked'].includes(status)) {
+    if (!['all', 'open', 'incomplete', 'pending', 'approved', 'rejected', 'revoked'].includes(status)) {
       return response.status(400).json({ error: 'Choose a supported pharmacy status filter.' })
     }
     const search = typeof request.query.search === 'string' ? request.query.search.trim().slice(0, 120) : ''
@@ -2997,7 +3011,12 @@ async function listAdminPharmacies(request, response, next) {
       return response.status(400).json({ error: 'Use a page size from 1 to 100 and a non-negative offset.' })
     }
     const values = []
-    let where = `WHERE ($1 = 'all' OR ($1 = 'open' AND p.approval_status IN ('pending', 'rejected', 'revoked')) OR p.approval_status = $1)`
+    let where = `WHERE (
+      $1 = 'all'
+      OR ($1 = 'open' AND p.approval_status IN ('pending', 'rejected', 'revoked') AND v.submitted_at IS NOT NULL)
+      OR ($1 = 'incomplete' AND p.approval_status = 'pending' AND v.submitted_at IS NULL)
+      OR (p.approval_status = $1 AND ($1 <> 'pending' OR v.submitted_at IS NOT NULL))
+    )`
     values.push(status)
     values.push(`%${search}%`)
     where += ` AND ($2 = '%%' OR p.name ILIKE $2 OR COALESCE(p.city, '') ILIKE $2 OR COALESCE(p.email, '') ILIKE $2)`
@@ -3152,23 +3171,36 @@ app.post('/api/admin/pharmacies/:id/decision', requireAdmin, async (request, res
   if (decision !== 'approved' && (!reason || reason.length < 3 || reason.length > 500)) {
     return response.status(400).json({ error: 'A decision reason between 3 and 500 characters is required.' })
   }
-  if (decision === 'approved' && !pharmacyEvidenceReady()) {
-    return response.status(503).json({
-      error: pharmacyEvidenceBlocker(),
-      code: 'VERIFICATION_EVIDENCE_UNAVAILABLE',
-    })
-  }
   let client
   try {
     client = await pool.connect()
     await client.query('BEGIN')
     const pharmacy = await client.query(
-      'SELECT id, approval_status FROM pharmacies WHERE id = $1 FOR UPDATE',
+      `SELECT id, approval_status,
+          EXISTS (
+            SELECT 1 FROM pharmacy_verifications v
+            WHERE v.pharmacy_id = pharmacies.id AND v.submitted_at IS NOT NULL
+          ) AS "verificationSubmitted"
+       FROM pharmacies WHERE id = $1 FOR UPDATE`,
       [pharmacyId],
     )
     if (!pharmacy.rowCount) {
       await client.query('ROLLBACK')
       return response.status(404).json({ error: 'Pharmacy was not found.' })
+    }
+    if (!pharmacy.rows[0].verificationSubmitted) {
+      await client.query('ROLLBACK')
+      return response.status(409).json({
+        error: 'This pharmacy has not submitted verification details for review.',
+        code: 'VERIFICATION_NOT_SUBMITTED',
+      })
+    }
+    if (decision === 'approved' && !pharmacyEvidenceReady()) {
+      await client.query('ROLLBACK')
+      return response.status(503).json({
+        error: pharmacyEvidenceBlocker(),
+        code: 'VERIFICATION_EVIDENCE_UNAVAILABLE',
+      })
     }
     if (decision === 'approved') {
       const verification = await client.query(
@@ -4023,8 +4055,17 @@ app.get('/api/medicines/:id', async (request, response, next) => {
        JOIN pharmacies p ON p.id = m.pharmacy_id AND p.approval_status = 'approved'
        LEFT JOIN categories c ON c.id = m.category_id
        LEFT JOIN (
-         SELECT medicine_id, AVG(rating)::float8 AS rating, COUNT(*)::int AS "reviewCount"
-         FROM product_reviews GROUP BY medicine_id
+         SELECT r.medicine_id, AVG(r.rating)::float8 AS rating, COUNT(*)::int AS "reviewCount"
+         FROM product_reviews r
+         WHERE EXISTS (
+           SELECT 1 FROM sales_orders o
+           WHERE o.id = r.order_id AND o.customer_id = r.customer_id AND o.status = 'delivered'
+             AND EXISTS (
+               SELECT 1 FROM sales_order_items i
+               WHERE i.order_id = o.id AND i.medicine_id = r.medicine_id
+             )
+         )
+         GROUP BY r.medicine_id
        ) r ON r.medicine_id = m.id
        WHERE m.id = $1`,
       [medicineId],
@@ -4077,8 +4118,17 @@ app.get('/api/medicines/:id', async (request, response, next) => {
          JOIN pharmacies p ON p.id = m.pharmacy_id AND p.approval_status = 'approved'
          JOIN categories c ON c.id = m.category_id
          LEFT JOIN (
-           SELECT medicine_id, AVG(rating)::float8 AS rating, COUNT(*)::int AS "reviewCount"
-           FROM product_reviews GROUP BY medicine_id
+           SELECT r.medicine_id, AVG(r.rating)::float8 AS rating, COUNT(*)::int AS "reviewCount"
+           FROM product_reviews r
+           WHERE EXISTS (
+             SELECT 1 FROM sales_orders o
+             WHERE o.id = r.order_id AND o.customer_id = r.customer_id AND o.status = 'delivered'
+               AND EXISTS (
+                 SELECT 1 FROM sales_order_items i
+                 WHERE i.order_id = o.id AND i.medicine_id = r.medicine_id
+               )
+           )
+           GROUP BY r.medicine_id
          ) r ON r.medicine_id = m.id
          WHERE m.is_active AND m.id <> $1 AND m.category_id = $2
            AND m.pharmacy_id = $3 AND (${availableStockExpression}) > 0
@@ -7680,15 +7730,18 @@ app.get('/api/me/pharmacy-communications', requireCustomer, async (request, resp
          COALESCE(pref.communication_consent, false) AS "communicationConsent",
          pref.communication_method AS "contactMethod",
          COALESCE(pref.pos_association_consent, false) AS "posAssociationConsent",
+         NULLIF(BTRIM(u.phone), '') IS NOT NULL AS "phoneAvailable",
+         NULLIF(BTRIM(u.email), '') IS NOT NULL AS "emailAvailable",
          pref.updated_at AS "updatedAt"
        FROM customers c
+       JOIN user_accounts u ON u.id = c.user_account_id AND u.role = 'customer'
        JOIN sales_orders o ON o.customer_id = c.id AND o.status = 'delivered'
        JOIN pharmacies p ON p.id = o.pharmacy_id
        LEFT JOIN pharmacy_customer_preferences pref
          ON pref.pharmacy_id = p.id AND pref.customer_id = c.id
        WHERE c.user_account_id = $1
        GROUP BY p.id, p.name, pref.communication_consent, pref.communication_method,
-         pref.pos_association_consent, pref.updated_at
+         pref.pos_association_consent, pref.updated_at, u.phone, u.email
        ORDER BY p.name, p.id`,
       [request.user.id],
     )

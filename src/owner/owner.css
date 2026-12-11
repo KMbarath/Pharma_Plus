@@ -1120,8 +1120,38 @@ html[data-owner-theme="dark"] .owner-app-shell {
   gap: 12px;
 }
 
+.pharmacy-communication-card .c30-preference-row {
+  min-height: 74px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 12px;
+  padding: 12px 0;
+}
+
+.pharmacy-communication-card .c30-preference-copy {
+  min-width: 0;
+}
+
+.pharmacy-communication-hint {
+  margin: -4px 0 0;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.45;
+}
+
+.pharmacy-communication-hint a {
+  color: var(--owner-link, var(--green-dark));
+  font-weight: 700;
+  text-decoration: underline;
+}
+
 .pharmacy-communication-card input[type="checkbox"] {
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  justify-self: end;
   accent-color: var(--owner-sage);
+  cursor: pointer;
 }
 
 @media (max-width: 760px) {

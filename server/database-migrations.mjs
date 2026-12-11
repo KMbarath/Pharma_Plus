@@ -13,11 +13,14 @@ const migrationSources = [
 ]
 
 export const databaseMigrations = await Promise.all(migrationSources.map(async ([version, path]) => {
-  const sql = await readFile(path, 'utf8')
+  const sql = (await readFile(path, 'utf8')).replace(/\r\n/g, '\n')
+  const checksum = createHash('sha256').update(sql).digest('hex')
+  const windowsChecksum = createHash('sha256').update(sql.replace(/\n/g, '\r\n')).digest('hex')
   return {
     version,
     sql,
-    checksum: createHash('sha256').update(sql).digest('hex'),
+    checksum,
+    legacyChecksums: windowsChecksum === checksum ? [] : [windowsChecksum],
   }
 }))
 
@@ -114,7 +117,7 @@ function pendingMigrations(appliedRows, migrations) {
         'Applied database migrations are not an ordered prefix of the current migration manifest.',
       )
     }
-    if (row.checksum !== expected.checksum) {
+    if (row.checksum !== expected.checksum && !expected.legacyChecksums?.includes(row.checksum)) {
       throw new DatabaseSchemaNotReadyError(
         'DATABASE_MIGRATION_CHECKSUM_MISMATCH',
         `Applied migration ${row.version} does not match its stored checksum.`,

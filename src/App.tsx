@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { motion, useReducedMotion } from 'framer-motion'
 import ArrowLeft from 'lucide-react/icons/arrow-left'
@@ -452,6 +452,11 @@ type MedicineForm = {
   description: string
   imageUrl: string
 }
+
+type MedicineIdentityPrefill = Partial<Pick<MedicineForm,
+  'name' | 'brandName' | 'category' | 'strength' | 'dosageForm' | 'packQuantity' |
+  'packUnit' | 'genericName' | 'composition' | 'manufacturer' | 'prescriptionRequired'
+>>
 
 type StockReceiptForm = {
   supplierName: string
@@ -1128,6 +1133,58 @@ const emptyAddressForm = (): AddressForm => ({
   isDefault: false,
 })
 
+type AddressSuggestion = Pick<AddressForm, 'locality' | 'city' | 'state' | 'postalCode'>
+const MAX_ADDRESS_LOOKUP_ACCURACY_METERS = 250
+
+const getAddressSuggestion = async (latitude: number, longitude: number): Promise<AddressSuggestion> => {
+  if (
+    !Number.isFinite(latitude) || latitude < -90 || latitude > 90 ||
+    !Number.isFinite(longitude) || longitude < -180 || longitude > 180
+  ) {
+    throw new Error('Valid GPS coordinates are required.')
+  }
+
+  const url = new URL('https://api.bigdatacloud.net/data/reverse-geocode-client')
+  url.search = new URLSearchParams({
+    latitude: String(latitude),
+    longitude: String(longitude),
+    localityLanguage: 'en',
+  }).toString()
+  const response = await fetch(url, {
+    headers: { Accept: 'application/json' },
+    signal: AbortSignal.timeout(10000),
+  })
+  if (!response.ok) throw new Error(`Address lookup returned HTTP ${response.status}.`)
+
+  const result: unknown = await response.json()
+  if (typeof result !== 'object' || result === null || Array.isArray(result)) {
+    throw new Error('Address lookup returned an invalid response.')
+  }
+  const data = result as Record<string, unknown>
+  const text = (value: unknown) => typeof value === 'string' ? value.trim().slice(0, 120) : ''
+  const city = text(data.city) || text(data.locality)
+  const locality = text(data.locality)
+  const postcode = text(data.postcode) || text(data.postcodes)
+  const suggestion: AddressSuggestion = {
+    locality: locality === city ? '' : locality,
+    city,
+    state: text(data.principalSubdivision),
+    postalCode: /^[1-9]\d{5}$/.test(postcode) ? postcode : '',
+  }
+  if (!Object.values(suggestion).some(Boolean)) {
+    throw new Error('No address details were found for these coordinates.')
+  }
+  return suggestion
+}
+
+const isAccurateAddressFix = (accuracy: number) =>
+  Number.isFinite(accuracy) && accuracy > 0 && accuracy <= MAX_ADDRESS_LOOKUP_ACCURACY_METERS
+
+const addressAccuracyWarning = (accuracy: number) => {
+  const reportedAccuracy = Number.isFinite(accuracy) ? `${Math.round(accuracy)} m` : 'unknown'
+  return `Your device reports GPS accuracy of ${reportedAccuracy}, which is too coarse for reliable locality and PIN lookup. No new location was applied. Enable precise location in your device settings and allow your browser to access location, or enter the address manually.`
+}
+
 const addressFormFromState = (state: unknown): AddressForm | null => {
   if (typeof state !== 'object' || state === null) return null
   const candidate = (state as Record<string, unknown>).initialAddress
@@ -1662,8 +1719,6 @@ type CatalogueProductOption = {
   dosageForm: string
 }
 
-type CatalogueTaxonomyItem = { id: number; name: string; parentId: number | null }
-
 function OwnerMedicineImageField({
   imageUrl,
   previewUrl,
@@ -1772,30 +1827,18 @@ function OwnerMedicineImageField({
   )
 }
 
-function MedicineCataloguePicker({
+function MedicineBarcodeEntry({
   token,
-  onSelect,
   onManual,
 }: {
   token: string
-  onSelect: (product: CatalogueProductOption) => void
-  onManual: (barcode?: string) => void
+  onManual: (barcode?: string, identity?: MedicineIdentityPrefill) => void
 }) {
-  const [categories, setCategories] = useState<CatalogueTaxonomyItem[]>([])
-  const [dosageForms, setDosageForms] = useState<CatalogueTaxonomyItem[]>([])
-  const [categoryRootId, setCategoryRootId] = useState('')
-  const [categoryLeafId, setCategoryLeafId] = useState('')
-  const [formRootId, setFormRootId] = useState('')
-  const [formLeafId, setFormLeafId] = useState('')
-  const [query, setQuery] = useState('')
-  const [barcodeLookup, setBarcodeLookup] = useState('')
-  const [mode, setMode] = useState<'catalogue' | 'manual'>('catalogue')
-  const [page, setPage] = useState(1)
-  const [retry, setRetry] = useState(0)
-  const [results, setResults] = useState<CatalogueProductOption[]>([])
-  const [total, setTotal] = useState(0)
-  const [loading, setLoading] = useState(false)
+  const [mode, setMode] = useState<'scan' | 'manual'>('scan')
+  const [barcodeInput, setBarcodeInput] = useState('')
+  const [scanning, setScanning] = useState(false)
   const [error, setError] = useState('')
+  const [status, setStatus] = useState('')
   const [requestOpen, setRequestOpen] = useState(false)
   const [requestSaving, setRequestSaving] = useState(false)
   const [requestMessage, setRequestMessage] = useState('')
@@ -1811,19 +1854,11 @@ function MedicineCataloguePicker({
     note: '',
   })
 
-  const categoryRoots = categories.filter((item) => item.parentId === null)
-  const categoryChildren = categories.filter((item) => item.parentId === Number(categoryRootId))
-  const formRoots = dosageForms.filter((item) => item.parentId === null)
-  const formChildren = dosageForms.filter((item) => item.parentId === Number(formRootId))
-  const activeCategoryId = categoryLeafId || (
-    categoryRootId && categoryChildren.length === 0 ? categoryRootId : ''
-  )
-  const activeDosageFormId = formLeafId || (
-    formRootId && formChildren.length === 0 ? formRootId : ''
-  )
-  const hasSearchCriteria = Boolean(query.trim() || activeCategoryId || activeDosageFormId)
-  const submitRequest = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
+  const submitRequest = async () => {
+    if (!requestForm.name.trim() || !requestForm.genericName.trim()) {
+      setRequestMessage('Product name and generic name are required.')
+      return
+    }
     setRequestSaving(true)
     setRequestMessage('')
     try {
@@ -1844,163 +1879,158 @@ function MedicineCataloguePicker({
     }
   }
 
-  useEffect(() => {
-    let cancelled = false
-    void ownerApiFetch('/api/owner/medicine-catalogue/categories', token)
-      .then(async (response) => {
-        const result = await response.json() as { categories?: CatalogueTaxonomyItem[]; dosageForms?: CatalogueTaxonomyItem[]; error?: string }
-        if (!response.ok) throw new Error(result.error || 'Could not load catalogue filters.')
-        if (!cancelled) {
-          setCategories(result.categories ?? [])
-          setDosageForms(result.dosageForms ?? [])
+  const prefillFromCode = async (rawValue: string) => {
+    const scanned = parseMedicineBarcodePayload(rawValue)
+    let catalogueProduct: CatalogueProductOption | undefined
+    let lookupError = ''
+    if (scanned.barcode) {
+      try {
+        const lookupCodes = [scanned.barcode]
+        if (/^0\d{12,13}$/.test(scanned.barcode)) lookupCodes.push(scanned.barcode.slice(1))
+        for (const code of lookupCodes) {
+          const params = new URLSearchParams({ q: code, page: '1', pageSize: '100' })
+          const response = await ownerApiFetch(`/api/owner/medicine-catalogue/search?${params}`, token)
+          const result = await response.json() as { items?: CatalogueProductOption[]; error?: string }
+          if (!response.ok) throw new Error(result.error || 'Could not search the approved medicine catalogue.')
+          catalogueProduct = result.items?.find((item) =>
+            item.barcode?.trim().toLowerCase() === code.toLowerCase())
+          if (catalogueProduct) break
         }
-      })
-      .catch((reason) => {
-        if (!cancelled) setError(reason instanceof Error ? reason.message : 'Could not load catalogue filters.')
-      })
-    return () => { cancelled = true }
-  }, [token])
-
-  useEffect(() => {
-    const categoryId = activeCategoryId
-    const dosageFormId = activeDosageFormId
-    if (!hasSearchCriteria) return
-    let cancelled = false
-    const timer = window.setTimeout(() => {
-      setLoading(true)
-      const params = new URLSearchParams({ page: String(page), pageSize: '20' })
-      if (query.trim()) params.set('q', query.trim())
-      if (categoryId) params.set('categoryId', categoryId)
-      if (dosageFormId) params.set('dosageFormId', dosageFormId)
-      void ownerApiFetch(`/api/owner/medicine-catalogue/search?${params}`, token)
-        .then(async (response) => {
-          const result = await response.json() as { items?: CatalogueProductOption[]; total?: number; error?: string }
-          if (!response.ok) throw new Error(result.error || 'Could not search the approved catalogue.')
-          if (!cancelled) {
-            setResults(result.items ?? [])
-            setTotal(result.total ?? 0)
-            setError('')
-          }
-        })
-        .catch((reason) => {
-          if (!cancelled) setError(reason instanceof Error ? reason.message : 'Could not search the approved catalogue.')
-        })
-        .finally(() => {
-          if (!cancelled) setLoading(false)
-        })
-    }, 250)
-    return () => {
-      cancelled = true
-      window.clearTimeout(timer)
+      } catch (reason) {
+        lookupError = reason instanceof Error
+          ? `Barcode read, but catalogue lookup failed: ${reason.message}. The code is filled in; complete the remaining details manually.`
+          : 'Barcode read, but catalogue lookup failed. The code is filled in; complete the remaining details manually.'
+      }
     }
-  }, [activeCategoryId, activeDosageFormId, hasSearchCriteria, page, query, retry, token])
 
-  const pages = Math.max(1, Math.ceil(total / 20))
+    const identity = catalogueProduct
+      ? { ...scanned.identity, ...medicineIdentityFromCatalogue(catalogueProduct) }
+      : scanned.identity
+    onManual(scanned.barcode, identity)
+    setMode('manual')
+    if (lookupError) {
+      setError(lookupError)
+      setStatus('')
+    } else if (catalogueProduct) {
+      setError('')
+      setStatus(`Found ${catalogueProduct.name} in the approved catalogue. Review the prefilled details and complete anything missing.`)
+    } else if (scanned.barcode) {
+      setError('')
+      setStatus('Code read. No approved catalogue match was found, so only available QR details and the barcode were filled in.')
+    } else if (Object.values(scanned.identity).some(Boolean)) {
+      setError('')
+      setStatus('QR details were read. Review the prefilled fields and complete anything missing.')
+    } else {
+      setError('')
+      setStatus('The code was read, but it contained no recognized medicine details. You can complete the form manually.')
+    }
+  }
+
+  const handleImageSelection = async (event: ChangeEvent<HTMLInputElement>) => {
+    const input = event.currentTarget
+    const file = input.files?.[0]
+    input.value = ''
+    if (!file) return
+    setError('')
+    setStatus('')
+    if (!file.type.startsWith('image/')) {
+      setError('Choose an image containing a barcode or QR code.')
+      return
+    }
+    if (file.size > 12 * 1024 * 1024) {
+      setError('Choose an image smaller than 12 MB.')
+      return
+    }
+    setScanning(true)
+    let imageUrl = ''
+    try {
+      const { BrowserMultiFormatReader } = await import('@zxing/browser')
+      imageUrl = URL.createObjectURL(file)
+      const result = await new BrowserMultiFormatReader().decodeFromImageUrl(imageUrl)
+      await prefillFromCode(result.getText())
+    } catch (reason) {
+      const detail = reason instanceof Error ? ` ${reason.message}` : ''
+      setError(`No readable barcode or QR code was found.${detail} Try a clear, well-lit photo, or enter the code manually.`)
+    } finally {
+      if (imageUrl) URL.revokeObjectURL(imageUrl)
+      setScanning(false)
+    }
+  }
+
+  const handleCodeSubmit = async () => {
+    const value = barcodeInput.trim()
+    if (!value) return
+    setScanning(true)
+    setError('')
+    setStatus('')
+    try {
+      await prefillFromCode(value)
+    } catch (reason) {
+      setError(reason instanceof Error
+        ? `Could not process that code: ${reason.message}`
+        : 'Could not process that code. Check it and try again, or continue manually.')
+    } finally {
+      setScanning(false)
+    }
+  }
 
   return (
-    <section className="medicine-catalogue-picker" aria-label="Approved medicine catalogue">
+    <section className="medicine-catalogue-picker medicine-barcode-entry" aria-label="Medicine barcode or QR entry">
       <div>
         <strong>Medicine entry</strong>
-        <p>Choose a verified catalogue item or add one manually.</p>
+        <p>Scan a barcode or QR image to prefill medicine details, or enter everything manually. Images are decoded on this device; only the code is checked against the approved catalogue.</p>
       </div>
       <div className="medicine-entry-tabs" role="tablist" aria-label="Medicine entry method">
-        <button type="button" role="tab" aria-selected={mode === 'catalogue'} className={mode === 'catalogue' ? 'active' : ''} onClick={() => { setMode('catalogue'); setPage(1) }}>From Catalogue</button>
-        <button type="button" role="tab" aria-selected={mode === 'manual'} className={mode === 'manual' ? 'active' : ''} onClick={() => { setMode('manual'); setPage(1); onManual() }}>Add Manually</button>
+        <button type="button" role="tab" aria-selected={mode === 'scan'} className={mode === 'scan' ? 'active' : ''} onClick={() => setMode('scan')}>
+          <QrCode className="icon" aria-hidden="true" /> Scan barcode or QR
+        </button>
+        <button type="button" role="tab" aria-selected={mode === 'manual'} className={mode === 'manual' ? 'active' : ''} onClick={() => {
+          setMode('manual')
+          setError('')
+          setStatus('')
+          onManual()
+        }}>Add manually</button>
       </div>
-      {mode === 'catalogue' ? (
+      {mode === 'scan' ? (
         <>
-          <label>Product category
-            <select value={categoryRootId} onChange={(event) => { setCategoryRootId(event.target.value); setCategoryLeafId(''); setPage(1) }}>
-              <option value="">All categories</option>
-              {categoryRoots.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-            </select>
+          <label className="medicine-barcode-photo">
+            <span><Camera className="icon" aria-hidden="true" /> Take a photo or upload a barcode/QR image</span>
+            <input type="file" accept="image/*" capture="environment" disabled={scanning} onChange={(event) => void handleImageSelection(event)} />
           </label>
-          {categoryChildren.length > 0 && <label>Category
-            <select value={categoryLeafId} onChange={(event) => { setCategoryLeafId(event.target.value); setPage(1) }}>
-              <option value="">Choose category</option>
-              {categoryChildren.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-            </select>
-          </label>}
-          <label>Dosage family
-            <select value={formRootId} onChange={(event) => { setFormRootId(event.target.value); setFormLeafId(''); setPage(1) }}>
-              <option value="">All dosage forms</option>
-              {formRoots.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-            </select>
-          </label>
-          {formChildren.length > 0 && <label>Dosage form
-            <select value={formLeafId} onChange={(event) => { setFormLeafId(event.target.value); setPage(1) }}>
-              <option value="">Choose dosage form</option>
-              {formChildren.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-            </select>
-          </label>}
           <div className="medicine-catalogue-barcode">
-            <label>Scan or enter barcode
+            <label>Or enter a barcode or QR text
               <input
                 autoComplete="off"
-                value={barcodeLookup}
-                onChange={(event) => setBarcodeLookup(event.target.value)}
+                value={barcodeInput}
+                onChange={(event) => setBarcodeInput(event.target.value)}
                 onKeyDown={(event) => {
-                  if (event.key === 'Enter' && barcodeLookup.trim()) {
+                  if (event.key === 'Enter') {
                     event.preventDefault()
-                    setQuery(barcodeLookup.trim())
-                    setPage(1)
+                    void handleCodeSubmit()
                   }
                 }}
-                maxLength={100}
-                placeholder="Use a barcode scanner or type the code"
+                maxLength={200}
+                placeholder="Type a code or use a handheld scanner"
+                disabled={scanning}
               />
             </label>
-            <button type="button" className="quiet-action" disabled={!barcodeLookup.trim()} onClick={() => { setQuery(barcodeLookup.trim()); setPage(1) }}>
-              Find barcode
+            <button type="button" className="quiet-action" disabled={!barcodeInput.trim() || scanning} onClick={() => void handleCodeSubmit()}>
+              {scanning ? 'Reading…' : 'Use code'}
             </button>
           </div>
-          <label className="medicine-catalogue-search">Search name, brand, generic, composition, strength, manufacturer, or barcode
-            <input value={query} onChange={(event) => { setQuery(event.target.value); setPage(1) }} maxLength={200} placeholder="Search approved medicine variants" />
-          </label>
-          {error && <div className="owner-form-error" role="alert">{error}<button type="button" className="quiet-action" onClick={() => setRetry((current) => current + 1)}>Retry</button></div>}
-          {loading && <p className="medicine-enquiry-hint" role="status">Searching approved catalogue…</p>}
-          {!loading && results.length > 0 && (
-            <div className="medicine-catalogue-results" role="list" aria-label={`${total} approved catalogue products`}>
-              {results.map((item) => (
-                <button type="button" role="listitem" key={item.id} onClick={() => onSelect(item)}>
-                  <span className="medicine-catalogue-thumb">
-                    {item.referenceImageUrl
-                      ? <img src={item.referenceImageUrl} alt="" loading="lazy" />
-                      : <Pill className="icon" aria-hidden="true" />}
-                  </span>
-                  <span><strong>{item.name}</strong>
-                    <span>{[item.brandName, item.genericName, item.strength, item.dosageForm].filter(Boolean).join(' · ')}</span>
-                    <small>{item.composition} · {item.manufacturer} · {item.packQuantity} {item.packUnit}{item.barcode ? ` · Barcode ${item.barcode}` : ''}</small>
-                  </span>
-                </button>
-              ))}
-            </div>
-          )}
-          {!loading && hasSearchCriteria && results.length === 0 && !error && (
-            <div className="medicine-catalogue-no-match">
-              <p className="medicine-enquiry-hint">No approved variants match these filters.</p>
-              {barcodeLookup.trim() && query.trim() === barcodeLookup.trim() && (
-                <button type="button" className="quiet-action" onClick={() => { setMode('manual'); onManual(barcodeLookup.trim()) }}>
-                  Add this barcode manually
-                </button>
-              )}
-            </div>
-          )}
-          {!loading && total > 20 && (
-            <nav className="medicine-catalogue-pagination" aria-label="Catalogue results pages">
-              <button type="button" className="quiet-action" disabled={page <= 1} onClick={() => setPage((current) => current - 1)}>Previous</button>
-              <span>Page {page} of {pages}</span>
-              <button type="button" className="quiet-action" disabled={page >= pages} onClick={() => setPage((current) => current + 1)}>Next</button>
-            </nav>
-          )}
+          <p className="medicine-barcode-guidance">If a code matches an approved medicine, its identity details will be prefilled. Otherwise, the barcode is added and the remaining fields can be completed manually.</p>
         </>
-      ) : <p className="medicine-enquiry-hint">Manual medicines stay in this pharmacy only until reviewed and approved by Super Admin.</p>}
+      ) : (
+        <p className="medicine-enquiry-hint">Complete the medicine identity below. New manual products remain pharmacy-only until reviewed and approved.</p>
+      )}
+      {error && <p className="owner-form-error" role="alert">{error}</p>}
+      {status && <p className="medicine-enquiry-hint" role="status">{status}</p>}
       <button type="button" className="quiet-action medicine-catalogue-request-toggle" onClick={() => setRequestOpen((open) => !open)}>
         {requestOpen ? 'Close missing-product request' : 'Request a missing product'}
       </button>
       {requestMessage && <p className="medicine-enquiry-hint" role={requestMessage.startsWith('Request #') ? 'status' : 'alert'}>{requestMessage}</p>}
       {requestOpen && (
-        <form className="medicine-catalogue-request-form" onSubmit={(event) => void submitRequest(event)}>
+        <div className="medicine-catalogue-request-form">
           <label>Product name<input required maxLength={200} value={requestForm.name} onChange={(event) => setRequestForm((current) => ({ ...current, name: event.target.value }))} /></label>
           <label>Generic name<input required maxLength={200} value={requestForm.genericName} onChange={(event) => setRequestForm((current) => ({ ...current, genericName: event.target.value }))} /></label>
           <label>Brand<input maxLength={200} value={requestForm.brandName} onChange={(event) => setRequestForm((current) => ({ ...current, brandName: event.target.value }))} /></label>
@@ -2010,8 +2040,8 @@ function MedicineCataloguePicker({
           <label>Manufacturer<input maxLength={200} value={requestForm.manufacturer} onChange={(event) => setRequestForm((current) => ({ ...current, manufacturer: event.target.value }))} /></label>
           <label>Pack description<input maxLength={200} value={requestForm.packDescription} onChange={(event) => setRequestForm((current) => ({ ...current, packDescription: event.target.value }))} /></label>
           <label className="medicine-catalogue-request-wide">Note<textarea maxLength={1000} value={requestForm.note} onChange={(event) => setRequestForm((current) => ({ ...current, note: event.target.value }))} /></label>
-          <button type="submit" className="accept-action" disabled={requestSaving}>{requestSaving ? 'Submitting…' : 'Submit request'}</button>
-        </form>
+          <button type="button" className="accept-action" disabled={requestSaving} onClick={() => void submitRequest()}>{requestSaving ? 'Submitting…' : 'Submit request'}</button>
+        </div>
       )}
     </section>
   )
@@ -2074,6 +2104,113 @@ const ownerMedicineDosageOptions = [
   'Sachets', 'Solution', 'Suppositories', 'Patches', 'Medical devices',
   'Surgical products', 'Other',
 ]
+
+function medicineCodeRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function medicineCodeField(record: Record<string, unknown>, ...aliases: string[]) {
+  const keys = new Set(aliases.map((alias) => alias.toLowerCase().replace(/[^a-z]/g, '')))
+  const value = Object.entries(record).find(([key, item]) =>
+    keys.has(key.toLowerCase().replace(/[^a-z]/g, '')) &&
+    (typeof item === 'string' || typeof item === 'number'))?.[1]
+  return value === undefined ? '' : String(value).trim().slice(0, 500)
+}
+
+function extractMedicineBarcode(value: string) {
+  const text = value.trim().slice(0, 2000)
+  const gs1Text = text.startsWith(']C1') ? text.slice(3) : text
+  const gs1ElementString = gs1Text.match(/^01(\d{14})/)
+  if (gs1ElementString) {
+    const remaining = gs1Text.slice(16)
+    if (!remaining || /^(?:10|11|13|15|17|20|21|30|37)/.test(remaining) ||
+        remaining.charCodeAt(0) === 29) return gs1ElementString[1]
+  }
+
+  try {
+    const url = new URL(text)
+    const segments = url.pathname.split('/').filter(Boolean)
+    const gtinIndex = segments.indexOf('01')
+    const pathGtin = gtinIndex >= 0 ? segments[gtinIndex + 1] : ''
+    if (pathGtin && /^\d{14}$/.test(pathGtin)) return pathGtin
+    for (const key of ['gtin', 'barcode', 'ean', 'upc']) {
+      const queryCode = url.searchParams.get(key)
+      if (queryCode && /^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$/.test(queryCode)) return queryCode
+    }
+  } catch {
+    // Non-URL barcode values are handled below.
+  }
+
+  if (/^\d{8,14}$/.test(text)) return text
+  return /^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$/.test(text) ? text : ''
+}
+
+function parseMedicineBarcodePayload(rawValue: string) {
+  const text = rawValue.trim().slice(0, 2000)
+  let payload: unknown
+  try {
+    payload = JSON.parse(text)
+  } catch {
+    payload = null
+  }
+  const record = medicineCodeRecord(payload)
+    ? medicineCodeRecord(payload.product) ? payload.product
+      : medicineCodeRecord(payload.medicine) ? payload.medicine
+        : payload
+    : null
+  let identity: MedicineIdentityPrefill = {}
+  let barcodeCandidate = ''
+
+  if (record) {
+    barcodeCandidate = medicineCodeField(record, 'barcode', 'gtin', 'ean', 'upc', 'productCode')
+    const quantity = medicineCodeField(record, 'packQuantity', 'quantity', 'unitsPerPack')
+    const packDescription = medicineCodeField(record, 'pack', 'packSize', 'packDescription')
+    const parsedPack = (packDescription || quantity).match(/^\s*(\d{1,6})\s+(.+?)\s*$/)
+    const quantityValue = /^\d{1,6}$/.test(quantity)
+      ? quantity
+      : parsedPack?.[1] ?? ''
+    const categoryText = medicineCodeField(record, 'category')
+    const dosageFormText = medicineCodeField(record, 'dosageForm', 'form')
+    identity = {
+      name: medicineCodeField(record, 'name', 'medicineName', 'productName').slice(0, 200),
+      brandName: medicineCodeField(record, 'brandName', 'brand').slice(0, 200),
+      genericName: medicineCodeField(record, 'genericName', 'generic', 'activeIngredient').slice(0, 200),
+      composition: medicineCodeField(record, 'composition', 'ingredients'),
+      strength: medicineCodeField(record, 'strength').slice(0, 100),
+      dosageForm: ownerMedicineDosageOptions.find((option) =>
+        option.toLowerCase() === dosageFormText.toLowerCase()) ?? '',
+      packQuantity: quantityValue,
+      packUnit: (medicineCodeField(record, 'packUnit', 'unit') || parsedPack?.[2] || '').slice(0, 50),
+      category: ownerMedicineCategoryOptions.find((option) =>
+        option.toLowerCase() === categoryText.toLowerCase()) ?? '',
+      manufacturer: medicineCodeField(record, 'manufacturer', 'manufacturerName').slice(0, 200),
+    }
+  } else if (!/^https?:\/\//i.test(text) && !extractMedicineBarcode(text) &&
+      /[a-z]/i.test(text) && !Array.from(text).some((character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127)) {
+    identity = { name: text.slice(0, 200) }
+  }
+
+  return {
+    barcode: extractMedicineBarcode(barcodeCandidate) || extractMedicineBarcode(text),
+    identity,
+  }
+}
+
+function medicineIdentityFromCatalogue(product: CatalogueProductOption): MedicineIdentityPrefill {
+  return {
+    name: product.name,
+    brandName: product.brandName ?? product.name,
+    genericName: product.genericName,
+    composition: product.composition,
+    strength: product.strength,
+    dosageForm: product.dosageForm,
+    packQuantity: String(product.packQuantity),
+    packUnit: product.packUnit,
+    category: product.category,
+    manufacturer: product.manufacturer,
+    prescriptionRequired: product.prescriptionRequired,
+  }
+}
 
 type OwnerMoreEntry = {
   label: string
@@ -2286,6 +2423,13 @@ function ApplicationRoutes({
   const location = useLocation()
   const previousPathname = useRef(location.pathname)
   const [accountSession, setAccountSession] = useState<AccountSession | null>(null)
+  const [customerAddressCheck, setCustomerAddressCheck] = useState<{
+    userId: number
+    status: 'missing' | 'present' | 'error'
+    message?: string
+  } | null>(null)
+  const [addressPromptDeferredFor, setAddressPromptDeferredFor] = useState<number | null>(null)
+  const [addressCheckRetry, setAddressCheckRetry] = useState(0)
   const [discoveryLocation, setDiscoveryLocation] = useState<CustomerDiscoveryLocation | null>(null)
   const activeDiscoveryLocation = discoveryLocation?.userAccountId === accountSession?.user.id
     ? discoveryLocation
@@ -2306,6 +2450,48 @@ function ApplicationRoutes({
     previousPathname.current = location.pathname
     if (enteredCustomerCatalog && accountSession?.user.role === 'customer') void onCatalogChange()
   }, [accountSession?.user.role, location.pathname, onCatalogChange])
+
+  useEffect(() => {
+    let cancelled = false
+    if (!accountSession || accountSession.user.role !== 'customer') {
+      return () => { cancelled = true }
+    }
+
+    const userId = accountSession.user.id
+    const loadCustomerAddressStatus = async () => {
+      try {
+        const response = await authenticatedApiFetch('/api/me/addresses', accountSession.token)
+        const result: unknown = await response.json()
+        if (!response.ok) {
+          const error = typeof result === 'object' && result !== null && 'error' in result &&
+            typeof result.error === 'string'
+            ? result.error
+            : 'Could not check your saved delivery address.'
+          throw new Error(error)
+        }
+        if (typeof result !== 'object' || result === null || !('addresses' in result) || !Array.isArray(result.addresses)) {
+          throw new Error('The saved-address response was invalid.')
+        }
+        if (!cancelled) {
+          const hasAddress = result.addresses.length > 0
+          setCustomerAddressCheck({ userId, status: hasAddress ? 'present' : 'missing' })
+          if (hasAddress) {
+            setAddressPromptDeferredFor((current) => current === userId ? null : current)
+          }
+        }
+      } catch (requestError) {
+        if (!cancelled) {
+          setCustomerAddressCheck({
+            userId,
+            status: 'error',
+            message: requestError instanceof Error ? requestError.message : 'Could not check your saved delivery address.',
+          })
+        }
+      }
+    }
+    void loadCustomerAddressStatus()
+    return () => { cancelled = true }
+  }, [accountSession, addressCheckRetry])
 
   useEffect(() => {
     let cancelled = false
@@ -2476,6 +2662,8 @@ function ApplicationRoutes({
       setCustomerSettings(defaultCustomerSettings)
       setCustomerSettingsError('')
     }
+    setCustomerAddressCheck(null)
+    setAddressPromptDeferredFor(null)
     setAccountSession(session)
     setAuthError('')
     navigate(
@@ -2510,6 +2698,8 @@ function ApplicationRoutes({
     localStorage.removeItem(SESSION_STORAGE_KEY)
     localStorage.removeItem(SESSION_EXPIRY_KEY)
     setCustomerSettings(defaultCustomerSettings)
+    setCustomerAddressCheck(null)
+    setAddressPromptDeferredFor(null)
     setAccountSession(null)
     navigate('/welcome', { replace: true })
   }
@@ -2587,10 +2777,23 @@ function ApplicationRoutes({
     )
   }
 
+  const addressPromptOpen = accountSession.user.role === 'customer' &&
+    customerAddressCheck?.userId === accountSession.user.id &&
+    customerAddressCheck.status === 'missing' &&
+    addressPromptDeferredFor !== accountSession.user.id
+
   return (
     <div className="app-shell">
-      <div className="app-frame">
+      <div className="app-frame" inert={addressPromptOpen}>
         {customerSettingsError && <p className="owner-form-error" role="alert">{customerSettingsError}</p>}
+        {customerAddressCheck?.userId === accountSession.user.id && customerAddressCheck.status === 'error' && (
+          <div className="owner-form-error" role="alert">
+            <p>{customerAddressCheck.message} Home delivery may not be available until your address is saved.</p>
+            <button type="button" className="quiet-action" onClick={() => setAddressCheckRetry((current) => current + 1)}>
+              Check again
+            </button>
+          </div>
+        )}
         <Routes>
           <Route
             path="/"
@@ -2819,6 +3022,34 @@ function ApplicationRoutes({
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </div>
+      {addressPromptOpen && (
+        <div className="customer-address-onboarding-backdrop">
+          <section
+            className="customer-address-onboarding-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="customer-address-onboarding-title"
+            aria-describedby="customer-address-onboarding-description"
+          >
+            <span className="customer-address-onboarding-icon"><MapPin className="icon" aria-hidden="true" /></span>
+            <h2 id="customer-address-onboarding-title">Add a delivery address</h2>
+            <p id="customer-address-onboarding-description">
+              Add a delivery address to enable home delivery. Until one is saved, home delivery won’t be available. Choose Afterwards to continue now; we’ll remind you next time you sign in.
+            </p>
+            <button type="button" autoFocus onClick={() => {
+              setAddressPromptDeferredFor(accountSession.user.id)
+              navigate('/profile/addresses/add')
+            }}>
+              OK, add address
+            </button>
+            <button type="button" className="customer-address-onboarding-later" onClick={() => {
+              setAddressPromptDeferredFor(accountSession.user.id)
+            }}>
+              Afterwards
+            </button>
+          </section>
+        </div>
+      )}
     </div>
   )
 }
@@ -3316,7 +3547,7 @@ function CustomerHomePage({
             {filteredProducts.slice(0, 4).map((product) => (
               <article key={product.id} className="c01-product-card">
                 <div className="c01-product-image">
-                  <img src={product.image} alt={product.name} loading="lazy" />
+                  <img src={product.image} alt={product.name} loading="lazy" decoding="async" />
                   <button
                     type="button"
                     className={favoriteIds.includes(product.id) ? 'wish-button selected' : 'wish-button'}
@@ -3325,10 +3556,28 @@ function CustomerHomePage({
                   ><Heart className="icon" /></button>
                 </div>
                 <h4>{product.name}</h4>
-                <small>{product.pack || product.category}</small>
+                <p className="c01-product-brand">Brand: {product.brandName || 'Not specified'}</p>
+                <div className="c01-product-details">
+                  <span>{product.packQuantity && product.packUnit
+                    ? `Pack: ${product.packQuantity} ${product.packUnit}`
+                    : `Pack: ${product.pack || 'Not specified'}`}</span>
+                  <span className="c01-product-rating">
+                    <span className="c01-rating-stars" aria-hidden="true">
+                      {Array.from({ length: 5 }, (_, index) => (
+                        <Star
+                          key={index}
+                          className={product.reviewCount && index < Math.round(product.rating ?? 0) ? 'icon is-rated' : 'icon'}
+                        />
+                      ))}
+                    </span>
+                    <span>{(product.rating ?? 0).toFixed(1)} ({product.reviewCount ?? 0} {(product.reviewCount ?? 0) === 1 ? 'rating' : 'ratings'})</span>
+                  </span>
+                </div>
                 <div className="c01-product-price">
                   <strong>₹{product.price.toLocaleString('en-IN')}</strong>
-                  <span>{product.stock > 0 ? 'In stock' : 'Unavailable'}</span>
+                  <span className={product.stock <= 5 ? 'is-low' : ''}>
+                    {product.stock > 0 ? `${product.stock} left` : 'Unavailable'}
+                  </span>
                 </div>
                 <button type="button" className="c01-view-product" onClick={() => navigate(`/product/${product.id}`)}>View product</button>
               </article>
@@ -8302,14 +8551,30 @@ function CustomerProfilePage({
     }
     setLocating(true)
     navigator.geolocation.getCurrentPosition(
-      (position) => {
-        setAddressForm((current) => ({
-          ...current,
-          latitude: position.coords.latitude,
-          longitude: position.coords.longitude,
-        }))
-        setLocating(false)
-        setMessage('GPS coordinates captured. Confirm your address; no street lookup was performed.')
+      async (position) => {
+        const { latitude, longitude } = position.coords
+        const accuracy = position.coords.accuracy
+        if (!isAccurateAddressFix(accuracy)) {
+          setError(addressAccuracyWarning(accuracy))
+          setLocating(false)
+          return
+        }
+        setAddressForm((current) => ({ ...current, latitude, longitude }))
+        try {
+          const suggestion = await getAddressSuggestion(latitude, longitude)
+          setAddressForm((current) => ({
+            ...current,
+            locality: suggestion.locality || current.locality,
+            city: suggestion.city || current.city,
+            state: suggestion.state || current.state,
+            postalCode: suggestion.postalCode || current.postalCode,
+          }))
+          setMessage(`GPS suggestions applied (device-reported accuracy about ${Math.round(accuracy)} m). Review them; your street address was left unchanged.`)
+        } catch {
+          setError('GPS coordinates were captured, but address suggestions could not be loaded. Complete the address manually.')
+        } finally {
+          setLocating(false)
+        }
       },
       (locationError) => {
         setError(geolocationErrorMessage(locationError))
@@ -8328,12 +8593,24 @@ function CustomerProfilePage({
     }
     setLocating(true)
     navigator.geolocation.getCurrentPosition(
-      (position) => {
+      async (position) => {
+        const accuracy = position.coords.accuracy
+        const accurateFix = isAccurateAddressFix(accuracy)
         const initialAddress = {
           ...emptyAddressForm(),
           isDefault: !profile?.addresses.length,
-          latitude: position.coords.latitude,
-          longitude: position.coords.longitude,
+          latitude: accurateFix ? position.coords.latitude : null,
+          longitude: accurateFix ? position.coords.longitude : null,
+        }
+        if (accurateFix) {
+          try {
+            Object.assign(initialAddress, await getAddressSuggestion(position.coords.latitude, position.coords.longitude))
+            setMessage(`GPS suggestions applied (device-reported accuracy about ${Math.round(accuracy)} m). Review them and complete the street address.`)
+          } catch {
+            setError('GPS coordinates were captured, but address suggestions could not be loaded. Complete the address manually.')
+          }
+        } else {
+          setError(addressAccuracyWarning(accuracy))
         }
         setLocating(false)
         navigate('/profile/addresses/add', {
@@ -8387,12 +8664,14 @@ function CustomerProfilePage({
   }
 
   const beginEditAddress = (address: CustomerAddress) => {
+    const addressParts = (address.address ?? '').split(',').map((part) => part.trim()).filter(Boolean)
+    const locality = addressParts.length > 1 ? addressParts.pop() ?? '' : ''
     setEditingAddressId(address.id)
     setAddressForm({
       label: address.label,
       contactPhone: address.contactPhone ?? '',
-      address: address.address ?? '',
-      locality: '',
+      address: addressParts.join(', '),
+      locality,
       city: address.city ?? '',
       state: address.state ?? '',
       postalCode: address.postalCode ?? '',
@@ -8407,6 +8686,10 @@ function CustomerProfilePage({
 
   const saveAddress = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
+    if ((addressForm.latitude === null) !== (addressForm.longitude === null)) {
+      setError('Enter both latitude and longitude, or leave both blank.')
+      return
+    }
     if (addressMode === 'add') {
       if (!addressForm.label.trim() || !addressForm.address.trim() ||
           !addressForm.locality.trim() || !addressForm.city.trim() ||
@@ -8950,7 +9233,7 @@ function CustomerProfilePage({
           </section>}
           {section === 'communications' && <PharmacyCommunicationSettings token={session.token} />}
           {section === 'addresses' && <section className={`profile-edit-card c27-addresses-card${addressMode === 'add' ? ' c31-address-form-card' : ''}`}>
-            {addressMode !== 'add' && (
+            {addressMode !== 'add' && !addressEditorOpen && (
               <>
                 {profile.addresses.length ? (
                   <div className="c27-address-list">
@@ -9011,12 +9294,12 @@ function CustomerProfilePage({
                 </button>
                 <div className="c27-location-note">
                   <MapPin className="icon" />
-                  <p>GPS requires permission. Confirm your address before checkout.</p>
+                  <p>GPS requires permission. If you request suggestions, your coordinates and connection IP go directly to BigDataCloud. Confirm results before checkout.</p>
                 </div>
               </>
             )}
             {(addressMode === 'add' || addressEditorOpen) && (
-              <form className={`location-editor${addressMode === 'add' ? ' c31-address-form' : ''}`} onSubmit={saveAddress}>
+              <form className={`location-editor${addressMode === 'add' ? ' c31-address-form' : ' c27-address-edit-form'}`} onSubmit={saveAddress}>
                 {addressMode === 'add' ? (
                   <>
                     <label>
@@ -9086,13 +9369,18 @@ function CustomerProfilePage({
                       <span className="c31-map-grid" />
                       <span className="c31-map-pin"><MapPin className="icon" /></span>
                     </div>
+                    <p className="profile-empty-location">
+                      The free lookup sends your current coordinates and connection IP directly to{' '}
+                      <a href="https://www.bigdatacloud.com/" target="_blank" rel="noreferrer">BigDataCloud</a> to provide and improve its geolocation service.
+                      It can suggest area, city, state, and PIN, but not a street address. Lookup is skipped when device-reported accuracy is worse than 250 m. Review every suggestion; if the coordinates point somewhere else, correct your device location or enter the address manually.
+                    </p>
                     <button type="button" className="c31-gps-button" onClick={captureCurrentLocation} disabled={locating}>
                       <MapPin className="icon" />
-                      {locating ? 'Requesting location…' : 'Use GPS location'}
+                      {locating ? 'Finding address…' : 'Use GPS location'}
                     </button>
                     {addressForm.latitude !== null && addressForm.longitude !== null && (
                       <p className="c31-gps-confirmation" role="status">
-                        Location captured ({addressForm.latitude.toFixed(5)}, {addressForm.longitude.toFixed(5)}). Confirm your address; no street lookup is used.
+                        GPS captured ({addressForm.latitude.toFixed(5)}, {addressForm.longitude.toFixed(5)}). Enter the street address manually and confirm all suggestions.
                       </p>
                     )}
                   </>
@@ -9102,25 +9390,34 @@ function CustomerProfilePage({
                       <span className="location-editor-icon"><Pencil className="icon" /></span>
                       <div><h3>Edit address</h3><p>Update your saved delivery location.</p></div>
                     </div>
-                    <div className="profile-input-grid">
-                      <label>Label<input required maxLength={60} placeholder="Home, work..." value={addressForm.label} onChange={(event) => setAddressForm({ ...addressForm, label: event.target.value })} /></label>
-                      <label>Contact phone (10 digits)<input type="tel" inputMode="numeric" autoComplete="tel" maxLength={10} pattern="[6-9][0-9]{9}" placeholder="9876543210" value={addressForm.contactPhone} onChange={(event) => setAddressForm({ ...addressForm, contactPhone: normalizeMobileNumber(event.target.value) })} /></label>
-                      <label className="profile-field-wide">Street address<input autoComplete="street-address" placeholder="House number and street" value={addressForm.address} onChange={(event) => setAddressForm({ ...addressForm, address: event.target.value })} /></label>
-                      <label>City<input autoComplete="address-level2" value={addressForm.city} onChange={(event) => setAddressForm({ ...addressForm, city: event.target.value })} /></label>
-                      <label>State<input autoComplete="address-level1" value={addressForm.state} onChange={(event) => setAddressForm({ ...addressForm, state: event.target.value })} /></label>
-                      <label>Postal code<input autoComplete="postal-code" value={addressForm.postalCode} onChange={(event) => setAddressForm({ ...addressForm, postalCode: event.target.value })} /></label>
-                      <label>Latitude<input type="number" step="any" min="-90" max="90" value={addressForm.latitude ?? ''} onChange={(event) => setAddressForm({ ...addressForm, latitude: event.target.value === '' ? null : Number(event.target.value) })} /></label>
-                      <label>Longitude<input type="number" step="any" min="-180" max="180" value={addressForm.longitude ?? ''} onChange={(event) => setAddressForm({ ...addressForm, longitude: event.target.value === '' ? null : Number(event.target.value) })} /></label>
+                    <div className="profile-input-grid c27-address-edit-grid">
+                      <label>Address label<input required maxLength={60} placeholder="Home, work..." value={addressForm.label} onChange={(event) => setAddressForm({ ...addressForm, label: event.target.value })} /></label>
+                      <label>Contact phone (optional)<input type="tel" inputMode="numeric" autoComplete="tel" maxLength={10} pattern="[6-9][0-9]{9}" placeholder="10-digit number" value={addressForm.contactPhone} onChange={(event) => setAddressForm({ ...addressForm, contactPhone: normalizeMobileNumber(event.target.value) })} /></label>
+                      <label className="profile-field-wide">Street and house number<input maxLength={350} autoComplete="address-line1" placeholder="House number and street" value={addressForm.address} onChange={(event) => setAddressForm({ ...addressForm, address: event.target.value })} /></label>
+                      <label className="profile-field-wide">Area or locality<input maxLength={120} autoComplete="address-line2" placeholder="Area or locality" value={addressForm.locality} onChange={(event) => setAddressForm({ ...addressForm, locality: event.target.value })} /></label>
+                      <label>City<input autoComplete="address-level2" placeholder="City" value={addressForm.city} onChange={(event) => setAddressForm({ ...addressForm, city: event.target.value })} /></label>
+                      <label>State<input autoComplete="address-level1" placeholder="State" value={addressForm.state} onChange={(event) => setAddressForm({ ...addressForm, state: event.target.value })} /></label>
+                      <label className="profile-field-wide">Postal code<input inputMode="numeric" autoComplete="postal-code" maxLength={6} placeholder="6-digit PIN (optional)" value={addressForm.postalCode} onChange={(event) => setAddressForm({ ...addressForm, postalCode: event.target.value.replace(/\D/g, '').slice(0, 6) })} /></label>
                     </div>
-                    <button type="button" className="location-choice" onClick={captureCurrentLocation} disabled={locating}>
-                      <MapPin className="icon" /><span><strong>{locating ? 'Requesting location…' : 'Use current location'}</strong><small>Only this button asks your device for location permission.</small></span>
+                    <div className="c27-coordinate-section">
+                      <div>
+                        <strong>Map coordinates <span>Optional</span></strong>
+                        <p>Leave both blank to use your written address only.</p>
+                      </div>
+                      <div className="profile-input-grid c27-coordinate-grid">
+                        <label>Latitude (optional)<input type="number" step="any" min="-90" max="90" placeholder="e.g. 11.9401" value={addressForm.latitude ?? ''} onChange={(event) => setAddressForm({ ...addressForm, latitude: event.target.value === '' ? null : Number(event.target.value) })} /></label>
+                        <label>Longitude (optional)<input type="number" step="any" min="-180" max="180" placeholder="e.g. 79.4861" value={addressForm.longitude ?? ''} onChange={(event) => setAddressForm({ ...addressForm, longitude: event.target.value === '' ? null : Number(event.target.value) })} /></label>
+                      </div>
+                    </div>
+                    <button type="button" className="c27-edit-gps-button" onClick={captureCurrentLocation} disabled={locating}>
+                      <MapPin className="icon" /><span><strong>{locating ? 'Finding address…' : 'Use current location'}</strong><small>Requests GPS and sends your coordinates and connection IP directly to BigDataCloud for suggestions.</small></span>
                     </button>
-                    {addressForm.latitude !== null && addressForm.longitude !== null && <p className="profile-empty-location">GPS coordinates: {addressForm.latitude.toFixed(5)}, {addressForm.longitude.toFixed(5)}. Confirm your address; no street lookup is used.</p>}
+                    {addressForm.latitude !== null && addressForm.longitude !== null && <p className="profile-empty-location">Coordinates captured: {addressForm.latitude.toFixed(5)}, {addressForm.longitude.toFixed(5)}. Review the coordinates and suggested address fields.</p>}
                     <label className="profile-default-address"><input type="checkbox" checked={addressForm.isDefault} onChange={(event) => setAddressForm({ ...addressForm, isDefault: event.target.checked })} /> Set as default delivery address</label>
                   </>
                 )}
                 <div className="profile-address-actions">
-                  <button type="submit" className={addressMode === 'add' ? 'c31-save-address-button' : 'accept-action'} disabled={busy || locating}>
+                  <button type="submit" className={addressMode === 'add' ? 'c31-save-address-button' : 'c27-save-address-button'} disabled={busy || locating}>
                     {busy ? 'Saving…' : 'Save address'}
                   </button>
                   {addressMode !== 'add' && (
@@ -9926,13 +10223,11 @@ function ProductDetailPage({
             {product.prescriptionRequired && <span className="c07-prescription-pill">Prescription required</span>}
             <div className="c07-price-rating">
               <strong>₹{product.price.toLocaleString('en-IN')}</strong>
-              {reviewCount > 0 && (
-                <span className="rating-badge" aria-label={`${averageRating.toFixed(1)} stars from ${reviewCount} verified reviews`}>
-                  <Star className="star-icon" />
-                  {averageRating.toFixed(1)}
-                  <small>{reviewCount}</small>
-                </span>
-              )}
+              <span className="rating-badge" aria-label={`${averageRating.toFixed(1)} stars from ${reviewCount} verified reviews`}>
+                <Star className="star-icon" />
+                {averageRating.toFixed(1)}
+                <small>{reviewCount}</small>
+              </span>
             </div>
           </div>
           <button type="button" className="c07-pharmacy-row" onClick={() => navigate(`/pharmacies/${product.pharmacyId}`)}>
@@ -10084,7 +10379,7 @@ function ProductDetailPage({
         )}
         <section className="product-review-section">
           <div className="product-review-product"><img src={product.image} alt="" /><div><strong>{product.name}</strong><span>{product.pharmacyName}</span></div><span className={canReview ? 'order-status-pill delivered' : 'order-status-pill pending'}>{canReview ? 'Delivered' : 'Not delivered'}</span></div>
-          <header className="product-review-heading"><div><h3>Customer reviews</h3><p>{reviewCount ? `${averageRating.toFixed(1)} average · ${reviewCount} verified reviews` : 'Be the first to share a verified-purchase review.'}</p></div><button type="button" onClick={() => navigate(`/product/${product.id}/reviews`)}>See all</button></header>
+          <header className="product-review-heading"><div><h3>Customer reviews</h3><p>{averageRating.toFixed(1)} average · {reviewCount} verified {reviewCount === 1 ? 'review' : 'reviews'}</p></div><button type="button" onClick={() => navigate(`/product/${product.id}/reviews`)}>See all</button></header>
           <div className="rating-distribution" aria-label="Public rating distribution">
             {[5, 4, 3, 2, 1].map((stars) => {
               const count = ratingDistribution[String(stars)] ?? 0
@@ -11268,7 +11563,7 @@ function AuthenticationPage({
 
         <div className="auth-mode-switch" aria-label="Sign-in method">
           <button type="button" className={!isSignUp ? 'active' : ''} aria-pressed={!isSignUp} onClick={() => setMode(false)}>Sign in</button>
-          <button type="button" className={isSignUp ? 'active' : ''} aria-pressed={isSignUp} onClick={() => setMode(true)}>Create account</button>
+          <button type="button" className={isSignUp ? 'active' : ''} aria-pressed={isSignUp} onClick={() => navigate('/account-type')}>Create account</button>
         </div>
 
         {connectionError && <p className="auth-error" role="alert">{connectionError}</p>}
@@ -12395,6 +12690,7 @@ type AdminOverview = {
   pharmacies: number
   pharmacyStatuses: Record<string, number>
   reviewQueueCount: number
+  incompleteVerificationCount: number
   deliveredOrders: number
   deliveredOrderValue: number
   lowStock: Array<{ id: number; name: string; stock: number; reorderLevel: number; pharmacyName: string }>
@@ -12421,10 +12717,21 @@ type AdminPharmacy = {
   evidenceFileSize: number | null
   evidenceScanStatus: string | null
   evidenceScannedAt: string | null
+  verificationSubmitted: boolean
   evidenceAvailable: boolean
   approvalEligible: boolean
   approvalBlocker: string | null
   submittedAt: string | null
+}
+function adminPharmacyStatusLabel(pharmacy: AdminPharmacy) {
+  return pharmacy.approvalStatus === 'pending' && !pharmacy.verificationSubmitted
+    ? 'Verification not submitted'
+    : pharmacy.approvalStatus
+}
+function adminPharmacyStatusClass(pharmacy: AdminPharmacy) {
+  return pharmacy.approvalStatus === 'pending' && !pharmacy.verificationSubmitted
+    ? 'incomplete'
+    : pharmacy.approvalStatus
 }
 type AdminAuditEvent = {
   id: number
@@ -12582,7 +12889,7 @@ function AdminPage({ session, onSignOut }: { session: AccountSession; onSignOut:
         <section className="admin-content" aria-labelledby="admin-dashboard-title">
           <div className="admin-title-row"><div><span className="admin-eyebrow">A01 · Overview</span><h2 id="admin-dashboard-title">Marketplace dashboard</h2><p>Live totals from the platform database.</p></div><button className="quiet-action" type="button" onClick={() => void refreshOverview().catch((reason) => setError(String(reason)))}><RefreshCw className="icon" /> Refresh</button></div>
           <div className="admin-stats">
-            <article><span>Pharmacy review queue</span><strong>{overview.reviewQueueCount}</strong><small>Pending applications</small></article>
+            <article><span>Pharmacy review queue</span><strong>{overview.reviewQueueCount}</strong><small>Submitted applications awaiting review</small></article>
             <article><span>Approved pharmacies</span><strong>{overview.pharmacyStatuses.approved || 0}</strong><small>Marketplace status</small></article>
             <article><span>Registered accounts</span><strong>{Object.values(overview.accounts).reduce((sum, count) => sum + count, 0)}</strong><small>{overview.accounts.admin || 0} admin accounts</small></article>
             <article><span>Delivered order value</span><strong>₹{overview.deliveredOrderValue.toFixed(2)}</strong><small>Not payment settlement</small></article>
@@ -12590,7 +12897,13 @@ function AdminPage({ session, onSignOut }: { session: AccountSession; onSignOut:
           {!overview.evidenceApprovalAvailable && <p className="admin-blocker"><ShieldCheck className="icon" />{overview.evidenceApprovalBlocker || 'Evidence approval is unavailable.'}</p>}
           <div className="admin-grid">
             <article><div className="admin-card-heading"><h3>Pharmacy applications</h3><button type="button" className="admin-inline-action" onClick={() => setScreen('queue')}>Open queue <ArrowUpRight className="icon" /></button></div>
-              <div className="admin-status-list">{['pending', 'approved', 'rejected', 'revoked'].map((status) => <div key={status}><span>{status}</span><strong>{overview.pharmacyStatuses[status] || 0}</strong></div>)}</div>
+              <div className="admin-status-list">
+                <div><span>Awaiting review</span><strong>{overview.reviewQueueCount}</strong></div>
+                <div><span>Verification not submitted</span><strong>{overview.incompleteVerificationCount}</strong></div>
+                {['approved', 'rejected', 'revoked'].map((status) => (
+                  <div key={status}><span>{status}</span><strong>{overview.pharmacyStatuses[status] || 0}</strong></div>
+                ))}
+              </div>
             </article>
             <article><h3>Low-stock inventory</h3>{overview.lowStock.length ? overview.lowStock.map((item) => <p className="admin-data-row" key={item.id}><strong>{item.name}</strong><span>{item.stock}/{item.reorderLevel} · {item.pharmacyName}</span></p>) : <p className="admin-empty">No low-stock records.</p>}</article>
             <article className="admin-orders-card"><h3>Recent orders</h3>{overview.recentOrders.length ? overview.recentOrders.map((order) => <p className="admin-data-row" key={order.id}><strong>{order.orderNumber}</strong><span>{order.status} · ₹{order.total.toFixed(2)} · {order.pharmacyName}</span></p>) : <p className="admin-empty">No order records.</p>}</article>
@@ -12600,16 +12913,33 @@ function AdminPage({ session, onSignOut }: { session: AccountSession; onSignOut:
 
       {screen === 'queue' && (
         <section className="admin-content" aria-labelledby="admin-queue-title">
-          <div className="admin-title-row"><div><span className="admin-eyebrow">A02 · Applications</span><h2 id="admin-queue-title">Pharmacy review queue</h2><p>Open an application to inspect evidence and record an authorized decision.</p></div><label className="admin-filter">Application status<select value={queueStatus} onChange={(event) => setQueueStatus(event.target.value)}><option value="pending">Pending</option><option value="approved">Approved</option><option value="rejected">Rejected</option><option value="revoked">Revoked</option><option value="all">All statuses</option></select></label></div>
-          <div className="admin-record-list">{pharmacies.map((item) => <article className="admin-record" key={item.id}><div><div className="admin-record-heading"><h3>{item.name}</h3><span className={`admin-status-pill ${item.approvalStatus}`}>{item.approvalStatus}</span></div><p>{[item.city, item.state].filter(Boolean).join(', ') || 'Location not provided'} · submitted {item.submittedAt ? new Date(item.submittedAt).toLocaleDateString() : 'date unavailable'}</p><p>{item.licenseNumber ? `License ${item.licenseNumber}` : 'License details incomplete'} · {item.evidenceAvailable ? 'Evidence scanned' : 'Evidence unavailable'}</p></div><button type="button" className="primary-cta dark" onClick={() => openReview(item.id)}>Open review <ArrowUpRight className="icon" /></button></article>)}{!pharmacies.length && !loading && <p className="admin-empty">No applications match this status.</p>}</div>
+          <div className="admin-title-row"><div><span className="admin-eyebrow">A02 · Applications</span><h2 id="admin-queue-title">Pharmacy review queue</h2><p>Only submitted verification packages appear under Pending. Incomplete pharmacy registrations are listed separately.</p></div><label className="admin-filter">Application status<select value={queueStatus} onChange={(event) => setQueueStatus(event.target.value)}><option value="pending">Pending review</option><option value="incomplete">Verification not submitted</option><option value="approved">Approved</option><option value="rejected">Rejected</option><option value="revoked">Revoked</option><option value="all">All statuses</option></select></label></div>
+          <div className="admin-record-list">{pharmacies.map((item) => {
+            const submittedLabel = item.submittedAt ? new Date(item.submittedAt).toLocaleDateString() : 'Verification not submitted'
+            return (
+              <article className="admin-record" key={item.id}>
+                <div>
+                  <div className="admin-record-heading"><h3>{item.name}</h3><span className={`admin-status-pill ${adminPharmacyStatusClass(item)}`}>{adminPharmacyStatusLabel(item)}</span></div>
+                  <p>{[item.city, item.state].filter(Boolean).join(', ') || 'Location not provided'} · {submittedLabel}</p>
+                  <p>{item.verificationSubmitted
+                    ? `${item.licenseNumber ? `License ${item.licenseNumber}` : 'License details incomplete'} · ${item.evidenceAvailable ? 'Evidence scanned' : 'Evidence unavailable'}`
+                    : 'No license details or evidence have been submitted.'}</p>
+                </div>
+                <button type="button" className="primary-cta dark" onClick={() => openReview(item.id)}>
+                  {item.verificationSubmitted ? 'Open review' : 'View profile'} <ArrowUpRight className="icon" />
+                </button>
+              </article>
+            )
+          })}{!pharmacies.length && !loading && <p className="admin-empty">No applications match this status.</p>}</div>
         </section>
       )}
 
       {screen === 'review' && (
         <section className="admin-content" aria-labelledby="admin-review-title">
-          <div className="admin-title-row"><div><span className="admin-eyebrow">A03 · Secure decision</span><h2 id="admin-review-title">Review pharmacy application</h2><p>Approval is unavailable until current license details and scanned private evidence are verified.</p></div><button type="button" className="quiet-action" onClick={() => setScreen('queue')}><ArrowLeft className="icon" /> Back to queue</button></div>
+          <div className="admin-title-row"><div><span className="admin-eyebrow">A03 · Secure decision</span><h2 id="admin-review-title">{selectedPharmacy && !selectedPharmacy.verificationSubmitted ? 'Verification not submitted' : 'Review pharmacy application'}</h2><p>{selectedPharmacy && !selectedPharmacy.verificationSubmitted ? 'This pharmacy account is registered, but the owner has not submitted licensing details or evidence for review.' : 'Approval is unavailable until current license details and scanned private evidence are verified.'}</p></div><button type="button" className="quiet-action" onClick={() => setScreen('queue')}><ArrowLeft className="icon" /> Back to queue</button></div>
           {selectedPharmacy && <div className="admin-review-layout">
-            <article className="admin-detail-card"><div className="admin-record-heading"><h3>{selectedPharmacy.name}</h3><span className={`admin-status-pill ${selectedPharmacy.approvalStatus}`}>{selectedPharmacy.approvalStatus}</span></div>
+            <article className="admin-detail-card"><div className="admin-record-heading"><h3>{selectedPharmacy.name}</h3><span className={`admin-status-pill ${adminPharmacyStatusClass(selectedPharmacy)}`}>{adminPharmacyStatusLabel(selectedPharmacy)}</span></div>
+              {!selectedPharmacy.verificationSubmitted && <p className="admin-incomplete-notice" role="status">No verification has been submitted. The pharmacy remains hidden from customers; ask the owner to complete the verification form before reviewing an application.</p>}
               <dl className="admin-detail-list">
                 <div><dt>Registration</dt><dd>{selectedPharmacy.registrationNumber || 'Not provided'}</dd></div>
                 <div><dt>Drug license</dt><dd>{selectedPharmacy.licenseNumber || 'Not provided'}</dd></div>
@@ -12623,10 +12953,10 @@ function AdminPage({ session, onSignOut }: { session: AccountSession; onSignOut:
               {!selectedPharmacy.approvalEligible && <p className="admin-blocker"><ShieldCheck className="icon" />{selectedPharmacy.approvalBlocker || 'Approval requirements are not met.'}</p>}
               {selectedPharmacy.rejectionReason && <p className="admin-decision-note">Previous decision: {selectedPharmacy.rejectionReason}</p>}
             </article>
-            <article className="admin-decision-card"><h3>Record decision</h3><p>Rejection and revocation require an audit note. The server independently validates approval eligibility.</p>
+            {selectedPharmacy.verificationSubmitted && <article className="admin-decision-card"><h3>Record decision</h3><p>Rejection and revocation require an audit note. The server independently validates approval eligibility.</p>
               <label>Decision note<textarea value={decisionReason} onChange={(event) => setDecisionReason(event.target.value)} maxLength={500} placeholder="Required for rejection or revocation" /></label>
               <div className="admin-decision-actions"><button type="button" className="primary-cta dark" disabled={saving || !selectedPharmacy.approvalEligible} onClick={() => void decide('approved')}>Approve pharmacy</button><button type="button" className="quiet-action danger-action" disabled={saving} onClick={() => void decide('rejected')}>Reject application</button>{selectedPharmacy.approvalStatus === 'approved' && <button type="button" className="quiet-action danger-action" disabled={saving} onClick={() => void decide('revoked')}>Revoke approval</button>}</div>
-            </article>
+            </article>}
           </div>}
           {!selectedPharmacy && !loading && <p className="admin-empty">Select an application from the review queue to inspect it.</p>}
         </section>
@@ -12634,8 +12964,8 @@ function AdminPage({ session, onSignOut }: { session: AccountSession; onSignOut:
 
       {screen === 'directory' && (
         <section className="admin-content" aria-labelledby="admin-directory-title">
-          <div className="admin-title-row"><div><span className="admin-eyebrow">A04 · Marketplace</span><h2 id="admin-directory-title">Pharmacy directory</h2><p>Search real pharmacy records and inspect their approval state.</p></div><div className="admin-directory-filters"><label className="admin-filter">Status<select value={directoryStatus} onChange={(event) => setDirectoryStatus(event.target.value)}><option value="all">All pharmacies</option><option value="pending">Pending</option><option value="approved">Approved</option><option value="rejected">Rejected</option><option value="revoked">Revoked</option></select></label><label className="admin-search"><Search className="icon" /><input value={directorySearch} onChange={(event) => setDirectorySearch(event.target.value)} placeholder="Search name, city, email" /></label></div></div>
-          <div className="admin-record-list">{pharmacies.map((item) => <article className="admin-record" key={item.id}><div><div className="admin-record-heading"><h3>{item.name}</h3><span className={`admin-status-pill ${item.approvalStatus}`}>{item.approvalStatus}</span></div><p>{[item.address, item.city, item.state].filter(Boolean).join(', ') || 'Address not provided'}</p><p>{item.email || 'Email unavailable'}{item.phone ? ` · ${item.phone}` : ''}</p></div><button type="button" className="quiet-action" onClick={() => openReview(item.id)}>View details <ArrowUpRight className="icon" /></button></article>)}{!pharmacies.length && !loading && <p className="admin-empty">No pharmacies match this search.</p>}</div>
+          <div className="admin-title-row"><div><span className="admin-eyebrow">A04 · Marketplace</span><h2 id="admin-directory-title">Pharmacy directory</h2><p>Search real pharmacy records and inspect their approval state.</p></div><div className="admin-directory-filters"><label className="admin-filter">Status<select value={directoryStatus} onChange={(event) => setDirectoryStatus(event.target.value)}><option value="all">All pharmacies</option><option value="pending">Pending review</option><option value="incomplete">Verification not submitted</option><option value="approved">Approved</option><option value="rejected">Rejected</option><option value="revoked">Revoked</option></select></label><label className="admin-search"><Search className="icon" /><input value={directorySearch} onChange={(event) => setDirectorySearch(event.target.value)} placeholder="Search name, city, email" /></label></div></div>
+          <div className="admin-record-list">{pharmacies.map((item) => <article className="admin-record" key={item.id}><div><div className="admin-record-heading"><h3>{item.name}</h3><span className={`admin-status-pill ${adminPharmacyStatusClass(item)}`}>{adminPharmacyStatusLabel(item)}</span></div><p>{[item.address, item.city, item.state].filter(Boolean).join(', ') || 'Address not provided'}</p><p>{item.email || 'Email unavailable'}{item.phone ? ` · ${item.phone}` : ''}</p></div><button type="button" className="quiet-action" onClick={() => openReview(item.id)}>View details <ArrowUpRight className="icon" /></button></article>)}{!pharmacies.length && !loading && <p className="admin-empty">No pharmacies match this search.</p>}</div>
         </section>
       )}
 
@@ -12956,7 +13286,10 @@ function AdminMedicineCatalogueScreen({ session }: { session: AccountSession }) 
       await adminCatalogueRequest(session, `/api/admin/medicine-catalogue/${product.id}/decision`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ decision, ...(reason ? { reason: reason.trim() } : {}) }),
+        body: JSON.stringify({
+          decision,
+          ...(reason ? { reason: reason.trim() } : {}),
+        }),
       })
       setMessage(`Product ${decision}.`)
       await loadProducts()
@@ -13385,6 +13718,7 @@ function AdminDevelopmentPreview({ screen: initialScreen }: { screen: 'a01' | 'a
       evidenceFileSize: 248_120,
       evidenceScanStatus: 'clean',
       evidenceScannedAt: developmentPreviewDate(52),
+      verificationSubmitted: true,
       evidenceAvailable: true,
       approvalEligible: true,
       approvalBlocker: null,
@@ -13409,6 +13743,7 @@ function AdminDevelopmentPreview({ screen: initialScreen }: { screen: 'a01' | 'a
       evidenceFileSize: null,
       evidenceScanStatus: null,
       evidenceScannedAt: null,
+      verificationSubmitted: true,
       evidenceAvailable: false,
       approvalEligible: false,
       approvalBlocker: 'Required registration details and scanned evidence are missing.',
@@ -13592,6 +13927,32 @@ function DashboardPage({
     ownerApiFetch,
     isOwner,
   )
+  const [verificationData, setVerificationData] = useState<OwnerVerificationData | null>(null)
+  const [verificationStatusError, setVerificationStatusError] = useState('')
+  const [verificationPromptDeferred, setVerificationPromptDeferred] = useState(false)
+  const loadVerificationStatus = useCallback(async () => {
+    try {
+      const response = await ownerApiFetch('/api/owner/pharmacy/verification', ownerSession.token)
+      const result = await response.json() as OwnerVerificationData & { error?: string }
+      if (!response.ok) throw new Error(result.error || 'Could not load pharmacy verification status.')
+      setVerificationData(result)
+      setVerificationStatusError('')
+      return true
+    } catch (requestError) {
+      setVerificationStatusError(requestError instanceof Error
+        ? requestError.message
+        : 'Could not load pharmacy verification status.')
+      return false
+    }
+  }, [ownerSession.token])
+  useRetryingPolling(
+    loadVerificationStatus,
+    isOwner && verificationData?.pharmacy.approvalStatus !== 'approved',
+  )
+  const verificationPromptOpen = isOwner &&
+    verificationData !== null &&
+    verificationData.pharmacy.approvalStatus !== 'approved' &&
+    !verificationPromptDeferred
   const [fontScale, setFontScale] = useState(() => {
     const stored = localStorage.getItem(`pharma-plus-owner-font-${ownerSession.user.id}`)
     if (stored === null) return 1
@@ -13643,6 +14004,7 @@ function DashboardPage({
   if (!canAccessCurrentSection) return <Navigate to={`/dashboard/${defaultSection}`} replace />
 
   return (
+    <>
     <OwnerApplicationShell
       activeSection={activeSection}
       navigation={visibleSidebarItems}
@@ -13656,8 +14018,15 @@ function DashboardPage({
       fullName={ownerSession.user.fullName}
       onOpenNotifications={() => navigate('/dashboard/notifications')}
       onSignOut={onSignOut}
+      inert={verificationPromptOpen}
     >
       {isOwner && notificationError && <p className="owner-form-error notification-poll-error" role="status">{notificationError}</p>}
+      {isOwner && verificationStatusError && (
+        <p className="owner-form-error notification-poll-error" role="alert">
+          Could not refresh pharmacy verification status: {verificationStatusError}{' '}
+          <button type="button" className="quiet-action" onClick={() => void loadVerificationStatus()}>Try again</button>
+        </p>
+      )}
           <motion.div
             key={activeSection}
             className={`dashboard-route-content${activeSection === 'medicine-enquiries' && enquiryId ? ' o22-screen' : activeSection === 'more' ? ' o23-screen' : ''}`}
@@ -13718,7 +14087,14 @@ function DashboardPage({
               ? <DemoPurchasingPreview />
               : <PharmacyPurchaseOrdersScreen token={ownerSession.token} canApprove={isOwner} />
           )}
-          {isOwner && activeSection === 'verification' && <PharmacyVerificationScreen token={ownerSession.token} />}
+          {isOwner && activeSection === 'verification' && (
+            <PharmacyVerificationScreen
+              token={ownerSession.token}
+              verificationData={verificationData}
+              verificationStatusError={verificationStatusError}
+              onRefreshVerificationStatus={loadVerificationStatus}
+            />
+          )}
           {isOwner && activeSection === 'application-status' && <PharmacyApplicationStatusScreen token={ownerSession.token} />}
           {(isOwner || ownerSession.user.staffRole === 'inventory') && activeSection === 'alerts' && (
             <PharmacyAlertsScreen
@@ -13744,6 +14120,38 @@ function DashboardPage({
           </Suspense>
       </motion.div>
     </OwnerApplicationShell>
+    {verificationPromptOpen && (
+      <div className="owner-verification-onboarding-backdrop">
+        <section
+          className="owner-verification-onboarding-dialog"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="owner-verification-onboarding-title"
+          aria-describedby="owner-verification-onboarding-description"
+        >
+          <span className="owner-verification-onboarding-icon"><ShieldCheck className="icon" aria-hidden="true" /></span>
+          <h2 id="owner-verification-onboarding-title">Complete pharmacy verification</h2>
+          <p id="owner-verification-onboarding-description">
+            Your pharmacy and any medicines you add will not be shown to customers until an administrator approves your verification.
+            {verificationData.application.submittedAt
+              ? ' Review your submission and complete any required updates.'
+              : ' Please finish and submit the verification so an administrator can review it.'}
+          </p>
+          <button type="button" autoFocus onClick={() => {
+            setVerificationPromptDeferred(true)
+            navigate('/dashboard/verification')
+          }}>
+            OK, complete verification
+          </button>
+          <button type="button" className="owner-verification-onboarding-later" onClick={() => {
+            setVerificationPromptDeferred(true)
+          }}>
+            Afterwards
+          </button>
+        </section>
+      </div>
+    )}
+    </>
   )
 }
 
@@ -15536,6 +15944,7 @@ function MarketplaceSettingsScreen({
   const [editing, setEditing] = useState(false)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
+  const [locating, setLocating] = useState(false)
   const [upiQrFile, setUpiQrFile] = useState<File | null>(null)
   const [upiQrAvailable, setUpiQrAvailable] = useState(false)
   const [upiQrUploadsEnabled, setUpiQrUploadsEnabled] = useState(false)
@@ -15577,6 +15986,43 @@ function MarketplaceSettingsScreen({
     void loadSettings()
     return () => { cancelled = true }
   }, [token])
+
+  const capturePharmacyLocation = () => {
+    setError('')
+    setMessage('')
+    if (!window.isSecureContext) {
+      setError('Location access requires a secure connection (HTTPS) or localhost. Open the pharmacy site using its secure URL.')
+      return
+    }
+    if (!navigator.geolocation) {
+      setError('This browser does not provide location access. Check browser permissions or enter the coordinates manually.')
+      return
+    }
+
+    setLocating(true)
+    navigator.geolocation.getCurrentPosition(
+      ({ coords }) => {
+        if (!Number.isFinite(coords.latitude) || !Number.isFinite(coords.longitude) ||
+            coords.latitude < -90 || coords.latitude > 90 ||
+            coords.longitude < -180 || coords.longitude > 180) {
+          setError('Your device returned invalid coordinates. Try again or enter them manually.')
+        } else {
+          setForm((current) => ({
+            ...current,
+            latitude: String(coords.latitude),
+            longitude: String(coords.longitude),
+          }))
+          setMessage('GPS coordinates added. Review them and save your pharmacy settings.')
+        }
+        setLocating(false)
+      },
+      (locationError) => {
+        setError(geolocationErrorMessage(locationError))
+        setLocating(false)
+      },
+      { enableHighAccuracy: false, timeout: 30000, maximumAge: 60000 },
+    )
+  }
 
   const saveSettings = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -15718,6 +16164,12 @@ function MarketplaceSettingsScreen({
               <input type="number" min="0" max="100000" step="0.01" placeholder={form.deliveryAvailable ? '0.00' : 'Optional while delivery is disabled'} value={form.deliveryFee} onChange={(event) => setForm((current) => ({ ...current, deliveryFee: event.target.value }))} />
             </label>
             <div className="marketplace-coordinate-note">Coordinates are optional and used only to estimate straight-line distance. No delivery radius is calculated or promised.</div>
+            <div className="marketplace-location-action">
+              <button type="button" className="quiet-action" disabled={locating || saving} onClick={capturePharmacyLocation}>
+                <MapPin className="icon" /> {locating ? 'Getting location…' : 'Use current location'}
+              </button>
+              <small>Allow location access in your browser when prompted. This fills GPS coordinates, not a street address.</small>
+            </div>
             <label>Latitude
               <input type="number" min="-90" max="90" step="any" placeholder="Optional" value={form.latitude} onChange={(event) => setForm((current) => ({ ...current, latitude: event.target.value }))} />
             </label>
@@ -15783,7 +16235,18 @@ function MarketplaceSettingsScreen({
   )
 }
 
-function PharmacyVerificationScreen({ token }: { token: string }) {
+function PharmacyVerificationScreen({
+  token,
+  verificationData,
+  verificationStatusError,
+  onRefreshVerificationStatus,
+}: {
+  token: string
+  verificationData: OwnerVerificationData | null
+  verificationStatusError: string
+  onRefreshVerificationStatus: () => Promise<boolean>
+}) {
+  const navigate = useNavigate()
   const [form, setForm] = useState({
     registrationNumber: '',
     licenseNumber: '',
@@ -15792,31 +16255,11 @@ function PharmacyVerificationScreen({ token }: { token: string }) {
     authorizedPharmacistRegistration: '',
   })
   const [evidenceFile, setEvidenceFile] = useState<File | null>(null)
-  const [evidenceUploadAvailable, setEvidenceUploadAvailable] = useState(false)
-  const [evidenceUploadBlocker, setEvidenceUploadBlocker] = useState('')
-  const [checkingCapability, setCheckingCapability] = useState(true)
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
-  useEffect(() => {
-    let cancelled = false
-    void ownerApiFetch('/api/owner/pharmacy/verification', token)
-      .then(async (response) => {
-        const result = await response.json() as OwnerVerificationData & { error?: string }
-        if (!response.ok) throw new Error(result.error || 'Could not check secure upload availability.')
-        if (!cancelled) {
-          setEvidenceUploadAvailable(result.evidenceUploadAvailable)
-          setEvidenceUploadBlocker(result.evidenceUploadBlocker || '')
-        }
-      })
-      .catch((reason) => {
-        if (!cancelled) setEvidenceUploadBlocker(reason instanceof Error ? reason.message : 'Could not check secure upload availability.')
-      })
-      .finally(() => {
-        if (!cancelled) setCheckingCapability(false)
-      })
-    return () => { cancelled = true }
-  }, [token])
+  const evidenceUploadAvailable = verificationData?.evidenceUploadAvailable ?? false
+  const evidenceUploadBlocker = verificationData?.evidenceUploadBlocker || ''
   const submit = async (event: FormEvent) => {
     event.preventDefault()
     setMessage('')
@@ -15838,18 +16281,97 @@ function PharmacyVerificationScreen({ token }: { token: string }) {
       const result = await response.json() as { error?: string; submittedAt?: string }
       if (!response.ok) throw new Error(result.error || 'Could not submit verification.')
       setMessage(`Application submitted on ${result.submittedAt ? new Date(result.submittedAt).toLocaleString() : 'the server-confirmed time'}. An administrator will review your evidence.`)
+      void onRefreshVerificationStatus()
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Could not submit verification.')
     } finally {
       setSaving(false)
     }
   }
+  if (!verificationData) {
+    return (
+      <section className="verification-panel verification-status-loading">
+        {verificationStatusError
+          ? <>
+              <p className="owner-form-error" role="alert">Could not load your pharmacy verification status: {verificationStatusError}</p>
+              <button type="button" className="quiet-action" onClick={() => void onRefreshVerificationStatus()}>Try again</button>
+            </>
+          : <p className="inventory-note" role="status">Checking your current pharmacy verification status…</p>}
+      </section>
+    )
+  }
+
+  const approvalStatus = verificationData.pharmacy.approvalStatus
+  const reviewedAt = verificationData.review?.reviewedAt
+  const reviewedDate = reviewedAt && !Number.isNaN(Date.parse(reviewedAt))
+    ? new Date(reviewedAt).toLocaleDateString()
+    : 'Approval confirmed'
+  if (approvalStatus === 'approved') {
+    return (
+      <section className="verification-panel verification-approved-panel">
+        <header className="verification-approved-hero">
+          <span className="verification-approved-icon"><ShieldCheck aria-hidden="true" /></span>
+          <div className="verification-approved-copy">
+            <span className="verification-approved-eyebrow">ADMIN VERIFIED</span>
+            <h3>You’re an approved Pharma Plus pharmacy</h3>
+            <p>Your verification is complete. Your pharmacy is now eligible to appear to customers, and your active medicine listings can be discovered on the customer page.</p>
+          </div>
+          <span className="verification-approved-badge"><CircleCheck aria-hidden="true" /> Verified</span>
+        </header>
+        <dl className="verification-approved-details">
+          <div><dt>Pharmacy</dt><dd>{verificationData.pharmacy.name}</dd></div>
+          <div><dt>Admin decision</dt><dd>Approved</dd></div>
+          <div><dt>Reviewed</dt><dd>{reviewedDate}</dd></div>
+        </dl>
+        <section className="verification-approved-next-steps">
+          <div>
+            <h4>Help customers find your pharmacy</h4>
+            <p>Keep your profile accurate and add active, in-stock medicine listings. Only eligible listings appear to customers.</p>
+          </div>
+          <ul>
+            <li><CircleCheck aria-hidden="true" /> Add medicines and keep their details up to date</li>
+            <li><CircleCheck aria-hidden="true" /> Maintain sellable stock so products remain available</li>
+            <li><CircleCheck aria-hidden="true" /> Review pickup, delivery, and pharmacy settings</li>
+          </ul>
+          <div className="verification-approved-actions">
+            <button type="button" className="primary-cta dark" onClick={() => navigate('/dashboard/medicines?view=add')}>Add medicines</button>
+            <button type="button" className="quiet-action" onClick={() => navigate('/dashboard/application-status')}>View approval details</button>
+          </div>
+        </section>
+      </section>
+    )
+  }
+
+  const submittedAt = verificationData.application.submittedAt
+  if (approvalStatus === 'pending' && submittedAt) {
+    const submittedDate = Number.isNaN(Date.parse(submittedAt))
+      ? submittedAt
+      : new Date(submittedAt).toLocaleDateString()
+    return (
+      <section className="verification-panel verification-pending-panel">
+        <div className="verification-pending-mark"><Clock3 aria-hidden="true" /></div>
+        <span className="verification-approved-eyebrow">VERIFICATION IN REVIEW</span>
+        <h3>Your application has been submitted</h3>
+        <p>We received your verification on <strong>{submittedDate}</strong>. Your pharmacy will become visible to customers after an administrator approves it.</p>
+        <div className="verification-approved-actions">
+          <button type="button" className="quiet-action" onClick={() => navigate('/dashboard/application-status')}>Track application status</button>
+          <button type="button" className="quiet-action" onClick={() => void onRefreshVerificationStatus()}>Refresh status</button>
+        </div>
+        {verificationStatusError && <p className="owner-form-error" role="alert">Status refresh failed: {verificationStatusError}</p>}
+      </section>
+    )
+  }
+
   return (
     <section className="verification-panel">
-      <div className="pharmacy-page-heading"><div><h3>Submit pharmacy verification</h3><p>Provide current license details and a secure evidence document. Marketplace access remains disabled until an authorized administrator approves the application. Prescription review stays restricted to the verified pharmacist.</p></div></div>
+      <div className="pharmacy-page-heading"><div><h3>{approvalStatus === 'rejected' || approvalStatus === 'revoked' ? 'Update pharmacy verification' : 'Submit pharmacy verification'}</h3><p>Provide current license details and a secure evidence document. Marketplace access remains disabled until an authorized administrator approves the application. Prescription review stays restricted to the verified pharmacist.</p></div></div>
+      {(approvalStatus === 'rejected' || approvalStatus === 'revoked') && verificationData.pharmacy.rejectionReason && (
+        <p className="owner-form-error" role="alert">Administrator review note: {verificationData.pharmacy.rejectionReason}</p>
+      )}
+      {verificationStatusError && <p className="owner-form-error" role="alert">Could not refresh verification status: {verificationStatusError}</p>}
       {evidenceUploadAvailable
         ? <p className="admin-notice"><ShieldCheck className="icon" />Encrypted private storage and malware scanning are available.</p>
-        : <p className="admin-blocker"><ShieldCheck className="icon" />{checkingCapability ? 'Checking secure evidence prerequisites…' : evidenceUploadBlocker || 'Secure evidence upload is unavailable.'}</p>}
+        : <p className="admin-blocker"><ShieldCheck className="icon" />{evidenceUploadBlocker || 'Secure evidence upload is unavailable.'}</p>}
       {message && <p className="verification-success">{message}</p>}
       {error && <p className="owner-form-error">{error}</p>}
       <form className="verification-form" onSubmit={submit}>
@@ -15858,8 +16380,8 @@ function PharmacyVerificationScreen({ token }: { token: string }) {
         <label>License expiry date<input required type="date" value={form.licenseExpiryDate} onChange={(event) => setForm({ ...form, licenseExpiryDate: event.target.value })} /></label>
         <label>Authorized pharmacist name<input required maxLength={120} value={form.authorizedPharmacistName} onChange={(event) => setForm({ ...form, authorizedPharmacistName: event.target.value })} /></label>
         <label>Pharmacist registration number<input required maxLength={120} value={form.authorizedPharmacistRegistration} onChange={(event) => setForm({ ...form, authorizedPharmacistRegistration: event.target.value })} /></label>
-        <label className="verification-evidence-upload">Evidence document (PDF, JPEG, PNG · up to 5 MB)<input required type="file" accept="application/pdf,image/jpeg,image/png" disabled={!evidenceUploadAvailable || checkingCapability || saving} onChange={(event) => setEvidenceFile(event.target.files?.[0] ?? null)} />{evidenceFile && <small>{evidenceFile.name} · {(evidenceFile.size / 1024).toFixed(0)} KB</small>}</label>
-        <button className="primary-cta dark" type="submit" disabled={!evidenceUploadAvailable || checkingCapability || saving}>{saving ? 'Submitting securely…' : 'Submit for admin review'} <ArrowUpRight className="icon" /></button>
+        <label className="verification-evidence-upload">Evidence document (PDF, JPEG, PNG · up to 5 MB)<input required type="file" accept="application/pdf,image/jpeg,image/png" disabled={!evidenceUploadAvailable || saving} onChange={(event) => setEvidenceFile(event.target.files?.[0] ?? null)} />{evidenceFile && <small>{evidenceFile.name} · {(evidenceFile.size / 1024).toFixed(0)} KB</small>}</label>
+        <button className="primary-cta dark" type="submit" disabled={!evidenceUploadAvailable || saving}>{saving ? 'Submitting securely…' : 'Submit for admin review'} <ArrowUpRight className="icon" /></button>
       </form>
     </section>
   )
@@ -15918,16 +16440,29 @@ function PharmacyApplicationStatusScreen({ token }: { token: string }) {
   const approved = status === 'approved'
   const submittedAt = data?.application.submittedAt
   const hasDecision = approved || status === 'rejected' || status === 'revoked'
-  const statusTitle = approved ? 'Approved' : status === 'rejected' ? 'Review needs attention' : status === 'revoked' ? 'Approval revoked' : 'Review pending'
+  const notSubmitted = status === 'pending' && !submittedAt
+  const statusTitle = approved
+    ? 'Approved'
+    : notSubmitted
+      ? 'Verification not submitted'
+      : status === 'rejected'
+        ? 'Review needs attention'
+        : status === 'revoked'
+          ? 'Approval revoked'
+          : 'Review pending'
   const statusDescription = approved
     ? 'An authorized administrator approved your pharmacy.'
+    : notSubmitted
+      ? 'Complete and submit your pharmacy verification before an administrator can begin the review.'
     : status === 'rejected'
       ? 'Your pharmacy is not visible to customers. Review the administrator’s note and complete any required follow-up.'
       : status === 'revoked'
         ? 'Your pharmacy is not visible to customers while its approval is revoked.'
         : 'Public listing remains unavailable until authorized approval.'
   const visibilityNote = status === 'pending'
-    ? 'You may prepare your catalog, but customers cannot discover a pharmacy until it is approved.'
+    ? notSubmitted
+      ? 'Your pharmacy remains hidden from customers until you submit the verification details and an administrator approves them.'
+      : 'You may prepare your catalog, but customers cannot discover a pharmacy until it is approved.'
     : 'Your pharmacy remains hidden from the public catalog until an authorized administrator changes its status.'
   const formatDate = (value: string | null | undefined) => {
     if (!value) return null
@@ -15946,7 +16481,7 @@ function PharmacyApplicationStatusScreen({ token }: { token: string }) {
       title: 'Super admin review',
       description: hasDecision
         ? `${statusTitle}${formatDate(data?.review?.reviewedAt) ? ` · reviewed ${formatDate(data?.review?.reviewedAt)}` : ''}`
-        : submittedAt ? 'Awaiting an authorized administrator decision.' : 'Awaiting complete submission.',
+        : submittedAt ? 'Awaiting an authorized administrator decision.' : 'Review starts after verification is submitted.',
       state: hasDecision ? 'complete' as const : submittedAt ? 'current' as const : 'waiting' as const,
       Icon: CalendarDays,
     },
@@ -19003,48 +19538,33 @@ function PharmacyMedicinesScreen({ onCatalogChange, token }: { onCatalogChange: 
             <form className="medicine-editor-form" onSubmit={saveMedicine}>
               <div className="medicine-editor-step-heading"><h4 id="medicine-editor-title">Add medicine</h4></div>
               {stepError && <p className="medicine-editor-error" role="alert">{stepError}</p>}
-              <p className="inventory-note">Select a catalogue product or enter it manually. Pharmacy pricing and stock remain editable.</p>
+              <p className="inventory-note">Scan a barcode or QR to prefill identity details, or enter them manually. Pharmacy pricing and stock remain editable.</p>
               {editingId === null && (
-                <MedicineCataloguePicker
+                <MedicineBarcodeEntry
                   token={token}
-                  onManual={(barcode) => {
+                  onManual={(barcode, identity) => {
                     setSelectedImage(null)
                     setForm((current) => current ? {
                       ...current,
                       catalogueProductId: null,
-                      name: '',
-                      brandName: '',
-                      genericName: '',
-                      composition: '',
-                      strength: '',
-                      dosageForm: '',
-                      packQuantity: '',
-                      packUnit: '',
-                      category: '',
-                      manufacturer: '',
+                      name: identity?.name ?? '',
+                      brandName: identity?.brandName ?? '',
+                      genericName: identity?.genericName ?? '',
+                      composition: identity?.composition ?? '',
+                      strength: identity?.strength ?? '',
+                      dosageForm: identity?.dosageForm ?? '',
+                      packQuantity: identity?.packQuantity ?? '',
+                      packUnit: identity?.packUnit ?? '',
+                      pack: identity?.packQuantity && identity.packUnit
+                        ? `${identity.packQuantity} ${identity.packUnit}`
+                        : '',
+                      category: identity?.category ?? '',
+                      manufacturer: identity?.manufacturer ?? '',
                       barcode: barcode ?? '',
                       imageUrl: '',
-                      prescriptionRequired: false,
+                      prescriptionRequired: identity?.prescriptionRequired ?? false,
                     } : current)
                   }}
-                  onSelect={(product) => setForm((current) => current ? {
-                    ...current,
-                    catalogueProductId: product.id,
-                    name: product.name,
-                    brandName: product.brandName ?? product.name,
-                    genericName: product.genericName,
-                    composition: product.composition,
-                    strength: product.strength,
-                    dosageForm: product.dosageForm,
-                    packQuantity: String(product.packQuantity),
-                    packUnit: product.packUnit,
-                    pack: `${product.packQuantity} ${product.packUnit}`,
-                    category: product.category,
-                    manufacturer: product.manufacturer,
-                    barcode: product.barcode ?? '',
-                    imageUrl: product.referenceImageUrl ?? '',
-                    prescriptionRequired: product.prescriptionRequired,
-                  } : current)}
                 />
               )}
               {form.catalogueProductId !== null && (

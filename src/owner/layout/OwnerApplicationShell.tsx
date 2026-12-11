@@ -33,6 +33,7 @@ export function OwnerApplicationShell({
   fullName,
   onOpenNotifications,
   onSignOut,
+  inert = false,
   children,
 }: {
   activeSection: string
@@ -47,6 +48,7 @@ export function OwnerApplicationShell({
   fullName: string
   onOpenNotifications: () => void
   onSignOut: () => void
+  inert?: boolean
   children: ReactNode
 }) {
   const [keyboardOpen, setKeyboardOpen] = useState(false)
@@ -76,6 +78,7 @@ export function OwnerApplicationShell({
     <div
       className="owner-workspace-shell"
       style={{ '--owner-ui-scale': fontScale } as CSSProperties}
+      inert={inert}
     >
       <aside className="owner-sidebar" aria-label="Pharmacy workspace navigation">
         <NavLink className="owner-brand" to="/dashboard" aria-label="Pharma Plus overview">
