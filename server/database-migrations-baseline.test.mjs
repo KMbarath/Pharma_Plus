@@ -25,6 +25,35 @@ const expectedMissingRelationsBeforeUpgrade = [
   'pharmacy_customer_preferences',
   'product_image_uploads',
 ]
+const expectedMissingColumnsBeforeUpgrade = [
+  'inventory_audits.counted_condition_quantities',
+  'inventory_audits.system_condition_quantities',
+  'inventory_batches.quantity_damaged',
+  'inventory_batches.quantity_expired',
+  'inventory_batches.quantity_other_blocked',
+  'inventory_batches.quantity_quarantined',
+  'pharmacy_customer_followups.scheduled_at',
+  'pharmacy_customer_followups.status',
+  'pharmacy_customer_preferences.communication_consent',
+  'pharmacy_customer_preferences.communication_method',
+  'pharmacy_customer_preferences.pos_association_consent',
+  'product_image_uploads.checksum_sha256',
+  'product_image_uploads.content_type',
+  'product_image_uploads.created_at',
+  'product_image_uploads.expires_at',
+  'product_image_uploads.file_size_bytes',
+  'product_image_uploads.height',
+  'product_image_uploads.id',
+  'product_image_uploads.idempotency_key',
+  'product_image_uploads.image_url',
+  'product_image_uploads.medicine_id',
+  'product_image_uploads.object_key',
+  'product_image_uploads.pharmacy_id',
+  'product_image_uploads.scan_status',
+  'product_image_uploads.source_sha256',
+  'product_image_uploads.status',
+  'product_image_uploads.width',
+]
 
 after(async () => {
   await adminPool.end()
@@ -91,7 +120,7 @@ test('fresh install and December 7 upgrade finish ready and preserve synthetic d
     assert.equal(historicalState.currentVersion, '2026-12-07-medicine-catalogue-details')
     assert.deepEqual(historicalState.pendingMigrations, postDecember7Migrations.map(({ version }) => version))
     assert.deepEqual(historicalState.missingRelations, expectedMissingRelationsBeforeUpgrade)
-    assert.deepEqual(historicalState.missingColumns, [])
+    assert.deepEqual(historicalState.missingColumns, expectedMissingColumnsBeforeUpgrade)
     assert.deepEqual(historicalState.missingTriggers, [])
 
     const preservedName = `synthetic-migration-row-${randomUUID()}`

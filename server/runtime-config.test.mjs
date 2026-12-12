@@ -18,8 +18,9 @@ test('Render PORT takes precedence and server binds to the public container inte
   assert.equal(getApiPort({ API_PORT: '3100' }), 3100)
   assert.equal(getApiPort({}), 3001)
   assert.equal(getApiBindHost({ NODE_ENV: 'production' }), '0.0.0.0')
+  assert.equal(getApiBindHost({ NODE_ENV: 'production', API_BIND_HOST: '127.0.0.1' }), '127.0.0.1')
   assert.equal(getApiBindHost({ NODE_ENV: 'development' }), '127.0.0.1')
-  assert.throws(() => getApiBindHost({ NODE_ENV: 'production', API_BIND_HOST: '127.0.0.1' }), /0\.0\.0\.0/)
+  assert.throws(() => getApiBindHost({ NODE_ENV: 'production', API_BIND_HOST: '192.168.1.10' }), /0\.0\.0\.0 or 127\.0\.0\.1/)
   assert.throws(() => getApiPort({ PORT: '65536' }), /between 1 and 65535/)
 })
 

@@ -31,8 +31,8 @@ export default function OwnerSalesChart({
           axisLine={{ stroke: 'var(--owner-border)' }}
           tickLine={false}
           tick={{ fill: 'var(--owner-muted)', fontSize: 12 }}
-          interval={range === 'today' ? 2 : range === 'month' ? 4 : 0}
-          minTickGap={12}
+          interval="preserveStartEnd"
+          minTickGap={range === 'today' ? 20 : 12}
           tickFormatter={(bucket: string) => dateLabels.get(bucket) ?? ''}
         />
         <YAxis

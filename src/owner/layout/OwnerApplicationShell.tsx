@@ -2,8 +2,6 @@ import { useEffect, useState, type CSSProperties, type ReactNode } from 'react'
 import { NavLink } from 'react-router-dom'
 import ArrowLeft from 'lucide-react/icons/arrow-left'
 import BellRing from 'lucide-react/icons/bell-ring'
-import LayoutGrid from 'lucide-react/icons/layout-grid'
-import LogOut from 'lucide-react/icons/log-out'
 import MoreHorizontal from 'lucide-react/icons/more-horizontal'
 import type { OwnerNavigationGroup, OwnerNavigationItem } from '../contracts'
 
@@ -22,6 +20,8 @@ function sectionPath(section: string) {
 
 export function OwnerApplicationShell({
   activeSection,
+  pageTitle,
+  pageSubtitle,
   navigation,
   showMore,
   showOverviewLink,
@@ -32,11 +32,12 @@ export function OwnerApplicationShell({
   pharmacyName,
   fullName,
   onOpenNotifications,
-  onSignOut,
   inert = false,
   children,
 }: {
   activeSection: string
+  pageTitle: string
+  pageSubtitle: string
   navigation: OwnerNavigationItem[]
   showMore: boolean
   showOverviewLink: boolean
@@ -47,14 +48,13 @@ export function OwnerApplicationShell({
   pharmacyName: string
   fullName: string
   onOpenNotifications: () => void
-  onSignOut: () => void
   inert?: boolean
   children: ReactNode
 }) {
   const [keyboardOpen, setKeyboardOpen] = useState(false)
   const primaryItems = navigation.filter(({ group }) => group === 'primary')
   const moreActive = activeSection === 'more' || (
-    showMore && !primaryItems.some(({ section }) => section === activeSection)
+    showMore && !navigation.some(({ section }) => section === activeSection)
   )
 
   useEffect(() => {
@@ -76,7 +76,7 @@ export function OwnerApplicationShell({
 
   return (
     <div
-      className="owner-workspace-shell"
+      className={`owner-workspace-shell${activeSection === 'home' ? ' owner-workspace-home' : ''}`}
       style={{ '--owner-ui-scale': fontScale } as CSSProperties}
       inert={inert}
     >
@@ -101,11 +101,6 @@ export function OwnerApplicationShell({
                   >
                     <Icon aria-hidden="true" />
                     <span>{section === 'home' ? 'Overview' : label}</span>
-                    {section === 'notifications' && notificationCount > 0 && (
-                      <span className="owner-nav-count" aria-label={`${notificationCount} unread`}>
-                        {notificationCount > 9 ? '9+' : notificationCount}
-                      </span>
-                    )}
                   </NavLink>
                 ))}
               </section>
@@ -124,10 +119,13 @@ export function OwnerApplicationShell({
       </aside>
 
       <div className="owner-main">
-        <header className="owner-app-bar">
+        <header className={`owner-app-bar${activeSection === 'home' ? ' owner-app-bar-home' : ''}`}>
           <div className="owner-app-bar-context">
-            <LayoutGrid aria-hidden="true" />
-            <span className="owner-app-bar-brand">Pharma Plus</span>
+            <div className="owner-app-bar-heading">
+              <span className="owner-app-bar-brand">PHARMA PLUS / WORKSPACE</span>
+              <strong className="owner-app-bar-title">{pageTitle}</strong>
+              <span className="owner-app-bar-subtitle">{pageSubtitle}</span>
+            </div>
             {showOverviewLink && (
               <NavLink className="owner-overview-link" to="/dashboard">
                 <ArrowLeft aria-hidden="true" /><span>Overview</span>
@@ -147,9 +145,6 @@ export function OwnerApplicationShell({
               </button>
             )}
             {showAccountName && <span className="owner-account-name">{fullName}</span>}
-            <button type="button" className="owner-sign-out" onClick={onSignOut}>
-              <LogOut aria-hidden="true" /><span>Sign out</span>
-            </button>
           </div>
         </header>
 
