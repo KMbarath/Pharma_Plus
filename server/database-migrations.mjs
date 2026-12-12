@@ -10,6 +10,7 @@ const migrationSources = [
   ['2026-12-09-inventory-condition-quantities', new URL('../database/migrations/2026-12-09-inventory-condition-quantities.sql', import.meta.url)],
   ['2026-12-10-pharmacy-evidence-storage-key', new URL('../database/migrations/2026-12-10-pharmacy-evidence-storage-key.sql', import.meta.url)],
   ['2026-12-11-owner-customer-followups', new URL('../database/migrations/2026-12-11-owner-customer-followups.sql', import.meta.url)],
+  ['2026-12-13-pharmacy-subscriptions', new URL('../database/migrations/2026-12-13-pharmacy-subscriptions.sql', import.meta.url)],
 ]
 
 export const databaseMigrations = await Promise.all(migrationSources.map(async ([version, path]) => {
@@ -42,6 +43,10 @@ const requiredRelations = [
   'pharmacy_customer_preference_audit_events',
   'pharmacy_customer_followups',
   'pharmacy_customer_followup_audit_events',
+  'pharmacy_subscriptions',
+  'subscription_payment_requests',
+  'platform_subscription_qr',
+  'pharmacy_subscription_audit_events',
 ]
 const requiredColumns = [
   ['customer_settings', 'refill_reminders_enabled'],
@@ -90,6 +95,12 @@ const requiredColumns = [
   ['medicine_catalogue_products', 'barcode'],
   ['medicine_catalogue_products', 'reference_image_url'],
   ['notifications', 'dedupe_key'],
+  ['pharmacy_subscriptions', 'valid_until'],
+  ['pharmacy_subscriptions', 'granted_by_user_account_id'],
+  ['subscription_payment_requests', 'status'],
+  ['subscription_payment_requests', 'requested_at'],
+  ['platform_subscription_qr', 'image_data'],
+  ['pharmacy_subscription_audit_events', 'payment_request_id'],
 ]
 const requiredTriggers = [
   ['notifications', 'notifications_publish_change'],
@@ -101,6 +112,8 @@ const requiredConstraints = [
   ['pharmacy_customer_preferences', 'pharmacy_customer_preferences_communication_method_check'],
   ['pharmacy_customer_followups', 'pharmacy_customer_followups_reason_check'],
   ['pharmacy_customer_followup_audit_events', 'pharmacy_customer_followup_audit_events_action_check'],
+  ['subscription_payment_requests', 'subscription_payment_requests_resolution_check'],
+  ['pharmacy_subscription_audit_events', 'pharmacy_subscription_audit_events_note_check'],
 ]
 const legacyBaselineRelations = [
   'user_accounts',

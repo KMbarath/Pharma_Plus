@@ -23,7 +23,11 @@ const expectedMissingRelationsBeforeUpgrade = [
   'pharmacy_customer_followups',
   'pharmacy_customer_preference_audit_events',
   'pharmacy_customer_preferences',
+  'pharmacy_subscription_audit_events',
+  'pharmacy_subscriptions',
+  'platform_subscription_qr',
   'product_image_uploads',
+  'subscription_payment_requests',
 ]
 const expectedMissingColumnsBeforeUpgrade = [
   'inventory_audits.counted_condition_quantities',
@@ -37,6 +41,10 @@ const expectedMissingColumnsBeforeUpgrade = [
   'pharmacy_customer_preferences.communication_consent',
   'pharmacy_customer_preferences.communication_method',
   'pharmacy_customer_preferences.pos_association_consent',
+  'pharmacy_subscription_audit_events.payment_request_id',
+  'pharmacy_subscriptions.granted_by_user_account_id',
+  'pharmacy_subscriptions.valid_until',
+  'platform_subscription_qr.image_data',
   'product_image_uploads.checksum_sha256',
   'product_image_uploads.content_type',
   'product_image_uploads.created_at',
@@ -53,6 +61,8 @@ const expectedMissingColumnsBeforeUpgrade = [
   'product_image_uploads.source_sha256',
   'product_image_uploads.status',
   'product_image_uploads.width',
+  'subscription_payment_requests.requested_at',
+  'subscription_payment_requests.status',
 ]
 
 after(async () => {
@@ -186,6 +196,12 @@ async function assertLatestSchema(pool) {
     ['product_image_uploads', 'object_key'],
     ['pharmacy_customer_preferences', 'communication_consent'],
     ['pharmacy_customer_followups', 'scheduled_at'],
+    ['pharmacy_subscriptions', 'valid_until'],
+    ['pharmacy_subscriptions', 'granted_by_user_account_id'],
+    ['subscription_payment_requests', 'status'],
+    ['subscription_payment_requests', 'requested_at'],
+    ['platform_subscription_qr', 'image_data'],
+    ['pharmacy_subscription_audit_events', 'payment_request_id'],
   ]
   const columns = await pool.query(
     `SELECT required.table_name, required.column_name
