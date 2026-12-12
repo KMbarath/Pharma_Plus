@@ -60,6 +60,33 @@ const requiredColumns = [
   ['medicines', 'barcode'],
   ['medicines', 'catalogue_product_id'],
   ['inventory_batches', 'manufacturing_date'],
+  ['inventory_batches', 'quantity_damaged'],
+  ['inventory_batches', 'quantity_quarantined'],
+  ['inventory_batches', 'quantity_expired'],
+  ['inventory_batches', 'quantity_other_blocked'],
+  ['inventory_audits', 'system_condition_quantities'],
+  ['inventory_audits', 'counted_condition_quantities'],
+  ['product_image_uploads', 'id'],
+  ['product_image_uploads', 'pharmacy_id'],
+  ['product_image_uploads', 'medicine_id'],
+  ['product_image_uploads', 'object_key'],
+  ['product_image_uploads', 'image_url'],
+  ['product_image_uploads', 'idempotency_key'],
+  ['product_image_uploads', 'source_sha256'],
+  ['product_image_uploads', 'content_type'],
+  ['product_image_uploads', 'file_size_bytes'],
+  ['product_image_uploads', 'width'],
+  ['product_image_uploads', 'height'],
+  ['product_image_uploads', 'checksum_sha256'],
+  ['product_image_uploads', 'scan_status'],
+  ['product_image_uploads', 'status'],
+  ['product_image_uploads', 'created_at'],
+  ['product_image_uploads', 'expires_at'],
+  ['pharmacy_customer_preferences', 'communication_consent'],
+  ['pharmacy_customer_preferences', 'communication_method'],
+  ['pharmacy_customer_preferences', 'pos_association_consent'],
+  ['pharmacy_customer_followups', 'scheduled_at'],
+  ['pharmacy_customer_followups', 'status'],
   ['medicine_catalogue_products', 'barcode'],
   ['medicine_catalogue_products', 'reference_image_url'],
   ['notifications', 'dedupe_key'],
@@ -67,6 +94,13 @@ const requiredColumns = [
 const requiredTriggers = [
   ['notifications', 'notifications_publish_change'],
   ['notifications', 'notifications_queue_push_delivery'],
+]
+const requiredConstraints = [
+  ['inventory_batches', 'inventory_batches_condition_quantities_check'],
+  ['pharmacy_verifications', 'pharmacy_verifications_evidence_storage_key_check'],
+  ['pharmacy_customer_preferences', 'pharmacy_customer_preferences_communication_method_check'],
+  ['pharmacy_customer_followups', 'pharmacy_customer_followups_reason_check'],
+  ['pharmacy_customer_followup_audit_events', 'pharmacy_customer_followup_audit_events_action_check'],
 ]
 const legacyBaselineRelations = [
   'user_accounts',
@@ -331,12 +365,33 @@ export async function inspectDatabaseSchema(pool, migrations = databaseMigration
      ORDER BY required.table_name, required.trigger_name`,
     [requiredTriggers.map(([table]) => table), requiredTriggers.map(([, trigger]) => trigger)],
   )
+  const requiredConstraintResult = await pool.query(
+    `SELECT required.table_name, required.constraint_name
+     FROM unnest($1::text[], $2::text[]) AS required(table_name, constraint_name)
+     WHERE NOT EXISTS (
+       SELECT 1
+       FROM pg_constraint constraint_row
+       JOIN pg_class relation ON relation.oid = constraint_row.conrelid
+       JOIN pg_namespace namespace ON namespace.oid = relation.relnamespace
+       WHERE namespace.nspname = 'public'
+         AND relation.relname = required.table_name
+         AND constraint_row.conname = required.constraint_name
+         AND constraint_row.contype = 'c'
+         AND constraint_row.convalidated
+     )
+     ORDER BY required.table_name, required.constraint_name`,
+    [
+      requiredConstraints.map(([table]) => table),
+      requiredConstraints.map(([, constraint]) => constraint),
+    ],
+  )
 
   return {
     ready: !historyError && pending.length === 0 &&
       requiredRelationResult.rowCount === 0 &&
       requiredColumnResult.rowCount === 0 &&
-      requiredTriggerResult.rowCount === 0,
+      requiredTriggerResult.rowCount === 0 &&
+      requiredConstraintResult.rowCount === 0,
     currentVersion: appliedRows.at(-1)?.version ?? null,
     pendingMigrations: pending,
     historyError,

@@ -6,15 +6,10 @@ import { createServer as createHttpsServer } from 'node:https'
 import { mkdir, readFile, realpath, unlink, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import multer from 'multer'
-import { scanUploadedBuffer as scanForMalware } from './malware-scanner.mjs'
 import { createObjectStorage } from './object-storage.mjs'
-import {
-  cleanupExpiredProductImageUploads,
-  processProductImage,
-  PRODUCT_IMAGE_UPLOAD_RETENTION_HOURS,
-} from './product-images.mjs'
 import { canTransitionOrderStatus, isOrderStatus } from './order-status.mjs'
 import { processMedicineAlerts } from './medicine-alerts.mjs'
 import { isValidReminderDate } from './reminder-date.mjs'
@@ -31,12 +26,6 @@ import {
 } from './delivery-code.mjs'
 import { assertTestDatabaseIdentity } from './order-test-isolation.mjs'
 import { hasCompletePharmacyVerification } from './pharmacy-approval.mjs'
-import {
-  DEFAULT_NEARBY_RADIUS_KM,
-  pharmacyDistanceKm,
-  pharmacyDistanceSql,
-  validCoordinatePair,
-} from './pharmacy-discovery.mjs'
 import { createMedicineCatalogueRouter } from './medicine-catalogue-api.mjs'
 import {
   encryptPushToken,
@@ -46,6 +35,7 @@ import {
 import {
   assertDatabaseSchemaReady,
   DatabaseSchemaNotReadyError,
+  databaseMigrations,
 } from './database-migrations.mjs'
 import {
   assertRuntimeDatabaseIdentity,
@@ -64,6 +54,11 @@ const apiBindHost = getApiBindHost()
 const mobilePort = Number(process.env.MOBILE_API_PORT || 3002)
 const mobileApiBindHost = process.env.MOBILE_API_BIND_HOST || '0.0.0.0'
 const mobileLanEnabled = process.env.MOBILE_LAN === '1'
+const apiContract = JSON.parse(await readFile(new URL('./api-contract.json', import.meta.url), 'utf8'))
+if (typeof apiContract.version !== 'string' || !apiContract.version) {
+  throw new Error('The API contract version is missing or invalid.')
+}
+const apiContractVersion = apiContract.version
 const logTestStartup = (stage) => {
   if (process.env.PHARMA_TEST_RUN_ID) console.log(`[order-test-api] ${stage}`)
 }
@@ -74,28 +69,18 @@ const prescriptionStorageDir = resolve(
 const forbiddenPrescriptionDirs = [projectRoot]
 const prescriptionStorageKey = process.env.PRESCRIPTION_STORAGE_KEY || ''
 const pharmacyVerificationStorageKey = process.env.PHARMACY_VERIFICATION_STORAGE_KEY || ''
+const clamScanPath = process.env.CLAMSCAN_PATH || 'clamscan'
 const clamAvEnabled = getClamAvEnabled()
 logTestStartup('module initialization started')
 logTestStartup('loading delivery-code keys')
 const deliveryCodeKeyRing = await loadDeliveryCodeKeyRing()
 logTestStartup('delivery-code keys loaded')
+const productImageDirectory = resolve(
+  process.env.PRODUCT_IMAGE_STORAGE_DIR || fileURLToPath(new URL('../uploads/products/', import.meta.url)),
+)
 const allowedOrigins = getAllowedOrigins()
 const trustedProxySetting = getTrustedProxySetting()
-const objectStorageEnvironment = { ...process.env }
-const hasS3Configuration = [
-  'AWS_ACCESS_KEY_ID',
-  'AWS_SECRET_ACCESS_KEY',
-  'AWS_ENDPOINT_URL_S3',
-  'AWS_REGION',
-].some((name) => objectStorageEnvironment[name])
-if (!objectStorageEnvironment.PHARMA_LOCAL_OBJECT_STORAGE_DIR && !hasS3Configuration) {
-  if (objectStorageEnvironment.PRODUCT_IMAGE_STORAGE_DIR) {
-    objectStorageEnvironment.PHARMA_LOCAL_OBJECT_STORAGE_DIR = resolve(objectStorageEnvironment.PRODUCT_IMAGE_STORAGE_DIR)
-  } else if ([undefined, 'development'].includes(objectStorageEnvironment.NODE_ENV)) {
-    objectStorageEnvironment.PHARMA_LOCAL_OBJECT_STORAGE_DIR = join(homedir(), '.pharma-plus', 'object-storage')
-  }
-}
-const objectStorage = createObjectStorage({ env: objectStorageEnvironment })
+const objectStorage = createObjectStorage()
 const authSessions = new Map()
 const checkoutQuotes = new Map()
 if (process.env.NODE_ENV === 'production' && !objectStorage) {
@@ -137,10 +122,6 @@ const pharmacyEvidenceUpload = multer({
 const medicineCatalogueUpload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 5 * 1024 * 1024, files: 1, fields: 4, parts: 5, fieldSize: 1024 },
-})
-const productImageUpload = multer({
-  storage: multer.memoryStorage(),
-  limits: { fileSize: 5 * 1024 * 1024, files: 1, fields: 0, parts: 1 },
 })
 
 function pharmacyEvidenceEncryptionKey() {
@@ -235,21 +216,6 @@ function parseMedicineEnquiryUpload(request, response, next) {
   })
 }
 
-function parseProductImageUpload(request, response, next) {
-  productImageUpload.single('image')(request, response, (error) => {
-    if (error instanceof multer.MulterError) {
-      const tooLarge = error.code === 'LIMIT_FILE_SIZE'
-      return response.status(tooLarge ? 413 : 400).json({
-        error: tooLarge
-          ? 'Product images must be 5 MB or smaller.'
-          : 'Upload one product image using the image field.',
-      })
-    }
-    if (error) return next(error)
-    next()
-  })
-}
-
 class ApiError extends Error {
   constructor(status, message, code = 'REQUEST_FAILED', details = {}) {
     super(message)
@@ -300,6 +266,11 @@ app.use((request, response, next) => {
   next()
 })
 
+app.use('/api', (_request, response, next) => {
+  response.setHeader('X-Pharma-API-Version', apiContractVersion)
+  next()
+})
+
 app.use((request, response, next) => {
   response.set({
     'X-Content-Type-Options': 'nosniff',
@@ -336,6 +307,28 @@ app.use((request, response, next) => {
     requestId: request.requestId,
   })
 })
+
+function productImageExtension(contentType, image) {
+  if (
+    contentType === 'image/jpeg' &&
+    image.length >= 3 &&
+    image[0] === 0xff &&
+    image[1] === 0xd8 &&
+    image[2] === 0xff
+  ) return 'jpg'
+  if (
+    contentType === 'image/png' &&
+    image.length >= 8 &&
+    image.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))
+  ) return 'png'
+  if (
+    contentType === 'image/webp' &&
+    image.length >= 12 &&
+    image.toString('ascii', 0, 4) === 'RIFF' &&
+    image.toString('ascii', 8, 12) === 'WEBP'
+  ) return 'webp'
+  return null
+}
 
 function publicAccount(row) {
   return {
@@ -516,8 +509,6 @@ function requireRole(role) {
 
 function staffPermissionForRequest(request) {
   const { path, method } = request
-  if (path.startsWith('/api/owner/followups')) return 'followups'
-  if (path.startsWith('/api/owner/customers')) return 'customer_management'
   if (path.startsWith('/api/owner/medicine-enquiries')) return 'pharmacist'
   if (
     path === '/api/owner/pos/prescriptions' ||
@@ -562,7 +553,7 @@ function staffPermissionForRequest(request) {
 const staffPermissions = {
   cashier: new Set(['pos', 'inventory_read']),
   inventory: new Set(['inventory', 'inventory_read']),
-  pharmacist: new Set(['pos', 'inventory_read', 'pharmacist', 'customer_management', 'followups']),
+  pharmacist: new Set(['pos', 'inventory_read', 'pharmacist']),
 }
 
 const requireOwner = (request, response, next) => {
@@ -729,54 +720,42 @@ function validateUpiQrFile(file) {
 }
 
 app.get('/api/uploads/products/:pharmacyId/:fileName', async (request, response, next) => {
+  if (!objectStorage) return next()
   const pharmacyId = Number(request.params.pharmacyId)
   const fileName = request.params.fileName
-  const extension = fileName.toLowerCase().split('.').at(-1)
+  const extension = fileName.endsWith('.jpg') ? 'jpg'
+    : fileName.endsWith('.png') ? 'png'
+      : fileName.endsWith('.webp') ? 'webp' : null
   if (!Number.isSafeInteger(pharmacyId) || pharmacyId < 1 ||
-      !/^[\da-f-]{36}\.(jpg|png|webp)$/i.test(fileName) ||
-      !['jpg', 'png', 'webp'].includes(extension)) {
+      !/^[\da-f-]{36}\.(jpg|png|webp)$/i.test(fileName) || !extension) {
     return response.status(404).json({ error: 'The requested product image was not found.' })
   }
   try {
-    const imageUrl = `/api/uploads/products/${pharmacyId}/${fileName}`
-    const reference = await pool.query(
-      `SELECT upload.content_type AS "contentType"
-       FROM product_image_uploads upload
-       WHERE upload.pharmacy_id = $1
-         AND upload.image_url = $2
-         AND (
-           upload.status = 'attached'
-           OR (upload.status = 'pending' AND upload.expires_at > now())
-         )
-       LIMIT 1`,
-      [pharmacyId, imageUrl],
-    )
-    if (!reference.rowCount) {
-      return response.status(404).json({ error: 'The requested product image was not found.' })
-    }
-    if (!objectStorage) {
-      return response.status(503).json({ error: 'Persistent product image storage is unavailable.' })
-    }
     const image = await objectStorage.get(`product-images/${pharmacyId}/${fileName}`)
-    const contentType = reference.rows[0].contentType ?? {
-      jpg: 'image/jpeg',
-      png: 'image/png',
-      webp: 'image/webp',
-    }[extension]
     response.set({
-      'Content-Type': contentType,
+      'Content-Type': { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp' }[extension],
       'Cache-Control': 'public, max-age=86400',
       'Content-Length': String(image.length),
     })
     response.send(image)
   } catch (error) {
     if (error.name === 'NoSuchKey' || error.name === 'NotFound' ||
-        error.code === 'ENOENT' || error.$metadata?.httpStatusCode === 404) {
-      return response.status(404).json({ error: 'The requested product image was not found.' })
-    }
+        error.$metadata?.httpStatusCode === 404) return next()
     next(error)
   }
 })
+
+app.use('/api/uploads/products', express.static(productImageDirectory, {
+  fallthrough: false,
+  index: false,
+  maxAge: '1d',
+}))
+
+function malwareScannerDisabledError() {
+  const error = new Error('File uploads are disabled until malware scanning is enabled.')
+  error.status = 503
+  return error
+}
 
 function requireMalwareScanner(_request, response, next) {
   if (clamAvEnabled) return next()
@@ -791,10 +770,66 @@ function requireMalwareScannerForFile(request, response, next) {
 }
 
 function scanUploadedBuffer(buffer) {
-  return scanForMalware(buffer, {
-    enabled: clamAvEnabled,
-    scannerPath: process.env.CLAMSCAN_PATH || 'clamscan',
-    databaseDirectory: process.env.CLAMAV_DATABASE_DIR,
+  if (!clamAvEnabled) return Promise.reject(malwareScannerDisabledError())
+  return new Promise((resolveScan, rejectScan) => {
+    const scannerArgs = ['--no-summary']
+    if (process.env.CLAMAV_DATABASE_DIR) {
+      scannerArgs.push('--database', process.env.CLAMAV_DATABASE_DIR)
+    }
+    scannerArgs.push('-')
+    const scanner = spawn(clamScanPath, scannerArgs, { stdio: ['pipe', 'pipe', 'pipe'] })
+    let output = ''
+    let settled = false
+    const timeout = setTimeout(() => {
+      scanner.kill()
+      if (!settled) {
+        settled = true
+        const error = new Error('Malware screening timed out. The file was not saved.')
+        error.status = 503
+        rejectScan(error)
+      }
+    }, 30000)
+    const collect = (chunk) => {
+      output = `${output}${chunk.toString()}`.slice(-8192)
+    }
+    scanner.stdout.on('data', collect)
+    scanner.stderr.on('data', collect)
+    scanner.on('error', (cause) => {
+      clearTimeout(timeout)
+      if (settled) return
+      settled = true
+      const error = new Error(cause.code === 'ENOENT'
+        ? 'Malware screening is unavailable. Install ClamAV or set CLAMSCAN_PATH; uploads remain disabled until scanning works.'
+        : 'Malware screening could not start. The file was not saved.')
+      error.status = 503
+      rejectScan(error)
+    })
+    scanner.on('close', (code) => {
+      clearTimeout(timeout)
+      if (settled) return
+      settled = true
+      if (code === 0) return resolveScan()
+      if (code === 1 && /FOUND/i.test(output)) {
+        const error = new Error('Malware screening rejected this file.')
+        error.status = 400
+        return rejectScan(error)
+      }
+      const error = new Error(`Malware screening failed (exit ${code ?? 'unknown'}). The file was not saved.`)
+      error.status = 503
+      rejectScan(error)
+    })
+    scanner.stdin.on('error', (error) => {
+      if (error.code !== 'EPIPE') {
+        clearTimeout(timeout)
+        if (!settled) {
+          settled = true
+          const scanError = new Error('Malware screening could not read the document.')
+          scanError.status = 503
+          rejectScan(scanError)
+        }
+      }
+    })
+    scanner.stdin.end(buffer)
   })
 }
 
@@ -2155,9 +2190,6 @@ function medicineInput(body, { includeInventory = true } = {}) {
   const batchNumber = typeof input.batchNumber === 'string' ? input.batchNumber.trim() : ''
   const hsnCode = typeof input.hsnCode === 'string' ? input.hsnCode.trim() : ''
   const imageUrl = typeof input.imageUrl === 'string' ? input.imageUrl.trim() : ''
-  const imageUploadId = input.imageUploadId === undefined || input.imageUploadId === null || input.imageUploadId === ''
-    ? null
-    : String(input.imageUploadId)
   const composition = typeof input.composition === 'string' ? input.composition.trim() : ''
   const barcode = typeof input.barcode === 'string' ? input.barcode.trim() : ''
   const mrp = input.mrp === undefined || input.mrp === null || input.mrp === '' ? null : Number(input.mrp)
@@ -2181,6 +2213,12 @@ function medicineInput(body, { includeInventory = true } = {}) {
   }
   if (includeInventory && (!Number.isSafeInteger(stock) || stock < 0 || stock > 2147483647)) {
     return { error: 'Stock must be a non-negative whole number within the supported range.' }
+  }
+  if (includeInventory && stock > 0 && !batchNumber) {
+    return { error: 'Enter the actual batch number when recording opening stock.' }
+  }
+  if (includeInventory && stock > 0 && !expiry) {
+    return { error: 'Enter the expiry date when recording opening stock.' }
   }
   if (reorderLevel !== undefined && (!Number.isSafeInteger(reorderLevel) || reorderLevel < 0 || reorderLevel > 2147483647)) {
     return { error: 'Reorder level must be a non-negative whole number within the supported range.' }
@@ -2223,11 +2261,9 @@ function medicineInput(body, { includeInventory = true } = {}) {
        (expiry && manufacturingDate > expiry))) {
     return { error: 'Manufacturing date must be valid and no later than the expiry date.' }
   }
-  if (imageUrl.length > 2048) {
-    return { error: 'Image reference must be 2048 characters or fewer.' }
-  }
-  if (imageUploadId !== null && !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(imageUploadId)) {
-    return { error: 'Choose a valid uploaded product image.' }
+  if (imageUrl.length > 2048 ||
+      (imageUrl && !isValidProductImageUrl(imageUrl))) {
+    return { error: 'Image URL must be a secure HTTPS URL or a valid application image path.' }
   }
   const parsedExpiry = expiry ? new Date(`${expiry}T00:00:00.000Z`) : null
   if (
@@ -2237,9 +2273,6 @@ function medicineInput(body, { includeInventory = true } = {}) {
       parsedExpiry?.toISOString().slice(0, 10) !== expiry)
   ) {
     return { error: 'Expiry date must be a valid YYYY-MM-DD date.' }
-  }
-  if (includeInventory && stock > 0 && !expiry) {
-    return { error: 'An expiry date is required when opening stock is recorded.' }
   }
 
   return {
@@ -2271,7 +2304,6 @@ function medicineInput(body, { includeInventory = true } = {}) {
       prescriptionRequired: input.prescriptionRequired === true,
       description: typeof input.description === 'string' ? input.description.trim() || null : null,
       imageUrl: imageUrl || null,
-      imageUploadId,
       isActive: typeof input.isActive === 'boolean' ? input.isActive : null,
     },
   }
@@ -2382,8 +2414,8 @@ function inventoryAuditInput(body) {
   const input = body && typeof body === 'object' && !Array.isArray(body) ? body : {}
   const reason = typeof input.reason === 'string' ? input.reason.trim() : ''
   const mode = input.mode === undefined ? 'count' : input.mode
-  if (!['count', 'adjustment', 'release'].includes(mode)) {
-    return { error: 'Choose a supported inventory count, adjustment, or release mode.' }
+  if (!['count', 'adjustment'].includes(mode)) {
+    return { error: 'Choose a supported inventory count or adjustment mode.' }
   }
   if (reason.length < 3 || reason.length > 1000) {
     return { error: 'Provide an inventory count reason between 3 and 1000 characters.' }
@@ -2392,21 +2424,19 @@ function inventoryAuditInput(body) {
     return { error: 'Count between 1 and 100 inventory batches per session.' }
   }
 
-  const items = input.items.map((item) => mode !== 'count'
+  const items = input.items.map((item) => mode === 'adjustment'
     ? {
         medicineId: item?.medicineId,
         batchId: item?.batchId,
         quantity: item?.quantity,
         direction: item?.direction,
         stockCondition: item?.stockCondition,
-        conditionQuantities: item?.conditionQuantities,
       }
     : {
         medicineId: item?.medicineId,
         batchId: item?.batchId,
         countedQuantity: item?.countedQuantity,
         countedSellableQuantity: item?.countedSellableQuantity,
-        conditionQuantities: item?.conditionQuantities,
       })
   if (mode === 'count' && items.some((item) =>
     !Number.isSafeInteger(item.medicineId) || item.medicineId < 1 ||
@@ -2417,24 +2447,14 @@ function inventoryAuditInput(body) {
   )) {
     return { error: 'Each counted batch needs valid non-negative physical and sellable quantities.' }
   }
-  if (mode !== 'count' && items.some((item) =>
+  if (mode === 'adjustment' && items.some((item) =>
     !Number.isSafeInteger(item.medicineId) || item.medicineId < 1 ||
     !Number.isSafeInteger(item.batchId) || item.batchId < 1 ||
     !Number.isSafeInteger(item.quantity) || item.quantity < 1 || item.quantity > 2147483647 ||
-    (mode === 'adjustment' && !['increase', 'decrease'].includes(item.direction)) ||
-    (mode === 'release'
-      ? !['damaged', 'quarantined', 'other', 'unclassified'].includes(item.stockCondition)
-      : !['sellable', 'non_sellable', 'damaged', 'quarantined', 'expired', 'other', 'unclassified'].includes(item.stockCondition))
+    !['increase', 'decrease'].includes(item.direction) ||
+    !['sellable', 'non_sellable'].includes(item.stockCondition)
   )) {
-    return { error: 'Each inventory change needs a positive whole quantity and supported stock condition.' }
-  }
-  const validConditionQuantities = (quantities) => quantities && typeof quantities === 'object' &&
-    !Array.isArray(quantities) &&
-    Object.keys(quantities).every((key) => ['damaged', 'quarantined', 'expired', 'other', 'unclassified'].includes(key)) &&
-    Object.values(quantities).every((value) => Number.isSafeInteger(value) && value >= 0 && value <= 2147483647)
-  if (items.some((item) => item.conditionQuantities !== undefined &&
-      !validConditionQuantities(item.conditionQuantities))) {
-    return { error: 'Condition quantities must be non-negative whole numbers for supported stock conditions.' }
+    return { error: 'Each adjustment needs a positive whole quantity, direction, and supported stock condition.' }
   }
   if (new Set(items.map((item) => item.batchId)).size !== items.length) {
     return { error: 'A batch can appear only once in an inventory count session.' }
@@ -2693,17 +2713,27 @@ async function checkReadiness() {
 }
 
 app.get('/api/health/live', (_request, response) => {
-  response.json({ status: 'ok' })
+  response.set('Cache-Control', 'no-store')
+  response.json({ status: 'ok', apiContractVersion })
 })
 
 app.get(['/api/health', '/api/health/ready'], async (request, response) => {
+  response.set('Cache-Control', 'no-store')
   try {
     await checkReadiness()
-    response.json({ status: 'ok', database: 'ok', objectStorage: objectStorage ? 'ok' : 'not-configured' })
+    response.json({
+      status: 'ok',
+      apiContractVersion,
+      schemaVersion: databaseMigrations.at(-1)?.version ?? null,
+      database: 'ok',
+      objectStorage: objectStorage ? 'ok' : 'not-configured',
+    })
   } catch (error) {
     logApiFailure('database_readiness', request, error)
     response.status(503).json({
       status: 'unavailable',
+      apiContractVersion,
+      schemaVersion: databaseMigrations.at(-1)?.version ?? null,
       code: error.code === 'DATABASE_SCHEMA_NOT_READY' ? error.code : 'SERVICE_NOT_READY',
       requestId: request.requestId,
     })
@@ -3347,203 +3377,27 @@ app.get('/api/catalog/pharmacies', async (request, response, next) => {
   }
 })
 
-app.post('/api/me/pharmacy-recommendations', requireCustomer, async (request, response, next) => {
-  const body = request.body && typeof request.body === 'object' && !Array.isArray(request.body)
-    ? request.body
-    : {}
-  const allowedFields = new Set([
-    'latitude',
-    'longitude',
-    'page',
-    'pageSize',
-    'search',
-    'fulfillmentMethod',
-    'catalogueProductId',
-  ])
-  if (Object.keys(body).some((field) => !allowedFields.has(field))) {
-    return response.status(400).json({ error: 'Pharmacy recommendations include unsupported fields.' })
-  }
+function validCoordinatePair(latitude, longitude) {
+  return (latitude === null && longitude === null) ||
+    (typeof latitude === 'number' && Number.isFinite(latitude) && latitude >= -90 && latitude <= 90 &&
+      typeof longitude === 'number' && Number.isFinite(longitude) && longitude >= -180 && longitude <= 180)
+}
 
-  const latitude = body.latitude === undefined ? null : body.latitude
-  const longitude = body.longitude === undefined ? null : body.longitude
-  const hasLocation = latitude !== null || longitude !== null
-  if (!validCoordinatePair(latitude, longitude)) {
-    return response.status(400).json({ error: 'Provide both valid location coordinates or neither.' })
-  }
-  const page = body.page === undefined ? 1 : body.page
-  const pageSize = body.pageSize === undefined ? 6 : body.pageSize
-  const search = body.search === undefined ? '' : body.search
-  const fulfillmentMethod = body.fulfillmentMethod ?? null
-  const catalogueProductId = body.catalogueProductId ?? null
-  if (!Number.isSafeInteger(page) || page < 1 || page > 1000 ||
-      !Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 50 ||
-      typeof search !== 'string' || search.length > 100 ||
-      (fulfillmentMethod !== null && !['delivery', 'pickup'].includes(fulfillmentMethod)) ||
-      (catalogueProductId !== null &&
-        (!Number.isSafeInteger(catalogueProductId) || catalogueProductId < 1))) {
-    return response.status(400).json({ error: 'Invalid pharmacy recommendation filters or pagination.' })
-  }
+function pharmacyDistanceKm(originLatitude, originLongitude, latitude, longitude) {
+  const distance = pharmacyDistanceKmExact(originLatitude, originLongitude, latitude, longitude)
+  return distance === null ? null : Math.round(distance * 10) / 10
+}
 
-  try {
-    let nearbyRows = []
-    let nearbyTotal = 0
-    let nearbyHasMore = false
-    if (hasLocation) {
-      const nearby = await pool.query(
-        `WITH candidates AS (
-           SELECT p.id::int AS id, p.name, p.address, p.city, p.state,
-             (${pharmacyDistanceSql()})::float8 AS "distanceKm",
-             CASE WHEN jsonb_typeof(ps.setting_value->'pickupAvailable') = 'boolean'
-               THEN (ps.setting_value->>'pickupAvailable')::boolean ELSE true END AS "pickupAvailable",
-             CASE WHEN jsonb_typeof(ps.setting_value->'deliveryAvailable') = 'boolean'
-               THEN (ps.setting_value->>'deliveryAvailable')::boolean
-               ELSE COALESCE(jsonb_typeof(ps.setting_value->'deliveryFee') = 'number', false)
-             END AS "deliveryAvailable",
-             CASE WHEN jsonb_typeof(ps.setting_value->'deliveryFee') = 'number'
-               THEN (ps.setting_value->>'deliveryFee')::float8 ELSE NULL END AS "deliveryFee",
-             inventory.available_product_count AS "availableProductCount",
-             inventory.current_price AS "currentPrice",
-             COALESCE(history.successful_purchase_count, 0)::int AS "successfulPurchaseCount"
-           FROM pharmacies p
-           LEFT JOIN pharmacy_settings ps ON ps.setting_key = 'marketplace:' || p.id::text
-           CROSS JOIN LATERAL (
-             SELECT COUNT(*)::int AS available_product_count,
-               MIN(m.price)::float8 AS current_price
-             FROM medicines m
-             WHERE m.pharmacy_id = p.id AND m.is_active
-               AND (${availableStockExpression}) > 0
-               AND ($3::bigint IS NULL OR m.catalogue_product_id = $3)
-           ) inventory
-           LEFT JOIN (
-             SELECT o.pharmacy_id, COUNT(*)::int AS successful_purchase_count
-             FROM sales_orders o
-             JOIN customers c ON c.id = o.customer_id
-             WHERE c.user_account_id = $5
-               AND o.status = 'delivered' AND o.payment_status = 'paid'
-             GROUP BY o.pharmacy_id
-           ) history ON history.pharmacy_id = p.id
-           WHERE p.approval_status = 'approved'
-             AND p.latitude BETWEEN -90 AND 90 AND p.longitude BETWEEN -180 AND 180
-             AND inventory.available_product_count > 0
-             AND (${pharmacyDistanceSql()}) <= $7::float8 + 1e-9
-             AND ($4::text IS NULL
-               OR ($4 = 'pickup' AND CASE
-                 WHEN jsonb_typeof(ps.setting_value->'pickupAvailable') = 'boolean'
-                   THEN (ps.setting_value->>'pickupAvailable')::boolean ELSE true END)
-               OR ($4 = 'delivery' AND CASE
-                 WHEN jsonb_typeof(ps.setting_value->'deliveryAvailable') = 'boolean'
-                   THEN (ps.setting_value->>'deliveryAvailable')::boolean
-                 ELSE COALESCE(jsonb_typeof(ps.setting_value->'deliveryFee') = 'number', false) END))
-             AND ($6 = '' OR p.name ILIKE '%' || $6 || '%'
-               OR COALESCE(p.address, '') ILIKE '%' || $6 || '%'
-               OR COALESCE(p.city, '') ILIKE '%' || $6 || '%'
-               OR COALESCE(p.state, '') ILIKE '%' || $6 || '%')
-         )
-         SELECT candidates.*, COUNT(*) OVER()::int AS "totalCount"
-         FROM candidates
-         ORDER BY "distanceKm", "successfulPurchaseCount" DESC, id
-         LIMIT $8 OFFSET $9`,
-        [
-          latitude,
-          longitude,
-          catalogueProductId,
-          fulfillmentMethod,
-          request.user.id,
-          search,
-          DEFAULT_NEARBY_RADIUS_KM,
-          pageSize + 1,
-          (page - 1) * pageSize,
-        ],
-      )
-      nearbyTotal = nearby.rows[0]?.totalCount ?? 0
-      nearbyHasMore = nearby.rows.length > pageSize
-      nearbyRows = nearby.rows.slice(0, pageSize)
-    }
-
-    const [recentlyPurchased, buyAgain] = await Promise.all([
-      pool.query(
-        `SELECT p.id::int AS id, p.name, p.city, p.state,
-           (${pharmacyDistanceSql('$2', '$3')})::float8 AS "distanceKm",
-           COUNT(*)::int AS "successfulPurchaseCount",
-           MAX(o.created_at) AS "lastPurchasedAt",
-           CASE WHEN jsonb_typeof(ps.setting_value->'pickupAvailable') = 'boolean'
-             THEN (ps.setting_value->>'pickupAvailable')::boolean ELSE true END AS "pickupAvailable",
-           CASE WHEN jsonb_typeof(ps.setting_value->'deliveryAvailable') = 'boolean'
-             THEN (ps.setting_value->>'deliveryAvailable')::boolean
-             ELSE COALESCE(jsonb_typeof(ps.setting_value->'deliveryFee') = 'number', false)
-           END AS "deliveryAvailable"
-         FROM sales_orders o
-         JOIN customers c ON c.id = o.customer_id AND c.user_account_id = $1
-         JOIN pharmacies p ON p.id = o.pharmacy_id AND p.approval_status = 'approved'
-         LEFT JOIN pharmacy_settings ps ON ps.setting_key = 'marketplace:' || p.id::text
-         WHERE o.status = 'delivered' AND o.payment_status = 'paid'
-           AND EXISTS (
-             SELECT 1 FROM medicines m
-             WHERE m.pharmacy_id = p.id AND m.is_active
-               AND (${availableStockExpression}) > 0
-               AND ($4::bigint IS NULL OR m.catalogue_product_id = $4)
-           )
-         GROUP BY p.id, p.name, p.city, p.state, p.latitude, p.longitude, ps.setting_value
-         ORDER BY MAX(o.created_at) DESC, COUNT(*) DESC, p.id
-         LIMIT 8`,
-        [request.user.id, latitude, longitude, catalogueProductId],
-      ),
-      pool.query(
-        `WITH purchases AS (
-           SELECT i.medicine_id, i.medicine_name, i.medicine_snapshot,
-             o.pharmacy_id, MAX(o.created_at) AS "lastPurchasedAt",
-             ROW_NUMBER() OVER (
-               PARTITION BY COALESCE(i.medicine_id, 0), i.medicine_name
-               ORDER BY MAX(o.created_at) DESC, MAX(o.id) DESC
-             ) AS purchase_rank
-           FROM sales_orders o
-           JOIN customers c ON c.id = o.customer_id AND c.user_account_id = $1
-           JOIN sales_order_items i ON i.order_id = o.id
-           WHERE o.status = 'delivered' AND o.payment_status = 'paid'
-           GROUP BY i.medicine_id, i.medicine_name, i.medicine_snapshot, o.pharmacy_id
-         )
-         SELECT purchases.medicine_id::int AS "medicineId",
-           COALESCE(m.name, purchases.medicine_name) AS "medicineName",
-           purchases.pharmacy_id::int AS "pharmacyId", p.name AS "pharmacyName",
-           purchases."lastPurchasedAt",
-           m.price::float8 AS "currentPrice", m.pack,
-           m.pack_quantity AS "packQuantity", m.pack_unit AS "packUnit",
-           m.image_url AS "imageUrl",
-           m.prescription_required AS "prescriptionRequired",
-           CASE WHEN m.id IS NULL OR NOT m.is_active OR COALESCE(p.approval_status, '') <> 'approved'
-             THEN 0 ELSE (${availableStockExpression})::int END AS "availableQuantity",
-           COALESCE(m.id IS NOT NULL AND m.is_active AND p.approval_status = 'approved'
-             AND (${availableStockExpression}) > 0, false) AS available
-         FROM purchases
-         LEFT JOIN medicines m ON m.id = purchases.medicine_id
-         LEFT JOIN pharmacies p ON p.id = purchases.pharmacy_id
-           WHERE purchases.purchase_rank = 1
-             AND ($2::bigint IS NULL OR m.catalogue_product_id = $2)
-         ORDER BY purchases."lastPurchasedAt" DESC, purchases.pharmacy_id, purchases.medicine_name
-         LIMIT 24`,
-        [request.user.id, catalogueProductId],
-      ),
-    ])
-
-    const items = nearbyRows.map(({ totalCount: _totalCount, ...item }) => item)
-    response.set('Cache-Control', 'no-store')
-    response.json({
-      nearby: {
-        items,
-        page,
-        pageSize,
-        total: nearbyTotal,
-        hasMore: nearbyHasMore,
-        radiusKm: DEFAULT_NEARBY_RADIUS_KM,
-      },
-      recentlyPurchased: recentlyPurchased.rows,
-      buyAgain: buyAgain.rows,
-      purchaseHistoryRule: 'delivered orders with paid payment status only',
-    })
-  } catch (error) {
-    next(error)
-  }
-})
+function pharmacyDistanceKmExact(originLatitude, originLongitude, latitude, longitude) {
+  if ([originLatitude, originLongitude, latitude, longitude].some((value) => value === null || value === undefined)) return null
+  const radians = (degrees) => degrees * Math.PI / 180
+  const latitudeDelta = radians(latitude - originLatitude)
+  const longitudeDelta = radians(longitude - originLongitude)
+  const haversine = Math.sin(latitudeDelta / 2) ** 2 +
+    Math.cos(radians(originLatitude)) * Math.cos(radians(latitude)) * Math.sin(longitudeDelta / 2) ** 2
+  const boundedHaversine = Math.min(1, Math.max(0, haversine))
+  return 6371 * 2 * Math.atan2(Math.sqrt(boundedHaversine), Math.sqrt(1 - boundedHaversine))
+}
 
 function publicMarketplaceSettings(row, originLatitude = null, originLongitude = null) {
   const settings = row.setting_value ?? {}
@@ -3567,6 +3421,100 @@ function publicMarketplaceSettings(row, originLatitude = null, originLongitude =
     distanceKm: pharmacyDistanceKm(originLatitude, originLongitude, row.latitude, row.longitude),
   }
 }
+
+app.post('/api/me/pharmacy-recommendations', requireCustomer, async (request, response, next) => {
+  const body = request.body ?? {}
+  const latitude = body.latitude
+  const longitude = body.longitude
+  const catalogueProductId = body.catalogueProductId
+  const pageSize = body.pageSize ?? 10
+  if (
+    !Number.isFinite(latitude) || latitude < -90 || latitude > 90 ||
+    !Number.isFinite(longitude) || longitude < -180 || longitude > 180 ||
+    !Number.isSafeInteger(catalogueProductId) || catalogueProductId < 1 ||
+    !Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 50 ||
+    Object.keys(body).some((key) => !['latitude', 'longitude', 'catalogueProductId', 'pageSize'].includes(key))
+  ) {
+    return response.status(400).json({ error: 'Choose valid coordinates, a catalogue product and page size.' })
+  }
+
+  try {
+    const [nearbyResult, purchaseHistoryResult] = await Promise.all([
+      pool.query(
+        `SELECT p.id::int AS id, p.name, p.phone, p.address, p.city, p.state,
+           p.latitude::float8 AS latitude, p.longitude::float8 AS longitude,
+           ps.setting_value,
+           EXISTS (
+             SELECT 1 FROM pharmacy_upi_qr_codes q WHERE q.pharmacy_id = p.id
+           ) AS upi_qr_available,
+           m.id::int AS "medicineId", m.name AS "medicineName",
+           m.price::float8 AS price,
+           ${availableStockExpression}::int AS "availableStock",
+           m.prescription_required AS "prescriptionRequired"
+         FROM pharmacies p
+         JOIN medicines m ON m.pharmacy_id = p.id
+           AND m.catalogue_product_id = $1 AND m.is_active
+         LEFT JOIN pharmacy_settings ps ON ps.setting_key = 'marketplace:' || p.id::text
+         WHERE p.approval_status = 'approved'
+           AND p.latitude IS NOT NULL AND p.longitude IS NOT NULL
+           AND ${availableStockExpression} > 0
+         ORDER BY p.id, m.id`,
+        [catalogueProductId],
+      ),
+      pool.query(
+        `WITH customer_purchases AS (
+           SELECT DISTINCT ON (m.id)
+             m.id::int AS "medicineId", m.name, m.price::float8 AS "currentPrice",
+             ${availableStockExpression}::int AS "availableStock",
+             m.prescription_required AS "prescriptionRequired",
+             o.created_at AS "lastPurchasedAt"
+           FROM sales_orders o
+           JOIN customers c ON c.id = o.customer_id
+           JOIN sales_order_items oi ON oi.order_id = o.id
+           JOIN medicines m ON m.id = oi.medicine_id
+           WHERE c.user_account_id = $1 AND o.status = 'delivered'
+             AND m.catalogue_product_id = $2
+           ORDER BY m.id, o.created_at DESC
+         )
+         SELECT "medicineId", name, "currentPrice", "availableStock",
+           "prescriptionRequired", "lastPurchasedAt",
+           "availableStock" > 0 AS available
+         FROM customer_purchases
+         ORDER BY "lastPurchasedAt" DESC, "medicineId"`,
+        [request.user.id, catalogueProductId],
+      ),
+    ])
+    const nearbyItems = nearbyResult.rows
+      .map((row) => {
+        const settings = publicMarketplaceSettings(row, latitude, longitude)
+        return {
+          ...settings,
+          latitude: row.latitude,
+          longitude: row.longitude,
+          medicineId: row.medicineId,
+          medicineName: row.medicineName,
+          price: row.price,
+          availableStock: row.availableStock,
+          available: row.availableStock > 0,
+          prescriptionRequired: row.prescriptionRequired,
+        }
+      })
+      .filter((item) => {
+        const exactDistanceKm = pharmacyDistanceKmExact(latitude, longitude, item.latitude, item.longitude)
+        return exactDistanceKm !== null && exactDistanceKm <= 5 + 1e-8
+      })
+      .sort((left, right) => left.distanceKm - right.distanceKm || left.id - right.id)
+      .slice(0, pageSize)
+    response.set('Cache-Control', 'no-store')
+    response.json({
+      nearby: { radiusKm: 5, items: nearbyItems },
+      recentlyPurchased: purchaseHistoryResult.rows,
+      buyAgain: purchaseHistoryResult.rows,
+    })
+  } catch (error) {
+    next(error)
+  }
+})
 
 app.get('/api/pharmacies/:id', async (request, response, next) => {
   const id = Number(request.params.id)
@@ -4044,7 +3992,6 @@ app.get('/api/medicines/:id', async (request, response, next) => {
         m.gst_rate::float8 AS "gstRate", m.hsn_code AS "hsnCode",
         m.prescription_required AS "prescriptionRequired", m.description,
         m.image_url AS "imageUrl", m.is_active AS "isActive",
-        m.catalogue_product_id::int AS "catalogueProductId",
         COALESCE(c.id, 0)::int AS "categoryId", COALESCE(c.name, 'Uncategorized') AS category,
         COALESCE(r.rating, 0)::float8 AS rating, COALESCE(r."reviewCount", 0)::int AS "reviewCount",
         EXISTS (SELECT 1 FROM inventory_batches ib WHERE ib.medicine_id = m.id) AS "hasBatches",
@@ -4253,23 +4200,6 @@ app.get('/api/owner/medicines/:id/batches', requireOwner, async (request, respon
          b.quantity_remaining::int AS "quantityRemaining",
          b.quantity_blocked::int AS "quantityBlocked",
          CASE WHEN b.expiry_date IS NOT NULL AND b.expiry_date < ${inventoryTodayExpression}
-           THEN 0 ELSE b.quantity_damaged::int
-         END AS "quantityDamaged",
-         CASE WHEN b.expiry_date IS NOT NULL AND b.expiry_date < ${inventoryTodayExpression}
-           THEN 0 ELSE b.quantity_quarantined::int
-         END AS "quantityQuarantined",
-         CASE WHEN b.expiry_date IS NOT NULL AND b.expiry_date < ${inventoryTodayExpression}
-           THEN b.quantity_remaining::int ELSE b.quantity_expired::int
-         END AS "quantityExpired",
-         CASE WHEN b.expiry_date IS NOT NULL AND b.expiry_date < ${inventoryTodayExpression}
-           THEN 0 ELSE b.quantity_other_blocked::int
-         END AS "quantityOtherBlocked",
-         CASE WHEN b.expiry_date IS NOT NULL AND b.expiry_date < ${inventoryTodayExpression}
-           THEN 0 ELSE (b.quantity_blocked - b.quantity_damaged - b.quantity_quarantined -
-             b.quantity_expired - b.quantity_other_blocked)::int
-         END
-           AS "quantityUnclassifiedBlocked",
-         CASE WHEN b.expiry_date IS NOT NULL AND b.expiry_date < ${inventoryTodayExpression}
            THEN 0 ELSE (b.quantity_remaining - b.quantity_blocked)::int
          END AS "sellableQuantity",
          b.purchase_price::float8 AS "purchasePrice",
@@ -4338,8 +4268,8 @@ app.post('/api/owner/stock/receipts', requireOwner, async (request, response, ne
     const batch = await client.query(
       `INSERT INTO inventory_batches
         (medicine_id, supplier_id, batch_number, quantity_received, quantity_remaining,
-         purchase_price, manufacturing_date, expiry_date)
-       VALUES ($1, $2, $3, $4, $4, $5, $6, $7)
+         purchase_price, purchase_cost_known, manufacturing_date, expiry_date)
+       VALUES ($1, $2, $3, $4, $4, $5, true, $6, $7)
        RETURNING id::int AS id`,
       [receipt.medicineId, supplier.rows[0].id, receipt.batchNumber,
         receipt.quantityReceived, receipt.purchasePrice, receipt.manufacturingDate, receipt.expiryDate],
@@ -4411,27 +4341,6 @@ app.post('/api/owner/inventory-audits', requireOwner, async (request, response, 
       `SELECT b.id::int AS "batchId", b.medicine_id::int AS "medicineId",
          b.quantity_remaining::int AS "systemQuantity",
          CASE WHEN b.expiry_date IS NOT NULL AND b.expiry_date < ${inventoryTodayExpression}
-           THEN b.quantity_remaining::int ELSE b.quantity_blocked::int
-         END AS "systemBlockedQuantity",
-         CASE WHEN b.expiry_date IS NOT NULL AND b.expiry_date < ${inventoryTodayExpression}
-           THEN 0 ELSE b.quantity_damaged::int
-         END AS "systemDamagedQuantity",
-         CASE WHEN b.expiry_date IS NOT NULL AND b.expiry_date < ${inventoryTodayExpression}
-           THEN 0 ELSE b.quantity_quarantined::int
-         END AS "systemQuarantinedQuantity",
-         CASE WHEN b.expiry_date IS NOT NULL AND b.expiry_date < ${inventoryTodayExpression}
-           THEN b.quantity_remaining::int ELSE b.quantity_expired::int
-         END AS "systemExpiredQuantity",
-         CASE WHEN b.expiry_date IS NOT NULL AND b.expiry_date < ${inventoryTodayExpression}
-           THEN 0 ELSE b.quantity_other_blocked::int
-         END AS "systemOtherBlockedQuantity",
-         CASE WHEN b.expiry_date IS NOT NULL AND b.expiry_date < ${inventoryTodayExpression}
-           THEN 0
-           ELSE (b.quantity_blocked - b.quantity_damaged - b.quantity_quarantined -
-             b.quantity_expired - b.quantity_other_blocked)::int
-         END
-           AS "systemUnclassifiedQuantity",
-         CASE WHEN b.expiry_date IS NOT NULL AND b.expiry_date < ${inventoryTodayExpression}
            THEN 0 ELSE (b.quantity_remaining - b.quantity_blocked)::int
          END AS "systemSellableQuantity",
          (b.expiry_date IS NOT NULL AND b.expiry_date < ${inventoryTodayExpression}) AS "isExpired"
@@ -4457,104 +4366,32 @@ app.post('/api/owner/inventory-audits', requireOwner, async (request, response, 
       }
       let countedQuantity = item.countedQuantity
       let countedSellableQuantity = item.countedSellableQuantity
-      let conditionQuantities
       if (audit.mode === 'adjustment') {
         const quantityChange = item.direction === 'decrease' ? -item.quantity : item.quantity
+        const nonSellableQuantity = current.systemQuantity - current.systemSellableQuantity
         countedQuantity = current.systemQuantity + quantityChange
         countedSellableQuantity = current.systemSellableQuantity +
           (item.stockCondition === 'sellable' ? quantityChange : 0)
-        const condition = item.stockCondition === 'non_sellable' ? 'unclassified' : item.stockCondition
-        conditionQuantities = {
-          damaged: current.systemDamagedQuantity,
-          quarantined: current.systemQuarantinedQuantity,
-          expired: current.systemExpiredQuantity,
-          other: current.systemOtherBlockedQuantity,
-          unclassified: current.systemUnclassifiedQuantity,
-        }
-        if (item.stockCondition !== 'sellable') {
-          const field = condition === 'damaged' ? 'damaged'
-            : condition === 'quarantined' ? 'quarantined'
-              : condition === 'expired' ? 'expired'
-                : condition === 'other' ? 'other' : 'unclassified'
-          conditionQuantities[field] += quantityChange
-        }
-        if (item.stockCondition !== 'sellable' && conditionQuantities[
-              condition === 'damaged' ? 'damaged'
-                : condition === 'quarantined' ? 'quarantined'
-                  : condition === 'expired' ? 'expired'
-                    : condition === 'other' ? 'other' : 'unclassified'
-            ] < 0) {
+        if (item.stockCondition === 'non_sellable' &&
+            nonSellableQuantity + quantityChange < 0) {
           await client.query('ROLLBACK')
-          return response.status(400).json({ error: 'The adjustment exceeds the quantity recorded in this stock condition.' })
+          return response.status(400).json({ error: 'The adjustment exceeds this batch’s non-sellable quantity.' })
         }
         if (current.isExpired && item.stockCondition === 'sellable' && quantityChange > 0) {
           await client.query('ROLLBACK')
           return response.status(400).json({ error: 'Expired inventory cannot be added as sellable stock.' })
         }
-      } else if (audit.mode === 'release') {
-        countedQuantity = current.systemQuantity
-        countedSellableQuantity = current.systemSellableQuantity + item.quantity
-        conditionQuantities = {
-          damaged: current.systemDamagedQuantity,
-          quarantined: current.systemQuarantinedQuantity,
-          expired: current.systemExpiredQuantity,
-          other: current.systemOtherBlockedQuantity,
-          unclassified: current.systemUnclassifiedQuantity,
-        }
-        const field = item.stockCondition === 'damaged' ? 'damaged'
-          : item.stockCondition === 'quarantined' ? 'quarantined'
-            : item.stockCondition === 'other' ? 'other' : 'unclassified'
-        conditionQuantities[field] -= item.quantity
-        if (conditionQuantities[field] < 0 || current.isExpired) {
-          await client.query('ROLLBACK')
-          return response.status(400).json({ error: 'The stock condition cannot be released in this quantity or after expiry.' })
-        }
-      } else if (item.conditionQuantities !== undefined) {
-        conditionQuantities = {
-          damaged: item.conditionQuantities.damaged ?? 0,
-          quarantined: item.conditionQuantities.quarantined ?? 0,
-          expired: item.conditionQuantities.expired ?? 0,
-          other: item.conditionQuantities.other ?? 0,
-          unclassified: item.conditionQuantities.unclassified ?? 0,
-        }
-      } else if (current.isExpired) {
-        conditionQuantities = {
-          damaged: 0,
-          quarantined: 0,
-          expired: item.countedQuantity,
-          other: 0,
-          unclassified: 0,
-        }
-      } else if (item.countedQuantity - item.countedSellableQuantity === current.systemBlockedQuantity) {
-        conditionQuantities = {
-          damaged: current.systemDamagedQuantity,
-          quarantined: current.systemQuarantinedQuantity,
-          expired: current.systemExpiredQuantity,
-          other: current.systemOtherBlockedQuantity,
-          unclassified: current.systemUnclassifiedQuantity,
-        }
-      } else {
-        conditionQuantities = {
-          damaged: 0,
-          quarantined: 0,
-          expired: 0,
-          other: 0,
-          unclassified: item.countedQuantity - item.countedSellableQuantity,
-        }
       }
-      const blockedFromConditions = Object.values(conditionQuantities).reduce((sum, quantity) => sum + quantity, 0)
+      if (countedQuantity < 0 || countedQuantity > 2147483647 ||
+          countedSellableQuantity < 0 || countedSellableQuantity > countedQuantity) {
+        await client.query('ROLLBACK')
+        return response.status(400).json({ error: 'The requested adjustment would make batch quantities invalid.' })
+      }
       if (current.isExpired && countedSellableQuantity > 0) {
         await client.query('ROLLBACK')
         return response.status(400).json({ error: 'Expired inventory cannot be marked sellable.' })
       }
-      if (countedQuantity < 0 || countedQuantity > 2147483647 ||
-          countedSellableQuantity < 0 || countedSellableQuantity > countedQuantity ||
-          blockedFromConditions !== countedQuantity - countedSellableQuantity ||
-          Object.values(conditionQuantities).some((quantity) => quantity < 0)) {
-        await client.query('ROLLBACK')
-        return response.status(400).json({ error: 'The condition quantities must exactly account for blocked stock.' })
-      }
-      targetByBatchId.set(item.batchId, { countedQuantity, countedSellableQuantity, conditionQuantities })
+      targetByBatchId.set(item.batchId, { countedQuantity, countedSellableQuantity })
     }
 
     const medicineIds = [...new Set(audit.items.map((item) => item.medicineId))]
@@ -4567,34 +4404,21 @@ app.post('/api/owner/inventory-audits', requireOwner, async (request, response, 
       const quantityBlocked = target.countedQuantity - target.countedSellableQuantity
       await client.query(
         `UPDATE inventory_batches
-         SET quantity_remaining = $2, quantity_blocked = $3,
-             quantity_damaged = $4, quantity_quarantined = $5, quantity_expired = $6,
-             quantity_other_blocked = $7
+         SET quantity_remaining = $2, quantity_blocked = $3
          WHERE id = $1`,
-        [item.batchId, target.countedQuantity, quantityBlocked,
-          target.conditionQuantities.damaged, target.conditionQuantities.quarantined,
-          target.conditionQuantities.expired, target.conditionQuantities.other],
+        [item.batchId, target.countedQuantity, quantityBlocked],
       )
       await client.query(
         `INSERT INTO inventory_audits
           (session_id, pharmacy_id, medicine_id, inventory_batch_id,
            system_quantity, counted_quantity, quantity_change,
            system_sellable_quantity, counted_sellable_quantity, sellable_quantity_change,
-           reason, authorizer_user_id, authorizer_name,
-           system_condition_quantities, counted_condition_quantities)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb, $15::jsonb)`,
+           reason, authorizer_user_id, authorizer_name)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
         [sessionId, request.user.pharmacyId, item.medicineId, item.batchId,
            current.systemQuantity, target.countedQuantity, quantityChange,
            current.systemSellableQuantity, target.countedSellableQuantity, sellableQuantityChange,
-          audit.reason, request.user.id, request.user.fullName,
-          JSON.stringify({
-            damaged: current.systemDamagedQuantity,
-            quarantined: current.systemQuarantinedQuantity,
-            expired: current.systemExpiredQuantity,
-            other: current.systemOtherBlockedQuantity,
-            unclassified: current.systemUnclassifiedQuantity,
-          }),
-          JSON.stringify(target.conditionQuantities)],
+          audit.reason, request.user.id, request.user.fullName],
       )
       if (quantityChange !== 0 || sellableQuantityChange !== 0) {
         const movementQuantity = quantityChange !== 0 ? quantityChange : sellableQuantityChange
@@ -4615,7 +4439,6 @@ app.post('/api/owner/inventory-audits', requireOwner, async (request, response, 
         systemSellableQuantity: current.systemSellableQuantity,
         countedSellableQuantity: target.countedSellableQuantity,
         sellableQuantityChange,
-        conditionQuantities: target.conditionQuantities,
       })
     }
 
@@ -4657,185 +4480,47 @@ app.post(
   '/api/owner/product-images',
   requireOwner,
   requireMalwareScanner,
-  parseProductImageUpload,
+  express.raw({ type: ['image/jpeg', 'image/png', 'image/webp'], limit: '5mb' }),
   async (request, response, next) => {
-    const file = request.file
-    const idempotencyKey = request.get('idempotency-key') || ''
+    const contentType = (request.get('content-type') || '').split(';', 1)[0].trim().toLowerCase()
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(contentType)) {
+      return response.status(415).json({ error: 'Choose a JPEG, PNG, or WebP image.' })
+    }
+    if (!Buffer.isBuffer(request.body) || request.body.length === 0) {
+      return response.status(400).json({ error: 'Choose a non-empty product image.' })
+    }
+    const extension = productImageExtension(contentType, request.body)
+    if (!extension) {
+      return response.status(400).json({ error: 'The selected file is not a valid supported image.' })
+    }
+    try {
+      await scanUploadedBuffer(request.body)
+    } catch (error) {
+      return next(error)
+    }
     const pharmacyId = request.user.pharmacyId
     if (!Number.isSafeInteger(pharmacyId) || pharmacyId < 1) {
       return response.status(403).json({ error: 'This owner account has no pharmacy to upload images for.' })
     }
-    if (!file) return response.status(400).json({ error: 'Choose a product image to upload.' })
-    if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(idempotencyKey)) {
-      return response.status(400).json({ error: 'A valid upload retry key is required.' })
-    }
-    if (!objectStorage) {
-      return response.status(503).json({
-        error: 'Persistent product image storage is unavailable. Configure local storage or a persistent S3-compatible bucket.',
-        code: 'PRODUCT_IMAGE_STORAGE_UNAVAILABLE',
-      })
-    }
 
-    let processed
+    const fileName = `${randomUUID()}.${extension}`
+    const ownerDirectory = join(productImageDirectory, String(pharmacyId))
     try {
-      const sourceSha256 = createHash('sha256').update(file.buffer).digest('hex')
-      const existing = await pool.query(
-        `SELECT id::text AS id, image_url AS "imageUrl", source_sha256 AS "sourceSha256",
-           content_type AS "contentType", file_size_bytes AS "fileSize",
-           width, height, status, expires_at AS "expiresAt"
-         FROM product_image_uploads
-         WHERE pharmacy_id = $1 AND idempotency_key = $2`,
-        [pharmacyId, idempotencyKey],
-      )
-      if (existing.rowCount) {
-        const upload = existing.rows[0]
-        if (upload.sourceSha256 !== sourceSha256) {
-          return response.status(409).json({ error: 'This upload retry key was already used for a different image.' })
-        }
-        if (upload.status === 'pending' && new Date(upload.expiresAt).getTime() <= Date.now()) {
-          return response.status(410).json({ error: 'This image upload expired. Select the image again to retry.' })
-        }
-        return response.status(200).json({
-          uploadId: upload.id,
-          imageUrl: upload.imageUrl,
-          contentType: upload.contentType,
-          fileSize: upload.fileSize,
-          width: upload.width,
-          height: upload.height,
-          scanStatus: 'clean',
-          expiresAt: upload.expiresAt,
-        })
-      }
-
-      await scanUploadedBuffer(file.buffer)
-      processed = await processProductImage(file)
-      await scanUploadedBuffer(processed.buffer)
-
-      const fileName = `${randomUUID()}.${processed.extension}`
-      const objectKey = `product-images/${pharmacyId}/${fileName}`
-      const imageUrl = `/api/uploads/products/${pharmacyId}/${fileName}`
-      let stored = false
-      try {
-        await objectStorage.put(objectKey, processed.buffer, {
-          contentType: processed.contentType,
+      if (objectStorage) {
+        await objectStorage.put(`product-images/${pharmacyId}/${fileName}`, request.body, {
+          contentType,
           cacheControl: 'public, max-age=86400',
         })
-        stored = true
-        const storedImage = await objectStorage.get(objectKey)
-        const storedChecksum = createHash('sha256').update(storedImage).digest('hex')
-        if (storedChecksum !== processed.sha256) {
-          throw new ApiError(503, 'Product image storage verification failed. The image was not saved.', 'PRODUCT_IMAGE_STORAGE_VERIFY_FAILED')
-        }
-
-        const saved = await pool.query(
-          `INSERT INTO product_image_uploads
-             (pharmacy_id, object_key, image_url, idempotency_key, source_sha256,
-              content_type, file_size_bytes, width, height, checksum_sha256,
-              scan_status, status, expires_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'clean', 'pending',
-             now() + ($11::int * interval '1 hour'))
-           ON CONFLICT (pharmacy_id, idempotency_key) DO NOTHING
-           RETURNING id::text AS id, expires_at AS "expiresAt"`,
-          [pharmacyId, objectKey, imageUrl, idempotencyKey, processed.sourceSha256,
-            processed.contentType, processed.fileSize, processed.width, processed.height,
-            processed.sha256, PRODUCT_IMAGE_UPLOAD_RETENTION_HOURS],
-        )
-        if (!saved.rowCount) {
-          await objectStorage.delete(objectKey)
-          stored = false
-          const concurrent = await pool.query(
-            `SELECT id::text AS id, image_url AS "imageUrl", source_sha256 AS "sourceSha256",
-               content_type AS "contentType", file_size_bytes AS "fileSize",
-               width, height, status, expires_at AS "expiresAt"
-             FROM product_image_uploads
-             WHERE pharmacy_id = $1 AND idempotency_key = $2`,
-            [pharmacyId, idempotencyKey],
-          )
-          const upload = concurrent.rows[0]
-          if (!upload || upload.sourceSha256 !== processed.sourceSha256) {
-            return response.status(409).json({ error: 'The image upload could not be safely retried. Select it again.' })
-          }
-          if (upload.status === 'pending' && new Date(upload.expiresAt).getTime() <= Date.now()) {
-            return response.status(410).json({ error: 'This image upload expired. Select the image again to retry.' })
-          }
-          return response.status(200).json({
-            uploadId: upload.id,
-            imageUrl: upload.imageUrl,
-            contentType: upload.contentType,
-            fileSize: upload.fileSize,
-            width: upload.width,
-            height: upload.height,
-            scanStatus: 'clean',
-            expiresAt: upload.expiresAt,
-          })
-        }
-        stored = false
-        response.status(201).json({
-          uploadId: saved.rows[0].id,
-          imageUrl,
-          contentType: processed.contentType,
-          fileSize: processed.fileSize,
-          width: processed.width,
-          height: processed.height,
-          scanStatus: 'clean',
-          expiresAt: saved.rows[0].expiresAt,
-        })
-      } catch (error) {
-        if (stored) {
-          try {
-            await objectStorage.delete(objectKey)
-          } catch (cleanupError) {
-            console.error('Unassociated product image could not be removed:', safeErrorDetails(cleanupError))
-          }
-        }
-        if (error instanceof ApiError) throw error
-        console.error('Product image storage or database operation failed:', safeErrorDetails(error))
-        throw new ApiError(
-          503,
-          'Product image storage is unavailable. The image was not saved.',
-          'PRODUCT_IMAGE_STORAGE_UNAVAILABLE',
-        )
+      } else {
+        await mkdir(ownerDirectory, { recursive: true })
+        await writeFile(join(ownerDirectory, fileName), request.body, { flag: 'wx' })
       }
+      response.status(201).json({ imageUrl: `/api/uploads/products/${pharmacyId}/${fileName}` })
     } catch (error) {
       next(error)
     }
   },
 )
-
-app.delete('/api/owner/product-images', requireOwner, async (request, response, next) => {
-  const imageUrl = typeof request.body?.imageUrl === 'string' ? request.body.imageUrl : ''
-  const match = imageUrl.match(/^\/api\/uploads\/products\/(\d+)\/([\da-f-]{36}\.(?:jpg|png|webp))$/i)
-  const pharmacyId = request.user.pharmacyId
-  if (!match || Number(match[1]) !== pharmacyId ||
-      !Number.isSafeInteger(pharmacyId) || pharmacyId < 1) {
-    return response.status(400).json({ error: 'Choose a product image owned by this pharmacy.' })
-  }
-
-  try {
-    const referenced = await pool.query(
-      'SELECT 1 FROM medicines WHERE image_url = $1 LIMIT 1',
-      [imageUrl],
-    )
-    if (referenced.rowCount) {
-      return response.status(409).json({ error: 'This image is still used by a medicine listing.' })
-    }
-
-    if (!objectStorage) {
-      return response.status(503).json({ error: 'Persistent product image storage is unavailable.' })
-    }
-    const fileName = match[2]
-    const objectKey = `product-images/${pharmacyId}/${fileName}`
-    await objectStorage.delete(objectKey)
-    await pool.query(
-      `DELETE FROM product_image_uploads
-       WHERE pharmacy_id = $1 AND image_url = $2`,
-      [pharmacyId, imageUrl],
-    )
-    response.status(204).end()
-  } catch (error) {
-    next(error)
-  }
-})
 
 async function findDuplicateOwnerMedicine(client, pharmacyId, item, excludedMedicineId = null) {
   const identity = [
@@ -4875,91 +4560,6 @@ async function findDuplicateOwnerMedicine(client, pharmacyId, item, excludedMedi
   return result.rows[0] ?? null
 }
 
-async function resolveOwnerMedicineImage(client, {
-  body,
-  item,
-  pharmacyId,
-  existingImageUrl = null,
-  catalogueImageUrl = null,
-  medicineId = null,
-}) {
-  const imageProvided = Object.hasOwn(body, 'imageUrl')
-  const requestedImageUrl = typeof body.imageUrl === 'string'
-    ? body.imageUrl.trim() || null
-    : null
-
-  if (item.imageUploadId) {
-    const result = await client.query(
-      `SELECT id::text AS id, image_url AS "imageUrl", status,
-         medicine_id::int AS "medicineId", expires_at AS "expiresAt"
-       FROM product_image_uploads
-       WHERE id = $1 AND pharmacy_id = $2
-       FOR UPDATE`,
-      [item.imageUploadId, pharmacyId],
-    )
-    const upload = result.rows[0]
-    if (!upload) {
-      throw new ApiError(404, 'The product image upload was not found or belongs to another pharmacy.', 'PRODUCT_IMAGE_UPLOAD_NOT_FOUND')
-    }
-    if (upload.status === 'pending' && new Date(upload.expiresAt).getTime() <= Date.now()) {
-      throw new ApiError(410, 'The product image upload expired. Select the image again.', 'PRODUCT_IMAGE_UPLOAD_EXPIRED')
-    }
-    if (upload.status === 'attached' && Number(upload.medicineId) !== medicineId) {
-      throw new ApiError(409, 'This product image is already attached to another medicine.', 'PRODUCT_IMAGE_ALREADY_ATTACHED')
-    }
-    if (imageProvided && requestedImageUrl && requestedImageUrl !== upload.imageUrl) {
-      throw new ApiError(400, 'The uploaded product image reference does not match this upload.', 'PRODUCT_IMAGE_REFERENCE_INVALID')
-    }
-    return {
-      imageUrl: upload.imageUrl,
-      uploadId: upload.id,
-      shouldAttach: upload.status === 'pending',
-    }
-  }
-
-  if (imageProvided && !requestedImageUrl) {
-    return { imageUrl: null, uploadId: null, shouldAttach: false }
-  }
-
-  if (!imageProvided) {
-    return {
-      imageUrl: existingImageUrl || catalogueImageUrl || null,
-      uploadId: null,
-      shouldAttach: false,
-    }
-  }
-
-  if (requestedImageUrl && requestedImageUrl === existingImageUrl) {
-    return { imageUrl: existingImageUrl, uploadId: null, shouldAttach: false }
-  }
-  if (requestedImageUrl && requestedImageUrl === catalogueImageUrl &&
-      isValidProductImageUrl(catalogueImageUrl)) {
-    return { imageUrl: catalogueImageUrl, uploadId: null, shouldAttach: false }
-  }
-  if (requestedImageUrl) {
-    throw new ApiError(400, 'Use an image uploaded for this pharmacy or the approved catalogue image.', 'PRODUCT_IMAGE_REFERENCE_INVALID')
-  }
-  return { imageUrl: null, uploadId: null, shouldAttach: false }
-}
-
-async function attachOwnerMedicineImage(client, uploadId, pharmacyId, medicineId) {
-  if (!uploadId) return
-  const attached = await client.query(
-    `UPDATE product_image_uploads
-     SET status = 'attached', medicine_id = $3
-     WHERE id = $1 AND pharmacy_id = $2
-       AND (
-         (status = 'pending' AND expires_at > now())
-         OR (status = 'attached' AND medicine_id = $3)
-       )
-     RETURNING id`,
-    [uploadId, pharmacyId, medicineId],
-  )
-  if (!attached.rowCount) {
-    throw new ApiError(409, 'The product image upload is expired or already attached elsewhere.', 'PRODUCT_IMAGE_UPLOAD_UNAVAILABLE')
-  }
-}
-
 async function createOwnerMedicine(request, response, next) {
   const parsed = medicineInput(request.body)
   if (parsed.error) return response.status(400).json({ error: parsed.error })
@@ -4973,7 +4573,6 @@ async function createOwnerMedicine(request, response, next) {
     client = await pool.connect()
     await client.query('BEGIN')
     const item = parsed.value
-    let catalogueImageUrl = null
     if (item.catalogueProductId) {
       const catalogueProduct = await loadApprovedCatalogueProduct(client, item.catalogueProductId)
       if (!catalogueProduct) {
@@ -4994,15 +4593,9 @@ async function createOwnerMedicine(request, response, next) {
         manufacturer: catalogueProduct.manufacturer,
         prescriptionRequired: catalogueProduct.prescriptionRequired,
         category: catalogueProduct.category,
+        imageUrl: item.imageUrl || catalogueProduct.referenceImageUrl,
       })
-      catalogueImageUrl = catalogueProduct.referenceImageUrl
     }
-    const image = await resolveOwnerMedicineImage(client, {
-      body: request.body ?? {},
-      item,
-      pharmacyId: request.user.pharmacyId,
-      catalogueImageUrl,
-    })
     const duplicate = await findDuplicateOwnerMedicine(client, request.user.pharmacyId, item)
     if (duplicate) {
       await client.query('ROLLBACK')
@@ -5031,18 +4624,17 @@ async function createOwnerMedicine(request, response, next) {
         item.composition, item.barcode, item.strength, item.dosageForm, item.packQuantity,
         item.packUnit, category, item.pack, item.manufacturer, item.batchNumber, item.expiry,
         item.price, item.mrp, item.stock, item.reorderLevel, item.gstRate, item.hsnCode,
-        item.prescriptionRequired, item.description, image.imageUrl, item.isActive ?? true,
+        item.prescriptionRequired, item.description, item.imageUrl, item.isActive ?? true,
         item.catalogueProductId],
     )
     const id = inserted.rows[0].id
-    await attachOwnerMedicineImage(client, image.uploadId, request.user.pharmacyId, id)
     if (item.stock > 0) {
       const batchId = await createInventoryBatch(
         client,
         id,
         item,
         item.stock,
-        item.batchNumber || `OPENING-${id}`,
+        item.batchNumber,
       )
       await client.query(
         `INSERT INTO stock_movements
@@ -5083,8 +4675,7 @@ async function updateOwnerMedicine(request, response, next, includeInactive = fa
     await client.query('BEGIN')
     const existing = await client.query(
       `SELECT id, price::text AS price, is_active AS "isActive",
-         catalogue_product_id::int AS "catalogueProductId",
-         image_url AS "imageUrl" FROM medicines
+         catalogue_product_id::int AS "catalogueProductId" FROM medicines
        WHERE id = $1 AND pharmacy_id = $2${includeInactive ? '' : ' AND is_active'} FOR UPDATE`,
       [id, request.user.pharmacyId],
     )
@@ -5112,7 +4703,6 @@ async function updateOwnerMedicine(request, response, next, includeInactive = fa
       return response.status(400).json({ error: 'GST rate must be between 0 and 100.' })
     }
     const item = parsed.value
-    let catalogueImageUrl = null
     if (!Object.hasOwn(body, 'catalogueProductId')) {
       item.catalogueProductId = existing.rows[0].catalogueProductId
     }
@@ -5136,17 +4726,9 @@ async function updateOwnerMedicine(request, response, next, includeInactive = fa
         manufacturer: catalogueProduct.manufacturer,
         prescriptionRequired: catalogueProduct.prescriptionRequired,
         category: catalogueProduct.category,
+        imageUrl: item.imageUrl || catalogueProduct.referenceImageUrl,
       })
-      catalogueImageUrl = catalogueProduct.referenceImageUrl
     }
-    const image = await resolveOwnerMedicineImage(client, {
-      body,
-      item,
-      pharmacyId: request.user.pharmacyId,
-      existingImageUrl: existing.rows[0].imageUrl,
-      catalogueImageUrl,
-      medicineId: id,
-    })
     const duplicate = await findDuplicateOwnerMedicine(
       client,
       request.user.pharmacyId,
@@ -5182,11 +4764,10 @@ async function updateOwnerMedicine(request, response, next, includeInactive = fa
       [id, item.sku, item.name, item.brandName, item.genericName, item.composition, item.barcode,
         item.strength, item.dosageForm, item.packQuantity, item.packUnit, category, item.pack,
         item.manufacturer, item.price, item.mrp, item.reorderLevel ?? null, item.gstRate,
-        item.hsnCode, item.prescriptionRequired, item.description, image.imageUrl, item.isActive,
+        item.hsnCode, item.prescriptionRequired, item.description, item.imageUrl, item.isActive,
         request.user.pharmacyId,
         item.catalogueProductId],
     )
-    await attachOwnerMedicineImage(client, image.uploadId, request.user.pharmacyId, id)
     const priceChanged = Number(existing.rows[0].price) !== item.price
     const listingChanged = existing.rows[0].isActive !== (item.isActive ?? existing.rows[0].isActive)
     await client.query(
@@ -5351,7 +4932,7 @@ app.post('/api/me/prescriptions', requireCustomer, requireMalwareScanner, prescr
     }
     await scanUploadedBuffer(request.file.buffer)
 
-    const storageProvider = objectStorage?.provider === 's3' ? 's3' : 'local'
+    const storageProvider = objectStorage ? 's3' : 'local'
     const storageKey = storageProvider === 's3'
       ? `prescriptions/${[...pharmacyIds][0]}/${randomUUID()}.bin`
       : `${randomUUID()}.bin`
@@ -6792,7 +6373,7 @@ async function createOrderInvoice(client, orderId, pharmacyId) {
   const items = itemResult.rows.map((item) => {
     const snapshot = item.snapshot ?? {}
     const unitPriceCents = Math.round(item.unitPrice * 100)
-    const discountCents = Math.round(item.discountAmount * 100)
+    const discountCents = Math.round(Number(item.discountAmount ?? 0) * 100)
     const taxableCents = Math.max(0, unitPriceCents * item.quantity - discountCents)
     const taxCents = Math.round(item.taxAmount * 100)
     const storedRate = Number(snapshot.gstRate)
@@ -7303,10 +6884,16 @@ function posInvoiceRow(row) {
     invoiceNumber: row.invoiceNumber,
     currency: row.currency,
     subtotal: Number(row.subtotal),
+    discountAmount: Number(row.discountAmount),
+    discountCode: row.discountCode,
     taxAmount: Number(row.taxAmount),
+    deliveryFee: Number(row.deliveryFee),
     total: Number(row.total),
     taxBreakdown: row.taxBreakdown,
-    items: row.itemsSnapshot,
+    items: (row.itemsSnapshot ?? []).map((item) => ({
+      ...item,
+      discountAmount: Number(item.discountAmount ?? 0),
+    })),
     pharmacy: row.pharmacySnapshot,
     issuedAt: row.issuedAt,
   }
@@ -7317,8 +6904,10 @@ async function loadPosSale(client, orderId, pharmacyId) {
     client.query(`${orderSelect} WHERE o.id = $1 AND o.pharmacy_id = $2`, [orderId, pharmacyId]),
     client.query(
       `SELECT invoice_number AS "invoiceNumber", currency,
-         subtotal::float8 AS subtotal, tax_amount::float8 AS "taxAmount",
-         total::float8 AS total, tax_breakdown AS "taxBreakdown",
+         subtotal::float8 AS subtotal, discount_amount::float8 AS "discountAmount",
+         discount_code AS "discountCode", tax_amount::float8 AS "taxAmount",
+         delivery_fee::float8 AS "deliveryFee", total::float8 AS total,
+         tax_breakdown AS "taxBreakdown",
          items_snapshot AS "itemsSnapshot", pharmacy_snapshot AS "pharmacySnapshot",
          issued_at AS "issuedAt"
        FROM invoices WHERE order_id = $1 AND pharmacy_id = $2`,
@@ -7334,14 +6923,13 @@ async function loadPosSale(client, orderId, pharmacyId) {
 app.post('/api/owner/pos/sales', requireOwner, async (request, response, next) => {
   const items = request.body?.items
   const paymentMethod = request.body?.paymentMethod
-  const customerId = request.body?.customerId ?? null
+  const customerId = request.body?.customerId
   const paymentReference = typeof request.body?.paymentReference === 'string'
     ? request.body.paymentReference.trim()
     : ''
   const idempotencyKey = request.get('idempotency-key')?.trim() || ''
   if (
     Object.keys(request.body ?? {}).some((key) => !['items', 'paymentMethod', 'paymentReference', 'customerId'].includes(key)) ||
-    (customerId !== null && (!Number.isSafeInteger(customerId) || customerId < 1)) ||
     (request.body?.paymentReference !== undefined && typeof request.body.paymentReference !== 'string')
   ) {
     return response.status(400).json({ error: 'The POS sale includes unsupported fields.' })
@@ -7359,6 +6947,9 @@ app.post('/api/owner/pos/sales', requireOwner, async (request, response, next) =
   if (!['cash', 'upi', 'other'].includes(paymentMethod)) {
     return response.status(400).json({ error: 'Choose cash, UPI, or other payment.' })
   }
+  if (customerId !== undefined && (!Number.isSafeInteger(customerId) || customerId < 1)) {
+    return response.status(400).json({ error: 'Choose a valid customer for this POS sale.' })
+  }
   if (paymentReference.length > 120 || (paymentReference && paymentMethod === 'cash')) {
     return response.status(400).json({ error: 'Enter a payment reference up to 120 characters only for non-cash payments.' })
   }
@@ -7375,7 +6966,7 @@ app.post('/api/owner/pos/sales', requireOwner, async (request, response, next) =
     .sort((left, right) => left.medicineId - right.medicineId)
   const pharmacyId = request.user.pharmacyId
   const requestHash = createHash('sha256')
-    .update(JSON.stringify({ items: normalizedItems, paymentMethod, paymentReference, customerId }))
+    .update(JSON.stringify({ items: normalizedItems, paymentMethod, paymentReference, customerId: customerId ?? null }))
     .digest('hex')
   const methodLabel = paymentMethod === 'cash' ? 'Cash' : paymentMethod === 'upi' ? 'UPI' : 'Other'
   const paymentStatus = paymentMethod === 'cash' ? 'paid' : 'pending'
@@ -7390,6 +6981,25 @@ app.post('/api/owner/pos/sales', requireOwner, async (request, response, next) =
       [pharmacyId],
     )
     if (!pharmacy.rowCount) throw new ApiError(403, 'Only an approved pharmacy can create POS sales.', 'PHARMACY_NOT_APPROVED')
+
+    let associatedCustomerId = null
+    if (customerId !== undefined) {
+      const customer = await client.query(
+        `SELECT c.id::int AS id
+         FROM customers c
+         JOIN sales_orders o
+           ON o.customer_id = c.id AND o.pharmacy_id = $2 AND o.status = 'delivered'
+         JOIN pharmacy_customer_preferences pref
+           ON pref.customer_id = c.id AND pref.pharmacy_id = $2
+         WHERE c.id = $1 AND pref.pos_association_consent
+         LIMIT 1`,
+        [customerId, pharmacyId],
+      )
+      if (!customer.rowCount) {
+        throw new ApiError(404, 'The customer is not eligible for POS association with this pharmacy.', 'POS_CUSTOMER_NOT_FOUND')
+      }
+      associatedCustomerId = customer.rows[0].id
+    }
 
     const claim = await client.query(
       `INSERT INTO pos_sale_idempotency_keys (pharmacy_id, idempotency_key, request_hash)
@@ -7413,30 +7023,6 @@ app.post('/api/owner/pos/sales', requireOwner, async (request, response, next) =
       const replay = await loadPosSale(client, previous.rows[0].orderId, pharmacyId)
       await client.query('COMMIT')
       return response.status(200).json({ ...replay, idempotentReplay: true })
-    }
-
-    let associatedCustomer = null
-    if (customerId !== null) {
-      const customerResult = await client.query(
-        `SELECT c.id::int AS id, u.full_name AS "fullName", u.phone, u.email
-         FROM customers c
-         JOIN user_accounts u ON u.id = c.user_account_id AND u.role = 'customer'
-         JOIN pharmacy_customer_preferences pref
-           ON pref.customer_id = c.id AND pref.pharmacy_id = $2
-         WHERE c.id = $1 AND pref.pos_association_consent
-           AND EXISTS (
-             SELECT 1 FROM sales_orders prior_order
-             WHERE prior_order.customer_id = c.id AND prior_order.pharmacy_id = $2
-               AND prior_order.status = 'delivered'
-           )
-         LIMIT 1
-         FOR SHARE OF pref`,
-        [customerId, pharmacyId],
-      )
-      if (!customerResult.rowCount) {
-        throw new ApiError(404, 'Customer association was not authorized for this pharmacy.', 'POS_CUSTOMER_NOT_FOUND')
-      }
-      associatedCustomer = customerResult.rows[0]
     }
 
     const medicineIds = normalizedItems.map((item) => item.medicineId)
@@ -7554,7 +7140,7 @@ app.post('/api/owner/pos/sales', requireOwner, async (request, response, next) =
           subtotal, tax_amount, total, fulfillment_method, delivery_address)
        VALUES ($1, $2, $3, 'delivered', 'POS', $4, $5, $6, $7, $8, 'pickup', 'Walk-in sale')
        RETURNING id::int AS id`,
-      [orderNumber, associatedCustomer?.id ?? null, pharmacyId, methodLabel, paymentStatus,
+      [orderNumber, associatedCustomerId, pharmacyId, methodLabel, paymentStatus,
         subtotalCents / 100, taxCents / 100, totalCents / 100],
     )
     const orderId = created.rows[0].id
@@ -7620,6 +7206,7 @@ app.post('/api/owner/pos/sales', requireOwner, async (request, response, next) =
         packUnit: line.baseUnitName,
         baseUnitQuantity: line.baseUnitQuantity,
         unitPrice: line.unitPriceCents / 100,
+        discountAmount: 0,
         taxableAmount: line.lineSubtotalCents / 100,
         gstRate: Number(medicine.gstRate),
         taxAmount: line.taxCents / 100,
@@ -7637,8 +7224,8 @@ app.post('/api/owner/pos/sales', requireOwner, async (request, response, next) =
     await client.query(
       `INSERT INTO invoices
          (order_id, pharmacy_id, invoice_number, subtotal, tax_amount, total,
-          tax_breakdown, items_snapshot, pharmacy_snapshot, customer_snapshot)
-       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb)`,
+          tax_breakdown, items_snapshot, pharmacy_snapshot)
+       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9::jsonb)`,
       [orderId, pharmacyId, invoiceNumber, subtotalCents / 100, taxCents / 100,
         totalCents / 100,
         JSON.stringify([...taxGroups.values()].map((group) => ({
@@ -7647,10 +7234,7 @@ app.post('/api/owner/pos/sales', requireOwner, async (request, response, next) =
           taxAmount: group.taxAmountCents / 100,
         }))),
         JSON.stringify(invoiceItems),
-        JSON.stringify(pharmacy.rows[0]),
-        JSON.stringify(associatedCustomer
-          ? { name: associatedCustomer.fullName, phone: associatedCustomer.phone, email: associatedCustomer.email }
-          : { name: 'Walk-in' })],
+        JSON.stringify(pharmacy.rows[0])],
     )
     await client.query(
       `INSERT INTO order_status_events (order_id, status, actor_user_id, actor_role, actor_name, note)
@@ -8368,8 +7952,10 @@ app.get('/api/owner/pos/sales/:id/invoice', requireOwner, async (request, respon
   try {
     const result = await pool.query(
       `SELECT invoice_number AS "invoiceNumber", currency,
-         subtotal::float8 AS subtotal, tax_amount::float8 AS "taxAmount",
-         total::float8 AS total, tax_breakdown AS "taxBreakdown",
+         subtotal::float8 AS subtotal, discount_amount::float8 AS "discountAmount",
+         discount_code AS "discountCode", tax_amount::float8 AS "taxAmount",
+         delivery_fee::float8 AS "deliveryFee", total::float8 AS total,
+         tax_breakdown AS "taxBreakdown",
          items_snapshot AS items, pharmacy_snapshot AS pharmacy,
          issued_at AS "issuedAt"
        FROM invoices
@@ -8378,7 +7964,13 @@ app.get('/api/owner/pos/sales/:id/invoice', requireOwner, async (request, respon
     )
     if (!result.rowCount) return response.status(404).json({ error: 'Invoice was not found for this pharmacy.' })
     response.set('Cache-Control', 'no-store')
-    response.json(result.rows[0])
+    response.json({
+      ...result.rows[0],
+      items: (result.rows[0].items ?? []).map((item) => ({
+        ...item,
+        discountAmount: Number(item.discountAmount ?? 0),
+      })),
+    })
   } catch (error) {
     next(error)
   }
@@ -9476,9 +9068,6 @@ app.post('/api/owner/returns/:id/decision', requireOwner, async (request, respon
           `SELECT a.order_item_id::int AS "orderItemId", a.inventory_batch_id::int AS "batchId",
              a.quantity, b.medicine_id::int AS "medicineId", b.expiry_date::text AS "expiryDate",
              b.quantity_remaining AS "quantityRemaining", b.quantity_blocked AS "quantityBlocked",
-             b.quantity_damaged AS "quantityDamaged",
-             b.quantity_quarantined AS "quantityQuarantined",
-             b.quantity_other_blocked AS "quantityOtherBlocked",
              (b.expiry_date IS NULL OR b.expiry_date >= ${inventoryTodayExpression}) AS "isCurrentlyValid"
            FROM order_item_batch_allocations a
            JOIN inventory_batches b ON b.id = a.inventory_batch_id
@@ -9523,17 +9112,10 @@ app.post('/api/owner/returns/:id/decision', requireOwner, async (request, respon
             return response.status(400).json({ error: 'Expired batches cannot receive sellable returns.' })
           }
           const blockedIncrease = decisionItem.restockSellable ? 0 : quantity
-          const blockedCondition = decisionItem.restockSellable ? null
-            : decisionItem.disposition === 'damaged' ? 'damaged'
-              : decisionItem.disposition === 'quarantine' ? 'quarantined'
-                : decisionItem.disposition === 'non_returnable' ? 'other' : 'unclassified'
           const updatedBatch = await client.query(
             `UPDATE inventory_batches
              SET quantity_remaining = quantity_remaining + $2,
-                 quantity_blocked = quantity_blocked + $3,
-                 quantity_damaged = quantity_damaged + CASE WHEN $4 = 'damaged' THEN $2 ELSE 0 END,
-                 quantity_quarantined = quantity_quarantined + CASE WHEN $4 = 'quarantined' THEN $2 ELSE 0 END,
-                 quantity_other_blocked = quantity_other_blocked + CASE WHEN $4 = 'other' THEN $2 ELSE 0 END
+                 quantity_blocked = quantity_blocked + $3
              WHERE id = $1
                AND quantity_remaining <= 2147483647 - $2
                AND quantity_blocked <= 2147483647 - $3
@@ -9541,7 +9123,7 @@ app.post('/api/owner/returns/:id/decision', requireOwner, async (request, respon
                CASE WHEN expiry_date IS NOT NULL AND expiry_date < ${inventoryTodayExpression}
                  THEN 0 ELSE (quantity_remaining - quantity_blocked)::int
                END AS "newSellableQuantity"`,
-            [allocation.batchId, quantity, blockedIncrease, blockedCondition],
+            [allocation.batchId, quantity, blockedIncrease],
           )
           if (!updatedBatch.rowCount) throw new ApiError(409, 'Returned stock exceeds the supported batch quantity.', 'INVENTORY_LIMIT')
           await client.query(
@@ -9672,6 +9254,112 @@ async function getOwnerLowStock(pharmacyId) {
   }
 }
 
+async function getOwnerInventorySummary(pharmacyId) {
+  const result = await pool.query(
+    `WITH reserved_by_medicine AS (
+       SELECT i.medicine_id, SUM(i.quantity)::int AS quantity
+       FROM sales_order_items i
+       JOIN sales_orders o ON o.id = i.order_id
+       JOIN medicines m ON m.id = i.medicine_id
+       WHERE o.pharmacy_id = $1 AND m.pharmacy_id = $1
+         AND o.status IN ('pending', 'accepted', 'preparing', 'ready', 'out_for_delivery')
+       GROUP BY i.medicine_id
+     ),
+     reserved_by_batch AS (
+       SELECT a.inventory_batch_id, SUM(a.quantity)::int AS quantity
+       FROM order_item_batch_allocations a
+       JOIN sales_order_items i ON i.id = a.order_item_id
+       JOIN sales_orders o ON o.id = i.order_id
+       JOIN inventory_batches ib ON ib.id = a.inventory_batch_id
+       JOIN medicines m ON m.id = ib.medicine_id
+       WHERE o.pharmacy_id = $1 AND m.pharmacy_id = $1
+         AND o.status IN ('pending', 'accepted', 'preparing', 'ready', 'out_for_delivery')
+       GROUP BY a.inventory_batch_id
+     ),
+     medicine_inventory AS (
+       SELECT m.id, m.is_active, m.price, m.reorder_level, m.stock, m.expiry_date,
+         ${availableStockExpression}::int AS sellable_stock,
+         COALESCE(rbm.quantity, 0)::int AS reserved_stock,
+         CASE WHEN batch_state.batch_count > 0
+           THEN (COALESCE(batch_state.physical_stock, 0) + COALESCE(rbm.quantity, 0))::int
+           ELSE (m.stock + COALESCE(rbm.quantity, 0))::int
+         END AS physical_stock,
+         batch_state.batch_count
+       FROM medicines m
+       LEFT JOIN reserved_by_medicine rbm ON rbm.medicine_id = m.id
+       LEFT JOIN LATERAL (
+         SELECT COUNT(*)::int AS batch_count, COALESCE(SUM(ib.quantity_remaining), 0)::int AS physical_stock
+         FROM inventory_batches ib
+         WHERE ib.medicine_id = m.id
+       ) batch_state ON true
+       WHERE m.pharmacy_id = $1
+     ),
+     batch_summary AS (
+       SELECT
+         COALESCE(SUM(ib.purchase_price * (ib.quantity_remaining + COALESCE(rbb.quantity, 0)))
+           FILTER (WHERE ib.purchase_cost_known), 0)::float8 AS "inventoryPurchaseValueKnown",
+         COALESCE(SUM(ib.quantity_remaining + COALESCE(rbb.quantity, 0))
+           FILTER (WHERE ib.quantity_remaining + COALESCE(rbb.quantity, 0) > 0
+             AND NOT ib.purchase_cost_known), 0)::int AS "unitsWithoutKnownPurchaseCost",
+         COUNT(*) FILTER (
+           WHERE ib.quantity_remaining + COALESCE(rbb.quantity, 0) > 0
+             AND ib.expiry_date >= ${inventoryTodayExpression}
+             AND ib.expiry_date <= ${inventoryTodayExpression} + 30
+         )::int AS "expiringBatches30Days",
+         COUNT(DISTINCT ib.medicine_id) FILTER (
+           WHERE ib.quantity_remaining + COALESCE(rbb.quantity, 0) > 0
+             AND ib.expiry_date >= ${inventoryTodayExpression}
+             AND ib.expiry_date <= ${inventoryTodayExpression} + 30
+         )::int AS "expiringBatchMedicines",
+         COUNT(DISTINCT ib.medicine_id) FILTER (
+           WHERE ib.quantity_remaining + COALESCE(rbb.quantity, 0) > 0
+             AND ib.expiry_date < ${inventoryTodayExpression}
+         )::int AS "expiredBatchMedicines",
+         COALESCE(SUM(ib.quantity_remaining + COALESCE(rbb.quantity, 0))
+           FILTER (WHERE ib.quantity_remaining + COALESCE(rbb.quantity, 0) > 0
+             AND ib.expiry_date < ${inventoryTodayExpression}), 0)::int AS "expiredBatchUnits"
+       FROM inventory_batches ib
+       JOIN medicines m ON m.id = ib.medicine_id
+       LEFT JOIN reserved_by_batch rbb ON rbb.inventory_batch_id = ib.id
+       WHERE m.pharmacy_id = $1
+     )
+     SELECT
+       COUNT(id)::int AS "totalMedicines",
+       COUNT(*) FILTER (WHERE is_active)::int AS "activeMedicines",
+       COALESCE(SUM(physical_stock), 0)::int AS "physicalStock",
+       COALESCE(SUM(reserved_stock), 0)::int AS "reservedStock",
+       COALESCE(SUM(sellable_stock) FILTER (WHERE is_active), 0)::int AS "sellableUnits",
+       COUNT(*) FILTER (WHERE is_active AND sellable_stock > 0
+       AND sellable_stock <= reorder_level)::int AS "lowStock",
+       COUNT(*) FILTER (WHERE is_active AND sellable_stock = 0)::int AS "outOfStock",
+       COUNT(*) FILTER (WHERE batch_count = 0 AND stock + reserved_stock > 0
+         AND expiry_date >= ${inventoryTodayExpression}
+         AND expiry_date <= ${inventoryTodayExpression} + 30)::int
+         + batch_summary."expiringBatchMedicines" AS "expiringMedicines",
+       COUNT(*) FILTER (WHERE batch_count = 0 AND stock + reserved_stock > 0
+         AND expiry_date < ${inventoryTodayExpression})::int
+         + batch_summary."expiredBatchMedicines" AS "expiredMedicines",
+       COALESCE(SUM(price * sellable_stock) FILTER (WHERE is_active), 0)::float8 AS "potentialSalesValue",
+       batch_summary."expiredBatchUnits" + COALESCE(SUM(stock + reserved_stock)
+       FILTER (WHERE batch_count = 0 AND stock + reserved_stock > 0
+           AND expiry_date < ${inventoryTodayExpression}), 0)::int AS "expiredUnits",
+       batch_summary."inventoryPurchaseValueKnown",
+       batch_summary."unitsWithoutKnownPurchaseCost" + COALESCE(SUM(stock + reserved_stock)
+       FILTER (WHERE batch_count = 0), 0)::int AS "unitsWithoutKnownPurchaseCost",
+       batch_summary."expiringBatches30Days"
+     FROM batch_summary
+     LEFT JOIN medicine_inventory ON true
+     GROUP BY batch_summary."expiringBatches30Days",
+       batch_summary."expiringBatchMedicines",
+       batch_summary."expiredBatchMedicines",
+       batch_summary."expiredBatchUnits",
+       batch_summary."inventoryPurchaseValueKnown",
+       batch_summary."unitsWithoutKnownPurchaseCost"`,
+    [pharmacyId],
+  )
+  return result.rows[0]
+}
+
 async function getOwnerExpiryData(pharmacyId) {
   const [summary, batches] = await Promise.all([
     pool.query(
@@ -9735,37 +9423,7 @@ async function getOwnerUnsellableBatches(pharmacyId) {
            ib.expiry_date IS NOT NULL AND ib.expiry_date < ${inventoryTodayExpression}
          ) THEN ib.quantity_remaining::int
          ELSE ib.quantity_blocked::int
-       END AS "unsellableQuantity",
-       CASE
-         WHEN ib.expiry_date IS NOT NULL AND ib.expiry_date < ${inventoryTodayExpression} THEN 'expired'
-         WHEN NOT m.is_active THEN 'inactive'
-         WHEN (CASE WHEN ib.quantity_damaged > 0 THEN 1 ELSE 0 END +
-           CASE WHEN ib.quantity_quarantined > 0 THEN 1 ELSE 0 END +
-           CASE WHEN ib.quantity_expired > 0 THEN 1 ELSE 0 END +
-           CASE WHEN ib.quantity_other_blocked > 0 THEN 1 ELSE 0 END +
-           CASE WHEN ib.quantity_blocked > ib.quantity_damaged + ib.quantity_quarantined +
-             ib.quantity_expired + ib.quantity_other_blocked THEN 1 ELSE 0 END) > 1
-           THEN 'mixed'
-         WHEN ib.quantity_damaged > 0 THEN 'damaged'
-         WHEN ib.quantity_quarantined > 0 THEN 'quarantined'
-         WHEN ib.quantity_expired > 0 THEN 'expired'
-         WHEN ib.quantity_other_blocked > 0 THEN 'other'
-         ELSE 'unclassified'
-       END AS condition,
-       CASE
-         WHEN ib.expiry_date IS NOT NULL AND ib.expiry_date < ${inventoryTodayExpression}
-           THEN json_build_object(
-             'sellable', 0, 'damaged', 0, 'quarantined', 0, 'expired', ib.quantity_remaining,
-             'other', 0, 'unclassified', 0)
-         ELSE json_build_object(
-             'sellable', GREATEST(ib.quantity_remaining - ib.quantity_blocked, 0),
-             'damaged', ib.quantity_damaged,
-             'quarantined', ib.quantity_quarantined,
-             'expired', ib.quantity_expired,
-             'other', ib.quantity_other_blocked,
-             'unclassified', ib.quantity_blocked - ib.quantity_damaged -
-               ib.quantity_quarantined - ib.quantity_expired - ib.quantity_other_blocked)
-       END AS "conditionQuantities"
+       END AS "unsellableQuantity"
      FROM inventory_batches ib
      JOIN medicines m ON m.id = ib.medicine_id
      WHERE m.pharmacy_id = $1
@@ -9790,6 +9448,15 @@ async function getOwnerUnsellableBatches(pharmacyId) {
 app.get('/api/owner/low-stock', requireOwner, async (request, response, next) => {
   try {
     response.json(await getOwnerLowStock(request.user.pharmacyId))
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.get('/api/owner/inventory/summary', requireOwner, async (request, response, next) => {
+  try {
+    response.set('Cache-Control', 'no-store')
+    response.json(await getOwnerInventorySummary(request.user.pharmacyId))
   } catch (error) {
     next(error)
   }
@@ -10054,7 +9721,7 @@ async function startNotificationListener() {
     client.on('notification', ({ channel, payload }) => {
       if (channel === 'pharma_plus_notifications') publishNotificationChange(payload)
     })
-    client.once('error', handleDisconnect)
+    client.on('error', handleDisconnect)
     client.once('end', () => handleDisconnect())
   } catch (error) {
     if (client && notificationListenerClient !== client) client.release(true)
@@ -12093,16 +11760,6 @@ try {
       60 * 60 * 1000,
     )
     retentionTimer.unref()
-    if (objectStorage) {
-      void cleanupExpiredProductImageUploads(pool, objectStorage)
-        .catch((error) => logBackgroundFailure('product_image_cleanup', error))
-      const productImageCleanupTimer = setInterval(
-        () => void cleanupExpiredProductImageUploads(pool, objectStorage)
-          .catch((error) => logBackgroundFailure('product_image_cleanup', error)),
-        60 * 60 * 1000,
-      )
-      productImageCleanupTimer.unref()
-    }
     logTestStartup('preparing delivery codes')
     await prepareDeliveryCodes()
     logTestStartup('delivery-code preparation complete')

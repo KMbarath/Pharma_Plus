@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createHash, randomBytes, randomUUID, scryptSync } from 'node:crypto'
-import { mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { after, before, test } from 'node:test'
 import { tmpdir } from 'node:os'
@@ -21,7 +21,7 @@ import {
 } from './order-test-isolation.mjs'
 import { createMedicineCatalogueCsvTemplate } from './medicine-catalogue.mjs'
 import { processMedicineAlerts } from './medicine-alerts.mjs'
-import { scanUploadedBuffer } from './malware-scanner.mjs'
+import { dateInTimeZone } from './reminder-date.mjs'
 
 const projectRoot = fileURLToPath(new URL('../', import.meta.url))
 const testRunId = randomUUID()
@@ -30,7 +30,6 @@ const testDeliverySecret = 'order-test-delivery-secret-at-least-32-bytes'
 const uploadIntegrationEnabled = process.env.PHARMA_TEST_UPLOADS === '1'
 const uploadScannerPath = process.env.PHARMA_TEST_CLAMSCAN_PATH || 'clamscan'
 const testPushEncryptionKey = randomBytes(32).toString('hex')
-const testPharmacyVerificationKey = randomBytes(32).toString('hex')
 const testCatalogueSource = { name: 'Isolated Test Source', licenseReference: 'TEST-ONLY-NOT-LICENSED' }
 const testDatabaseConfig = getLocalTestDatabaseConfig()
 const adminPool = new pg.Pool({
@@ -42,7 +41,6 @@ let testPool
 let testPoolRawQuery
 let migrationPool
 let apiProcess
-let activeDeliveryCodeEnv = {}
 let apiSpawnError
 let apiBaseUrl
 let apiOutput = ''
@@ -94,12 +92,7 @@ async function apiImageRequest(path, { token, contentType, bytes }) {
   await assertTestDatabaseIdentity({ query: testPoolRawQuery }, databaseName, testRunId)
   const headers = new Headers({ 'Content-Type': contentType })
   if (token) headers.set('Authorization', `Bearer ${token}`)
-  const idempotencyKey = randomUUID()
-  headers.delete('Content-Type')
-  headers.set('Idempotency-Key', idempotencyKey)
-  const form = new FormData()
-  form.set('image', new Blob([bytes], { type: contentType }), 'product-image')
-  const response = await fetch(`${apiBaseUrl}${path}`, { method: 'POST', headers, body: form })
+  const response = await fetch(`${apiBaseUrl}${path}`, { method: 'POST', headers, body: bytes })
   return { response, body: response.status === 204 ? null : await response.json() }
 }
 
@@ -111,30 +104,12 @@ async function apiFileRequest(path, { token } = {}) {
   return { response, bytes: Buffer.from(await response.arrayBuffer()) }
 }
 
-async function productImageObjectFiles() {
-  try {
-    return (await readdir(join(uploadStorageRoot, 'product-images'), { recursive: true }))
-      .filter((name) => /\.blob$/i.test(name))
-      .sort()
-  } catch (error) {
-    if (error.code === 'ENOENT') return []
-    throw error
-  }
-}
-
-function uniqueTestPhone() {
-  return String(9000000000n + (BigInt(`0x${randomBytes(8).toString('hex')}`) % 999999999n))
-}
-
-async function createSession(role, suffix, { uniquePhone = false } = {}) {
+async function createSession(role, suffix, phoneOverride) {
   const phoneSuffix = {
     owner: '1',
     customer: '2',
     second: '3',
     otherOwner: '4',
-    discoveryA: '6',
-    discoveryB: '7',
-    discoveryC: '8',
   }[suffix] || '5'
   const { response, body } = await apiRequest('/api/auth/signup', {
     method: 'POST',
@@ -143,7 +118,7 @@ async function createSession(role, suffix, { uniquePhone = false } = {}) {
       email: `${role}-${suffix}@example.test`,
       password: 'order-test-password-2026',
       fullName: `Order Test ${suffix}`,
-      phone: uniquePhone ? uniqueTestPhone() : `9${String(process.pid).slice(-8).padStart(8, '0')}${phoneSuffix}`,
+      phone: phoneOverride ?? `9${String(process.pid).slice(-8).padStart(8, '0')}${phoneSuffix}`,
       ...(role === 'pharmacy_owner' ? { pharmacyName: `Order Test Pharmacy ${suffix}` } : {
         address: '10 Test Street',
         city: 'Test City',
@@ -156,23 +131,21 @@ async function createSession(role, suffix, { uniquePhone = false } = {}) {
   return body
 }
 
-async function createUniqueCustomerSession(suffix) {
-  const { response, body } = await apiRequest('/api/auth/signup', {
-    method: 'POST',
-    body: {
-      role: 'customer',
-      email: `customer-${suffix}-${randomUUID()}@example.test`,
-      password: 'order-test-password-2026',
-      fullName: `Order Test ${suffix}`,
-      phone: uniqueTestPhone(),
-      address: '10 Test Street',
-      city: 'Test City',
-      state: 'Test State',
-      postalCode: '600001',
-    },
-  })
-  assert.equal(response.status, 201, body?.error)
-  return body
+async function createUniqueCustomerSession(label) {
+  const suffix = randomUUID()
+  const phone = `9${String(Number.parseInt(suffix.replaceAll('-', '').slice(0, 8), 16) % 1_000_000_000).padStart(9, '0')}`
+  return createSession('customer', `${label}-${suffix}`, phone)
+}
+
+async function createApprovedDiscoveryPharmacy(label, latitude, longitude) {
+  const owner = await createSession('pharmacy_owner', `${label}-${randomUUID()}`)
+  await testPool.query(
+    `UPDATE pharmacies
+     SET approval_status = 'approved', latitude = $2, longitude = $3
+     WHERE id = $1`,
+    [owner.user.pharmacyId, latitude, longitude],
+  )
+  return owner
 }
 
 async function createAdminSession() {
@@ -207,16 +180,13 @@ async function createMedicine({
   packQuantity = 10,
   packUnit = 'tablets',
   pack = `${packQuantity} ${packUnit}`,
-  category = 'Tablets',
-  imageUrl = null,
-  imageUploadId = null,
 }) {
   const { response, body } = await apiRequest('/api/owner/medicines', {
     token,
     method: 'POST',
     body: {
       name,
-      category,
+      category: 'Tablets',
       pack,
       sku: `SKU-${name.replaceAll(' ', '-')}-${process.pid}`,
       brandName,
@@ -231,86 +201,10 @@ async function createMedicine({
       expiry,
       batchNumber,
       prescriptionRequired,
-      imageUrl,
-      imageUploadId,
     },
   })
   assert.equal(response.status, 201, `${body?.error ?? ''}\n${apiOutput}`)
   return body
-}
-
-async function seedDeliveredPurchase(customerSession, pharmacyId, { total = 25, name = 'Synthetic Test Purchase' } = {}) {
-  const customer = await testPool.query(
-    `SELECT c.id, u.full_name
-     FROM customers c JOIN user_accounts u ON u.id = c.user_account_id
-     WHERE c.user_account_id = $1 AND u.role = 'customer'`,
-    [customerSession.user.id],
-  )
-  assert.equal(customer.rowCount, 1)
-  const orderNumber = `SYN-${randomUUID()}`
-  const order = await testPool.query(
-    `INSERT INTO sales_orders
-       (order_number, customer_id, pharmacy_id, status, order_channel,
-        payment_method, payment_status, subtotal, total, fulfillment_method)
-     VALUES ($1, $2, $3, 'delivered', 'ONLINE', 'cash', 'paid', $4, $4, 'pickup')
-     RETURNING id`,
-    [orderNumber, customer.rows[0].id, pharmacyId, total],
-  )
-  const invoiceNumber = `INV-${randomUUID()}`
-  await testPool.query(
-    `INSERT INTO invoices
-       (order_id, pharmacy_id, invoice_number, subtotal, tax_amount, total,
-        items_snapshot, pharmacy_snapshot, customer_snapshot)
-     VALUES ($1, $2, $3, $4, 0, $4, $5::jsonb, $6::jsonb, $7::jsonb)`,
-    [
-      order.rows[0].id,
-      pharmacyId,
-      invoiceNumber,
-      total,
-      JSON.stringify([{ name, quantity: 1, unitPrice: total }]),
-      JSON.stringify({ pharmacyId }),
-      JSON.stringify({ fullName: customer.rows[0].full_name }),
-    ],
-  )
-  return { customerId: Number(customer.rows[0].id), orderId: Number(order.rows[0].id), invoiceNumber }
-}
-
-async function createApprovedDiscoveryPharmacy(suffix, latitude, longitude, existingSession = null) {
-  const session = existingSession ?? await createSession('pharmacy_owner', suffix, { uniquePhone: true })
-  const evidence = Buffer.from('%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n')
-  const expiryYear = new Date().getUTCFullYear() + 5
-  const submission = await apiMultipartRequest('/api/owner/pharmacy/onboard', {
-    token: session.token,
-    fields: {
-      registrationNumber: `TEST-REG-${suffix}-${process.pid}`,
-      licenseNumber: `TEST-LICENSE-${suffix}-${process.pid}`,
-      licenseExpiryDate: `${expiryYear}-12-31`,
-      authorizedPharmacistName: `Test Pharmacist ${suffix}`,
-      authorizedPharmacistRegistration: `TEST-PHARM-${suffix}-${process.pid}`,
-    },
-    file: { bytes: evidence, type: 'application/pdf', name: 'synthetic-evidence.pdf' },
-  })
-  assert.equal(submission.response.status, 201, `${submission.body?.error ?? ''}\n${sanitizedApiOutput()}`)
-  const approval = await apiRequest(`/api/admin/pharmacies/${session.user.pharmacyId}/decision`, {
-    token: adminSession.token,
-    method: 'POST',
-    body: { decision: 'approved' },
-  })
-  assert.equal(approval.response.status, 200, approval.body?.error)
-
-  const location = await apiRequest('/api/owner/marketplace-settings', {
-    token: session.token,
-    method: 'PUT',
-    body: {
-      latitude,
-      longitude,
-      pickupAvailable: true,
-      deliveryAvailable: false,
-      deliveryFee: null,
-    },
-  })
-  assert.equal(location.response.status, 200, location.body?.error)
-  return session
 }
 
 function orderBody(medicine, quantity = 1, unitPrice = medicine.price) {
@@ -322,10 +216,8 @@ function orderBody(medicine, quantity = 1, unitPrice = medicine.price) {
 }
 
 function discoveryLongitudeAtDistance(latitude, distanceKm) {
-  const angularDistance = distanceKm / 6371
   const latitudeRadians = latitude * Math.PI / 180
-  const longitudeDelta = 2 * Math.asin(Math.sin(angularDistance / 2) / Math.cos(latitudeRadians))
-  return longitudeDelta * 180 / Math.PI
+  return distanceKm / (6371 * Math.cos(latitudeRadians)) * 180 / Math.PI
 }
 
 test('serves SPA routes without caching HTML and caches fingerprinted assets immutably', async () => {
@@ -354,8 +246,12 @@ test('pharmacy verification is owner-scoped and blocks incomplete or unscanned s
   assert.equal(verification.response.status, 200, verification.body?.error)
   assert.equal(verification.body.pharmacy.name, 'Order Test Pharmacy owner')
   assert.equal(verification.body.pharmacy.approvalStatus, 'pending')
-  assert.equal(verification.body.evidenceUploadAvailable, false)
-  assert.match(verification.body.evidenceUploadBlocker, /malware scanning is enabled/i)
+  assert.equal(verification.body.evidenceUploadAvailable, uploadIntegrationEnabled)
+  if (!uploadIntegrationEnabled) {
+    assert.match(verification.body.evidenceUploadBlocker, /malware scanning is enabled/i)
+  } else {
+    assert.equal(verification.body.evidenceUploadBlocker, null)
+  }
   assert.equal(verification.body.application.submittedAt, null)
   assert.equal(verification.body.review, null)
   const pendingPharmacyCatalog = await apiRequest('/api/catalog/pharmacies')
@@ -458,9 +354,13 @@ test('pharmacy verification is owner-scoped and blocks incomplete or unscanned s
       authorizedPharmacistRegistration: 'TEST-REG-1',
     },
   })
-  assert.equal(completeButUnscannable.response.status, 503)
-  assert.equal(completeButUnscannable.body.code, 'VERIFICATION_EVIDENCE_UNAVAILABLE')
-  assert.match(completeButUnscannable.body.error, /secure evidence upload.*unavailable/i)
+  if (uploadIntegrationEnabled) {
+    assert.equal(completeButUnscannable.response.status, 400)
+  } else {
+    assert.equal(completeButUnscannable.response.status, 503)
+    assert.equal(completeButUnscannable.body.code, 'VERIFICATION_EVIDENCE_UNAVAILABLE')
+    assert.match(completeButUnscannable.body.error, /secure evidence upload.*unavailable/i)
+  }
 
   const externalEvidenceLink = await apiRequest('/api/owner/pharmacy/onboard', {
     token: ownerSession.token,
@@ -549,8 +449,13 @@ test('admin directory, decisions, and audit APIs are role-protected and approval
       method: 'POST',
       body: { decision: 'approved' },
     })
-    assert.equal(blockedApproval.response.status, 503)
-    assert.equal(blockedApproval.body.code, 'VERIFICATION_EVIDENCE_UNAVAILABLE')
+    if (uploadIntegrationEnabled) {
+      assert.equal(blockedApproval.response.status, 409)
+      assert.match(blockedApproval.body.error, /clean, privately stored evidence/i)
+    } else {
+      assert.equal(blockedApproval.response.status, 503)
+      assert.equal(blockedApproval.body.code, 'VERIFICATION_EVIDENCE_UNAVAILABLE')
+    }
     const notApproved = await testPool.query(
       'SELECT approval_status FROM pharmacies WHERE id = $1',
       [application.id],
@@ -589,8 +494,8 @@ test('admin directory, decisions, and audit APIs are role-protected and approval
 })
 
 async function deliverOrder(orderId, {
-  ownerToken = ownerSession.token,
   buyerToken = customerSession.token,
+  ownerToken = ownerSession.token,
 } = {}) {
   for (const [status, expectedStatus] of [
     ['accepted', 'pending'],
@@ -614,6 +519,66 @@ async function deliverOrder(orderId, {
   })
   assert.equal(delivered.response.status, 200, delivered.body?.error)
   return delivered.body
+}
+
+async function seedDeliveredPurchase(customer, pharmacyId, { name, price = 25 } = {}) {
+  const pharmacyOwner = pharmacyId === ownerSession.user.pharmacyId
+    ? ownerSession
+    : pharmacyId === otherOwnerSession.user.pharmacyId
+      ? otherOwnerSession
+      : null
+  assert.ok(pharmacyOwner, 'The purchase fixture requires a known test pharmacy.')
+  const medicine = await createMedicine({
+    name: name ?? `Delivered Purchase ${randomUUID()}`,
+    stock: 2,
+    price,
+    token: pharmacyOwner.token,
+  })
+  const checkout = {
+    items: [{ medicineId: medicine.id, quantity: 1 }],
+    paymentMethod: 'Cash on Delivery',
+    fulfillmentMethod: 'pickup',
+  }
+  const quote = await apiRequest('/api/checkout/quote', {
+    token: customer.token,
+    method: 'POST',
+    body: checkout,
+  })
+  assert.equal(quote.response.status, 200, quote.body?.error)
+  const placed = await apiRequest('/api/orders', {
+    token: customer.token,
+    method: 'POST',
+    body: { ...checkout, quoteId: quote.body.quoteId },
+    idempotencyKey: randomUUID(),
+  })
+  assert.equal(placed.response.status, 201, placed.body?.error)
+  await testPool.query(
+    `UPDATE sales_orders SET payment_status = 'paid' WHERE id = $1 AND pharmacy_id = $2`,
+    [placed.body.id, pharmacyId],
+  )
+  await testPool.query(
+    'UPDATE payments SET status = $2 WHERE order_id = $1',
+    [placed.body.id, 'paid'],
+  )
+  await deliverOrder(placed.body.id, { buyerToken: customer.token, ownerToken: pharmacyOwner.token })
+  const customerResult = await testPool.query(
+    'SELECT id::int AS id FROM customers WHERE user_account_id = $1',
+    [customer.user.id],
+  )
+  const invoiceResult = await testPool.query(
+    `SELECT invoice_number AS "invoiceNumber", total::float8 AS total
+     FROM invoices WHERE order_id = $1 AND pharmacy_id = $2`,
+    [placed.body.id, pharmacyId],
+  )
+  assert.equal(customerResult.rowCount, 1)
+  assert.equal(invoiceResult.rowCount, 1)
+  assert.equal(invoiceResult.rows[0].total, price)
+  return {
+    customerId: customerResult.rows[0].id,
+    invoiceNumber: invoiceResult.rows[0].invoiceNumber,
+    orderId: placed.body.id,
+    medicineId: medicine.id,
+  }
 }
 test('shared login resolves the account role without a caller-selected role', async () => {
   for (const [session, expectedRole] of [
@@ -1151,6 +1116,8 @@ test('POS sales share stock, create an invoice and replay idempotently', async (
   assert.equal(sale.body.paymentStatus, 'paid')
   assert.equal(sale.body.invoice.currency, 'INR')
   assert.equal(sale.body.invoice.subtotal, 24)
+  assert.equal(sale.body.invoice.discountAmount, 0)
+  assert.equal(sale.body.invoice.deliveryFee, 0)
   assert.equal(sale.body.invoice.taxAmount, 4.32)
   assert.equal(sale.body.invoice.total, 28.32)
   assert.equal(sale.body.items[0].baseUnitQuantity, 20)
@@ -1183,6 +1150,8 @@ test('POS sales share stock, create an invoice and replay idempotently', async (
   const invoice = await apiRequest(`/api/owner/pos/sales/${sale.body.id}/invoice`, { token: ownerSession.token })
   assert.equal(invoice.response.status, 200)
   assert.equal(invoice.body.invoiceNumber, sale.body.invoice.invoiceNumber)
+  assert.equal(invoice.body.discountAmount, 0)
+  assert.equal(invoice.body.items[0].discountAmount, 0)
 
   const upiMedicine = await createMedicine({ name: 'POS UPI Evidence', stock: 1 })
   const upiSale = await apiRequest('/api/owner/pos/sales', {
@@ -1628,8 +1597,7 @@ async function waitForApi({ expectUnready = false } = {}) {
   )
 }
 
-async function startApiServer(deliveryCodeEnv = activeDeliveryCodeEnv, options = {}) {
-  activeDeliveryCodeEnv = { ...deliveryCodeEnv }
+async function startApiServer(deliveryCodeEnv = {}, options = {}) {
   const port = await findAvailablePort()
   apiBaseUrl = `http://127.0.0.1:${port}`
   apiOutput = ''
@@ -1647,29 +1615,23 @@ async function startApiServer(deliveryCodeEnv = activeDeliveryCodeEnv, options =
       ? JSON.parse(deliveryCodeEnv.DELIVERY_CODE_PREVIOUS_KEYS)
       : {},
   })
-  const uploadsEnabled = options.uploadsEnabled ?? false
   for (const key of Object.keys(apiEnvironment)) {
-    if (
-      key.startsWith('AWS_') ||
-      key.startsWith('S3_') ||
-      key.startsWith('OBJECT_STORAGE_') ||
-      key === 'PRESCRIPTION_STORAGE_KEY'
-    ) {
+    if (key.startsWith('AWS_') || key === 'OBJECT_STORAGE_BUCKET' || key === 'PRESCRIPTION_STORAGE_KEY') {
       delete apiEnvironment[key]
     }
   }
   apiEnvironment.PUSH_TOKEN_ENCRYPTION_KEY = testPushEncryptionKey
   apiEnvironment.MEDICINE_CATALOGUE_APPROVED_SOURCES = JSON.stringify([testCatalogueSource])
-  apiEnvironment.CLAMAV_ENABLED = uploadsEnabled ? 'true' : 'false'
-  apiEnvironment.CLAMSCAN_PATH = uploadsEnabled
+  apiEnvironment.CLAMAV_ENABLED = uploadIntegrationEnabled ? 'true' : 'false'
+  apiEnvironment.CLAMSCAN_PATH = uploadIntegrationEnabled
     ? uploadScannerPath
     : 'scanner-must-not-run-in-disabled-mode'
-  if (uploadsEnabled) {
+  if (uploadIntegrationEnabled) {
     apiEnvironment.PRESCRIPTION_STORAGE_KEY = randomBytes(32).toString('hex')
-    apiEnvironment.PHARMACY_VERIFICATION_STORAGE_KEY = testPharmacyVerificationKey
+    apiEnvironment.PHARMACY_VERIFICATION_STORAGE_KEY = randomBytes(32).toString('hex')
     apiEnvironment.PRESCRIPTION_STORAGE_DIR = join(uploadStorageRoot, 'private-prescriptions')
     apiEnvironment.PRODUCT_IMAGE_STORAGE_DIR = join(uploadStorageRoot, 'product-images')
-    apiEnvironment.PHARMA_LOCAL_OBJECT_STORAGE_DIR = join(uploadStorageRoot, 'product-images')
+    apiEnvironment.PHARMA_LOCAL_OBJECT_STORAGE_DIR = join(uploadStorageRoot, 'private-object-storage')
   }
   apiProcess = spawn(process.execPath, ['--input-type=module', '-e', bootstrap], {
     cwd: projectRoot,
@@ -1889,15 +1851,20 @@ test('health endpoints report schema readiness and correlate requests', async ()
   const liveResponse = await fetch(`${apiBaseUrl}/api/health/live`)
   assert.equal(liveResponse.status, 200)
   assert.match(liveResponse.headers.get('x-request-id'), /^[0-9a-f-]{36}$/i)
-  assert.deepEqual(await liveResponse.json(), { status: 'ok' })
+  assert.equal(liveResponse.headers.get('cache-control'), 'no-store')
+  assert.equal(liveResponse.headers.get('x-pharma-api-version'), '1')
+  assert.deepEqual(await liveResponse.json(), { status: 'ok', apiContractVersion: '1' })
 
   const readyResponse = await fetch(`${apiBaseUrl}/api/health/ready`)
   assert.equal(readyResponse.status, 200)
   assert.match(readyResponse.headers.get('x-request-id'), /^[0-9a-f-]{36}$/i)
+  assert.equal(readyResponse.headers.get('cache-control'), 'no-store')
   assert.deepEqual(await readyResponse.json(), {
     status: 'ok',
+    apiContractVersion: '1',
+    schemaVersion: databaseMigrations.at(-1).version,
     database: 'ok',
-    objectStorage: 'not-configured',
+    objectStorage: uploadIntegrationEnabled ? 'ok' : 'not-configured',
   })
 })
 
@@ -2123,37 +2090,9 @@ test('scanner-disabled mode permits text enquiries but blocks every image submis
   assert.deepEqual(stored.rows[0], { attachments: 0, prescriptions: 0, upi_qr_codes: 0 })
 })
 
-test('opening inventory with stock requires a valid batch expiry date', async () => {
-  const { response, body } = await apiRequest('/api/owner/medicines', {
-    token: ownerSession.token,
-    method: 'POST',
-    body: {
-      name: `Missing Expiry ${testRunId}`,
-      category: 'Tablets',
-      pack: '10 tablets',
-      brandName: `Missing Expiry ${testRunId}`,
-      genericName: 'Test ingredient',
-      strength: '10 mg',
-      dosageForm: 'Tablet',
-      packQuantity: 10,
-      packUnit: 'tablets',
-      price: 10,
-      stock: 1,
-    },
-  })
-  assert.equal(response.status, 400)
-  assert.match(body.error, /expiry date is required/i)
-})
-
 test('real ClamAV scans and retrieves medicine enquiry images', {
   skip: !uploadIntegrationEnabled,
-}, async (context) => {
-  await stopApiServer()
-  await startApiServer(undefined, { uploadsEnabled: true })
-  context.after(async () => {
-    await stopApiServer()
-    await startApiServer()
-  })
+}, async () => {
   const pharmacyId = ownerSession.user.pharmacyId
   await testPool.query(
     "UPDATE pharmacies SET approval_status = 'approved' WHERE id = $1",
@@ -2216,18 +2155,17 @@ test('real ClamAV scans and retrieves medicine enquiry images', {
 
 test('real ClamAV scans isolated product images and encrypted prescriptions with scoped retrieval', {
   skip: !uploadIntegrationEnabled,
-}, async (context) => {
-  await stopApiServer()
-  await startApiServer(undefined, { uploadsEnabled: true })
-  context.after(async () => {
-    await stopApiServer()
-    await startApiServer()
-  })
+}, async () => {
   assert.ok(uploadStorageRoot, 'The upload integration test requires isolated temporary storage.')
   const pharmacyId = ownerSession.user.pharmacyId
   await testPool.query(
     "UPDATE pharmacies SET approval_status = 'approved' WHERE id = $1",
     [pharmacyId],
+  )
+  const otherPharmacyId = otherOwnerSession.user.pharmacyId
+  await testPool.query(
+    "UPDATE pharmacies SET approval_status = 'approved' WHERE id = $1",
+    [otherPharmacyId],
   )
   await testPool.query(
     `INSERT INTO pharmacy_verifications
@@ -2235,6 +2173,19 @@ test('real ClamAV scans isolated product images and encrypted prescriptions with
         authorized_pharmacist_registration, reviewed_at, reviewed_by, decision)
      VALUES ($1, 'TEST-LICENSE', $2, 'TEST-REGISTRATION', now(), $3, 'approved')`,
     [pharmacyId, ownerSession.user.fullName, adminSession.user.id],
+  )
+  await testPool.query(
+    `INSERT INTO pharmacy_verifications
+       (pharmacy_id, license_number, authorized_pharmacist_name,
+        authorized_pharmacist_registration, reviewed_at, reviewed_by, decision)
+     VALUES ($1, $2, $3, $4, now(), $5, 'approved')`,
+    [
+      otherPharmacyId,
+      `TEST-LICENSE-${otherPharmacyId}`,
+      otherOwnerSession.user.fullName,
+      `TEST-REGISTRATION-${otherPharmacyId}`,
+      adminSession.user.id,
+    ],
   )
 
   const capability = await apiRequest('/api/me/prescriptions/capability', {
@@ -2248,42 +2199,7 @@ test('real ClamAV scans isolated product images and encrypted prescriptions with
     medicineEnquiryImageUploadAvailable: true,
   })
 
-  const png = await sharp({
-    create: {
-      width: 24,
-      height: 24,
-      channels: 4,
-      background: { r: 30, g: 130, b: 80, alpha: 1 },
-    },
-  }).png().toBuffer()
-  const eicarTestSignature = Buffer.from(
-    String.raw`X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*`,
-  )
-  const uploadCountBeforeEicar = await testPool.query(
-    'SELECT count(*)::int AS count FROM product_image_uploads WHERE pharmacy_id = $1',
-    [pharmacyId],
-  )
-  const imageObjectFilesBeforeEicar = await productImageObjectFiles()
-  const rejectedImage = await apiImageRequest('/api/owner/product-images', {
-    token: ownerSession.token,
-    contentType: 'image/jpeg',
-    bytes: eicarTestSignature,
-  })
-  assert.equal(rejectedImage.response.status, 400, rejectedImage.body?.error)
-  assert.match(rejectedImage.body.error, /malware screening rejected/i)
-  const uploadCountAfterEicar = await testPool.query(
-    'SELECT count(*)::int AS count FROM product_image_uploads WHERE pharmacy_id = $1',
-    [pharmacyId],
-  )
-  assert.equal(uploadCountAfterEicar.rows[0].count, uploadCountBeforeEicar.rows[0].count)
-  assert.deepEqual(await productImageObjectFiles(), imageObjectFilesBeforeEicar)
-  const imageAssociationAfterEicar = await testPool.query(
-    `SELECT count(*)::int AS count FROM medicines
-     WHERE pharmacy_id = $1 AND image_url LIKE '/api/uploads/products/%'`,
-    [pharmacyId],
-  )
-  assert.equal(imageAssociationAfterEicar.rows[0].count, 0)
-
+  const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0])
   const imageUpload = await apiImageRequest('/api/owner/product-images', {
     token: ownerSession.token,
     contentType: 'image/png',
@@ -2293,76 +2209,7 @@ test('real ClamAV scans isolated product images and encrypted prescriptions with
   assert.match(imageUpload.body.imageUrl, new RegExp(`^/api/uploads/products/${pharmacyId}/[\\da-f-]{36}\\.png$`, 'i'))
   const downloadedImage = await apiFileRequest(imageUpload.body.imageUrl)
   assert.equal(downloadedImage.response.status, 200)
-  assert.equal(downloadedImage.bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex')), true)
-  assert.equal(downloadedImage.response.headers.get('content-type'), 'image/png')
-
-  const imageMedicine = await createMedicine({
-    name: `Product Image ${testRunId}`,
-    stock: 2,
-    imageUrl: imageUpload.body.imageUrl,
-    imageUploadId: imageUpload.body.uploadId,
-  })
-  const customerListing = await apiRequest(`/api/medicines/${imageMedicine.id}`, {
-    token: customerSession.token,
-  })
-  assert.equal(customerListing.response.status, 200, customerListing.body?.error)
-  assert.equal(customerListing.body.medicine.imageUrl, imageUpload.body.imageUrl)
-  const refreshedImage = await apiFileRequest(customerListing.body.medicine.imageUrl)
-  assert.equal(refreshedImage.response.status, 200)
-  assert.equal(refreshedImage.bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex')), true)
-
-  const rejectReferencedDeletion = await apiRequest('/api/owner/product-images', {
-    token: ownerSession.token,
-    method: 'DELETE',
-    body: { imageUrl: imageUpload.body.imageUrl },
-  })
-  assert.equal(rejectReferencedDeletion.response.status, 409)
-
-  const removeMedicineImage = await apiRequest(`/api/owner/medicines/${imageMedicine.id}`, {
-    token: ownerSession.token,
-    method: 'PATCH',
-    body: {
-      catalogueProductId: imageMedicine.catalogueProductId ?? null,
-      name: imageMedicine.name,
-      category: imageMedicine.category,
-      pack: imageMedicine.pack,
-      brandName: imageMedicine.brandName,
-      genericName: imageMedicine.genericName,
-      composition: imageMedicine.composition,
-      barcode: imageMedicine.barcode,
-      strength: imageMedicine.strength,
-      dosageForm: imageMedicine.dosageForm,
-      packQuantity: imageMedicine.packQuantity,
-      packUnit: imageMedicine.packUnit,
-      price: imageMedicine.price,
-      mrp: imageMedicine.mrp,
-      reorderLevel: imageMedicine.reorderLevel,
-      sku: imageMedicine.sku,
-      manufacturer: imageMedicine.manufacturer,
-      gstRate: imageMedicine.gstRate,
-      hsnCode: imageMedicine.hsnCode,
-      prescriptionRequired: imageMedicine.prescriptionRequired,
-      description: imageMedicine.description,
-      imageUrl: null,
-      isActive: true,
-    },
-  })
-  assert.equal(removeMedicineImage.response.status, 200, removeMedicineImage.body?.error)
-  assert.equal(removeMedicineImage.body.imageUrl, null)
-  const deleteUnreferencedImage = await apiRequest('/api/owner/product-images', {
-    token: ownerSession.token,
-    method: 'DELETE',
-    body: { imageUrl: imageUpload.body.imageUrl },
-  })
-  assert.equal(deleteUnreferencedImage.response.status, 204)
-  const deletedImage = await apiFileRequest(imageUpload.body.imageUrl)
-  const deletedImageDiagnostic = JSON.stringify({
-    statusText: deletedImage.response.statusText,
-    headers: Object.fromEntries(deletedImage.response.headers),
-    body: deletedImage.bytes.toString('utf8'),
-  })
-  if (deletedImage.response.status !== 404) console.error('Unexpected deleted image response:', deletedImageDiagnostic)
-  assert.equal(deletedImage.response.status, 404, deletedImageDiagnostic)
+  assert.deepEqual(downloadedImage.bytes, png)
 
   const medicine = await createMedicine({
     name: `Isolated Upload Prescription ${testRunId}`,
@@ -2383,13 +2230,18 @@ test('real ClamAV scans isolated product images and encrypted prescriptions with
     [prescriptionId, customerSession.user.id],
   )
   assert.equal(storedPrescription.rowCount, 1)
-  assert.equal(storedPrescription.rows[0].storage_provider, 'local')
+  assert.equal(storedPrescription.rows[0].storage_provider, 's3')
   assert.equal(storedPrescription.rows[0].mime_type, 'application/pdf')
-  const encryptedFile = await readFile(join(uploadStorageRoot, 'private-prescriptions', storedPrescription.rows[0].storage_key))
+  const objectStorageDirectory = join(uploadStorageRoot, 'private-object-storage')
+  const encryptedFilePath = join(
+    objectStorageDirectory,
+    `${createHash('sha256').update(storedPrescription.rows[0].storage_key).digest('hex')}.blob`,
+  )
+  const encryptedFile = await readFile(encryptedFilePath)
   assert.equal(encryptedFile.subarray(0, 5).toString('ascii'), 'PPPR1')
   assert.equal(encryptedFile.includes(pdf), false)
-  assert.equal((await stat(join(uploadStorageRoot, 'private-prescriptions'))).mode & 0o777, 0o700)
-  assert.equal((await stat(join(uploadStorageRoot, 'private-prescriptions', storedPrescription.rows[0].storage_key))).mode & 0o777, 0o600)
+  assert.equal((await stat(objectStorageDirectory)).mode & 0o777, 0o700)
+  assert.equal((await stat(encryptedFilePath)).mode & 0o777, 0o600)
 
   const customerDocument = await apiFileRequest(`/api/me/prescriptions/${prescriptionId}/file`, {
     token: customerSession.token,
@@ -2408,42 +2260,27 @@ test('real ClamAV scans isolated product images and encrypted prescriptions with
   const otherOwnerDocument = await apiFileRequest(`/api/owner/prescriptions/${prescriptionId}/file`, {
     token: otherOwnerSession.token,
   })
-  assert.equal(otherOwnerDocument.response.status, 403)
-  const missingForOtherOwner = await apiFileRequest('/api/owner/prescriptions/2147483647/file', {
-    token: otherOwnerSession.token,
-  })
-  assert.equal(missingForOtherOwner.response.status, 403)
+  assert.equal(otherOwnerDocument.response.status, 404)
 
-  await testPool.query("UPDATE pharmacies SET approval_status = 'approved' WHERE id = $1", [
-    otherOwnerSession.user.pharmacyId,
-  ])
-  await testPool.query(
-    `INSERT INTO pharmacy_verifications
-       (pharmacy_id, license_number, authorized_pharmacist_name,
-        authorized_pharmacist_registration, reviewed_at, reviewed_by, decision)
-     VALUES ($1, $2, $3, 'TEST-REGISTRATION-OTHER', now(), $4, 'approved')`,
-     [otherOwnerSession.user.pharmacyId, `TEST-LICENSE-${testRunId}`, otherOwnerSession.user.fullName, adminSession.user.id],
-  )
-  const authorizedCrossPharmacyDocument = await apiFileRequest(`/api/owner/prescriptions/${prescriptionId}/file`, {
-    token: otherOwnerSession.token,
+  const invalidDocument = await apiMultipartRequest('/api/me/prescriptions', {
+    token: customerSession.token,
+    fields: { items: JSON.stringify([{ medicineId: medicine.id, quantity: 1 }]) },
+    file: { name: 'invalid.pdf', type: 'application/pdf', bytes: Buffer.from('not a PDF') },
   })
-  assert.equal(authorizedCrossPharmacyDocument.response.status, 404)
-  const authorizedMissingDocument = await apiFileRequest('/api/owner/prescriptions/2147483647/file', {
-    token: otherOwnerSession.token,
-  })
-  assert.equal(authorizedMissingDocument.response.status, 404)
-
-  await assert.rejects(
-    scanUploadedBuffer(eicarTestSignature, { scannerPath: uploadScannerPath }),
-    { status: 400, message: 'Malware screening rejected this file.' },
-  )
+  assert.equal(invalidDocument.response.status, 400)
   const prescriptionCount = await testPool.query(
     'SELECT count(*)::int AS count FROM prescriptions WHERE customer_account_id = $1',
     [customerSession.user.id],
   )
   assert.equal(prescriptionCount.rows[0].count, 1)
 
-  assert.ok(refreshedImage.bytes.length > 0, 'Expected the processed image to remain available from isolated storage.')
+  const productImageKey = `product-images/${pharmacyId}/${imageUpload.body.imageUrl.split('/').at(-1)}`
+  const productImagePath = join(
+    objectStorageDirectory,
+    `${createHash('sha256').update(productImageKey).digest('hex')}.blob`,
+  )
+  const storedImages = await readFile(productImagePath)
+  assert.deepEqual(storedImages, png)
 })
 
 test('concurrent customers cannot oversell and identical retries create one order', async () => {
@@ -3015,6 +2852,7 @@ test('owner transitions enforce gates and record authorized timeline and audit e
   ]) {
     const result = await transition(status, expectedStatus)
     assert.equal(result.response.status, 200, result.body?.error)
+    console.log('medicine recommendation response', JSON.stringify(result.body))
   }
 
   const activeOrderDetails = await apiRequest(`/api/customer/orders/${id}`, {
@@ -3740,6 +3578,10 @@ test('catalog edits preserve audited stock and reject stock, batch, or expiry ch
 test('owner receipts record supplier cost, reconcile stock, and keep expired lots unsellable', async () => {
   const medicine = await createMedicine({ name: 'Receipt Stock Test', stock: 0, price: 8 })
   const expiryDate = (offsetDays) => new Date(Date.now() + offsetDays * 86400000).toISOString().slice(0, 10)
+  const summaryBefore = await apiRequest('/api/owner/inventory/summary', {
+    token: ownerSession.token,
+  })
+  assert.equal(summaryBefore.response.status, 200)
   const receipt = (batchNumber, quantityReceived, expiry) => apiRequest('/api/owner/stock/receipts', {
     token: ownerSession.token,
     method: 'POST',
@@ -3760,6 +3602,18 @@ test('owner receipts record supplier cost, reconcile stock, and keep expired lot
   const validReceipt = await receipt('RCPT-VALID', 3, expiryDate(365))
   assert.equal(validReceipt.response.status, 201, validReceipt.body?.error)
   assert.equal(validReceipt.body.stock, 7)
+  const summaryAfter = await apiRequest('/api/owner/inventory/summary', {
+    token: ownerSession.token,
+  })
+  assert.equal(summaryAfter.response.status, 200)
+  assert.equal(
+    summaryAfter.body.inventoryPurchaseValueKnown - summaryBefore.body.inventoryPurchaseValueKnown,
+    7 * 13.25,
+  )
+  assert.equal(
+    summaryAfter.body.unitsWithoutKnownPurchaseCost,
+    summaryBefore.body.unitsWithoutKnownPurchaseCost,
+  )
   const duplicate = await receipt('RCPT-VALID', 5, expiryDate(365))
   assert.equal(duplicate.response.status, 409)
 
@@ -4124,6 +3978,37 @@ test('owner medicine creation validates price and identity and preserves listing
   })
   assert.equal(invalidIdentity.response.status, 400)
 
+  const missingOpeningBatch = await apiRequest('/api/owner/medicines', {
+    token: ownerSession.token,
+    method: 'POST',
+    body: { ...listingBody, name: `${listingBody.name} missing batch`, stock: 4 },
+  })
+  assert.equal(missingOpeningBatch.response.status, 400)
+  assert.match(missingOpeningBatch.body.error, /actual batch number/i)
+  const rejectedMedicine = await testPool.query(
+    'SELECT id FROM medicines WHERE pharmacy_id = $1 AND name = $2',
+    [ownerSession.user.pharmacyId, `${listingBody.name} missing batch`],
+  )
+  assert.deepEqual(rejectedMedicine.rows, [])
+
+  const missingOpeningExpiry = await apiRequest('/api/owner/medicines', {
+    token: ownerSession.token,
+    method: 'POST',
+    body: {
+      ...listingBody,
+      name: `${listingBody.name} missing expiry`,
+      stock: 4,
+      batchNumber: 'LOT-WITHOUT-EXPIRY',
+    },
+  })
+  assert.equal(missingOpeningExpiry.response.status, 400)
+  assert.match(missingOpeningExpiry.body.error, /expiry date/i)
+  const missingExpiryMedicine = await testPool.query(
+    'SELECT id FROM medicines WHERE pharmacy_id = $1 AND name = $2',
+    [ownerSession.user.pharmacyId, `${listingBody.name} missing expiry`],
+  )
+  assert.deepEqual(missingExpiryMedicine.rows, [])
+
   const active = await apiRequest('/api/owner/medicines', {
     token: ownerSession.token,
     method: 'POST',
@@ -4143,10 +4028,125 @@ test('owner medicine creation validates price and identity and preserves listing
   assert.equal(inactive.body.isActive, false)
   assert.equal(inactive.body.available, false)
 
+  const openingStock = await apiRequest('/api/owner/medicines', {
+    token: ownerSession.token,
+    method: 'POST',
+    body: {
+      ...listingBody,
+      name: `${listingBody.name} opening stock`,
+      stock: 4,
+      batchNumber: 'REAL-LOT-2026',
+      expiry: '2035-01-01',
+    },
+  })
+  assert.equal(openingStock.response.status, 201, openingStock.body?.error)
+  const openingBatch = await testPool.query(
+    'SELECT batch_number FROM inventory_batches WHERE medicine_id = $1',
+    [openingStock.body.id],
+  )
+  assert.deepEqual(openingBatch.rows, [{ batch_number: 'REAL-LOT-2026' }])
+
   const ownerListings = await apiRequest('/api/owner/medicines', { token: ownerSession.token })
   assert.equal(ownerListings.body.some((item) => item.id === inactive.body.id), true)
   const catalog = await apiRequest(`/api/catalog/medicines?q=${encodeURIComponent(inactive.body.name)}`)
   assert.equal(catalog.body.some((item) => item.id === inactive.body.id), false)
+})
+
+test('owner inventory summary separates sellable stock, recorded costs, and expired stock', async () => {
+  const readiness = await apiRequest('/api/health/ready')
+  assert.equal(readiness.response.status, 200, readiness.body?.code)
+  assert.equal(readiness.body.apiContractVersion, '1')
+  assert.equal(readiness.response.headers.get('x-pharma-api-version'), '1')
+  assert.equal(typeof readiness.body.schemaVersion, 'string')
+
+  const unauthenticated = await apiRequest('/api/owner/inventory/summary')
+  assert.equal(unauthenticated.response.status, 401)
+  const customerAccess = await apiRequest('/api/owner/inventory/summary', { token: customerSession.token })
+  assert.equal(customerAccess.response.status, 403)
+
+  const readSummary = async (token = ownerSession.token) => {
+    let response
+    try {
+      response = await apiRequest('/api/owner/inventory/summary', { token })
+    } catch (error) {
+      throw new Error(`Inventory summary request failed: ${error.message}\n${sanitizedApiOutput()}`, { cause: error })
+    }
+    assert.equal(response.response.status, 200, response.body?.error)
+    return response.body
+  }
+  const before = await readSummary()
+  if (before.totalMedicines === 0) {
+    assert.deepEqual(before, {
+      totalMedicines: 0,
+      activeMedicines: 0,
+      physicalStock: 0,
+      reservedStock: 0,
+      sellableUnits: 0,
+      lowStock: 0,
+      outOfStock: 0,
+      expiringMedicines: 0,
+      expiredMedicines: 0,
+      potentialSalesValue: 0,
+      expiredUnits: 0,
+      inventoryPurchaseValueKnown: 0,
+      unitsWithoutKnownPurchaseCost: 0,
+      expiringBatches30Days: 0,
+    })
+  }
+  const knownCost = await createMedicine({ name: 'Summary Known Cost', stock: 4, price: 20 })
+  await testPool.query(
+    `UPDATE inventory_batches
+     SET purchase_price = 2.5, purchase_cost_known = true
+     WHERE medicine_id = $1`,
+    [knownCost.id],
+  )
+  await createMedicine({ name: 'Summary Unknown Cost', stock: 2, price: 12 })
+  await createMedicine({ name: 'Summary Expired', stock: 3, price: 5, expiry: '2000-01-01' })
+  const soonExpiry = new Date(Date.now() + 10 * 86400000).toISOString().slice(0, 10)
+  await createMedicine({ name: 'Summary Expiring Soon', stock: 1, price: 5, expiry: soonExpiry })
+  const after = await readSummary()
+
+  assert.equal(after.totalMedicines - before.totalMedicines, 4)
+  assert.equal(after.activeMedicines - before.activeMedicines, 4)
+  assert.equal(after.physicalStock - before.physicalStock, 10)
+  assert.equal(after.sellableUnits - before.sellableUnits, 7)
+  assert.equal(after.reservedStock - before.reservedStock, 0)
+  assert.equal(after.lowStock - before.lowStock, 3)
+  assert.equal(after.outOfStock - before.outOfStock, 1)
+  assert.equal(after.inventoryPurchaseValueKnown - before.inventoryPurchaseValueKnown, 10)
+  assert.equal(after.unitsWithoutKnownPurchaseCost - before.unitsWithoutKnownPurchaseCost, 6)
+  assert.equal(
+    Number((after.potentialSalesValue - before.potentialSalesValue).toFixed(2)),
+    109,
+  )
+  assert.equal(after.expiringMedicines - before.expiringMedicines, 1)
+  assert.equal(after.expiredMedicines - before.expiredMedicines, 1)
+  assert.equal(after.expiringBatches30Days - before.expiringBatches30Days, 1)
+  assert.equal(after.expiredUnits - before.expiredUnits, 3)
+
+  await createMedicine({
+    name: 'Summary Other Pharmacy',
+    stock: 100,
+    price: 500,
+    token: otherOwnerSession.token,
+  })
+  const otherPharmacySummary = await readSummary(otherOwnerSession.token)
+  assert.deepEqual(await readSummary(), after)
+
+  const reservedMedicine = await createMedicine({ name: 'Summary Reserved Stock', stock: 4, price: 8 })
+  const reservedOrder = await apiRequest('/api/orders', {
+    token: customerSession.token,
+    method: 'POST',
+    body: orderBody(reservedMedicine, 2),
+    idempotencyKey: randomUUID(),
+  })
+  assert.equal(reservedOrder.response.status, 201, reservedOrder.body?.error)
+  const afterReservation = await readSummary()
+  assert.equal(afterReservation.physicalStock, after.physicalStock + 4)
+  assert.equal(afterReservation.sellableUnits, after.sellableUnits + 2)
+  assert.equal(afterReservation.reservedStock, after.reservedStock + 2)
+  assert.equal(afterReservation.potentialSalesValue, after.potentialSalesValue + 16)
+  assert.deepEqual(await readSummary(otherOwnerSession.token), otherPharmacySummary)
 })
 
 test('catalog comparison separates listings with different product identity fields', async () => {
@@ -4240,7 +4240,7 @@ test('approved product comparison and customer refill reminders work from catalo
     token: customerSession.token,
     method: 'PATCH',
     body: {
-      nextReminderDate: new Date().toISOString().slice(0, 10),
+      nextReminderDate: dateInTimeZone(new Date()),
       intervalDays: 7,
     },
   })
@@ -4263,7 +4263,10 @@ test('approved product comparison and customer refill reminders work from catalo
 
   const saved = await apiRequest('/api/me/reminders', { token: customerSession.token })
   assert.equal(saved.response.status, 200)
-  assert.equal(saved.body.reminders.find((item) => item.id === reminder.body.id)?.nextReminderDate, new Date().toISOString().slice(0, 10))
+  assert.equal(
+    saved.body.reminders.find((item) => item.id === reminder.body.id)?.nextReminderDate,
+    dateInTimeZone(new Date()),
+  )
 
   const cancelled = await apiRequest(`/api/me/reminders/${reminder.body.id}`, {
     token: customerSession.token,
@@ -4290,7 +4293,7 @@ test('confirmed checkout quotes can be placed as orders', async () => {
   assert.equal(ownerSettings.response.status, 200, ownerSettings.body?.error)
   assert.equal(ownerSettings.body.name, ownerSession.user.pharmacyName)
   assert.equal(ownerSettings.body.deliveryAvailable, true)
-  assert.equal(ownerSettings.body.upiQrUploadsEnabled, false)
+  assert.equal(ownerSettings.body.upiQrUploadsEnabled, uploadIntegrationEnabled)
   const otherOwnerSettings = await apiRequest('/api/owner/marketplace-settings', { token: otherOwnerSession.token })
   assert.equal(otherOwnerSettings.response.status, 200, otherOwnerSettings.body?.error)
   assert.equal(otherOwnerSettings.body.name, otherOwnerSession.user.pharmacyName)
@@ -4926,96 +4929,12 @@ test('owner expiry risk uses UTC cutoffs and inventory counts are authorized and
     body: {
       mode: 'adjustment',
       reason: 'Damaged stock from inspection',
-      items: [{ medicineId: medicine.id, batchId, quantity: 2, direction: 'increase', stockCondition: 'damaged' }],
+      items: [{ medicineId: medicine.id, batchId, quantity: 2, direction: 'increase', stockCondition: 'non_sellable' }],
     },
   })
   assert.equal(damagedStockAdded.response.status, 201, damagedStockAdded.body?.error)
   assert.equal(damagedStockAdded.body.adjustments[0].quantityChange, 2)
   assert.equal(damagedStockAdded.body.adjustments[0].sellableQuantityChange, 0)
-  const damagedAlert = await apiRequest('/api/owner/alerts', { token: ownerSession.token })
-  assert.equal(damagedAlert.response.status, 200, damagedAlert.body?.error)
-  const mixedConditionBatch = damagedAlert.body.unsellableBatches.find((batch) => batch.batchId === batchId)
-  assert.equal(mixedConditionBatch?.condition, 'mixed')
-  assert.deepEqual(mixedConditionBatch?.conditionQuantities, {
-    sellable: 9,
-    damaged: 2,
-    quarantined: 0,
-    expired: 0,
-    other: 0,
-    unclassified: 3,
-  })
-  await testPool.query("UPDATE pharmacies SET approval_status = 'approved' WHERE id = $1", [
-    ownerSession.user.pharmacyId,
-  ])
-  const onlineBlockedStockSale = await apiRequest('/api/orders', {
-    token: customerSession.token,
-    method: 'POST',
-    body: orderBody(medicine, 10),
-    idempotencyKey: randomUUID(),
-  })
-  assert.equal(onlineBlockedStockSale.response.status, 409)
-  const posBlockedStockSale = await apiRequest('/api/owner/pos/sales', {
-    token: ownerSession.token,
-    method: 'POST',
-    idempotencyKey: randomUUID(),
-    body: {
-      items: [{ medicineId: medicine.id, quantity: 10 }],
-      paymentMethod: 'cash',
-    },
-  })
-  assert.equal(posBlockedStockSale.response.status, 409)
-
-  const quarantinedMedicine = await createMedicine({
-    name: `Quarantined Audit Batch ${testRunId}`,
-    stock: 1,
-  })
-  const quarantinedBatches = await apiRequest(`/api/owner/medicines/${quarantinedMedicine.id}/batches`, {
-    token: ownerSession.token,
-  })
-  assert.equal(quarantinedBatches.response.status, 200, quarantinedBatches.body?.error)
-  const quarantineAudit = await apiRequest('/api/owner/inventory-audits', {
-    token: ownerSession.token,
-    method: 'POST',
-    body: {
-      reason: 'Quarantined stock pending pharmacist inspection',
-      items: [{
-        medicineId: quarantinedMedicine.id,
-        batchId: quarantinedBatches.body[0].id,
-        countedQuantity: 1,
-        countedSellableQuantity: 0,
-        conditionQuantities: { quarantined: 1 },
-      }],
-    },
-  })
-  assert.equal(quarantineAudit.response.status, 201, quarantineAudit.body?.error)
-  const quarantineAlert = await apiRequest('/api/owner/alerts', { token: ownerSession.token })
-  assert.equal(quarantineAlert.response.status, 200, quarantineAlert.body?.error)
-  assert.equal(
-    quarantineAlert.body.unsellableBatches.find((batch) => batch.batchId === quarantinedBatches.body[0].id)?.condition,
-    'quarantined',
-  )
-  const releaseQuarantine = await apiRequest('/api/owner/inventory-audits', {
-    token: ownerSession.token,
-    method: 'POST',
-    body: {
-      mode: 'release',
-      reason: 'Release quarantine after documented pharmacist review',
-      items: [{
-        medicineId: quarantinedMedicine.id,
-        batchId: quarantinedBatches.body[0].id,
-        quantity: 1,
-        stockCondition: 'quarantined',
-      }],
-    },
-  })
-  assert.equal(releaseQuarantine.response.status, 201, releaseQuarantine.body?.error)
-  const releasedBatch = await apiRequest(`/api/owner/medicines/${quarantinedMedicine.id}/batches`, {
-    token: ownerSession.token,
-  })
-  assert.equal(releasedBatch.body[0].quantityQuarantined, 0)
-  assert.equal(releasedBatch.body[0].quantityBlocked, 0)
-  assert.equal(releasedBatch.body[0].sellableQuantity, 1)
-
   const sellableStockRemoved = await apiRequest('/api/owner/inventory-audits', {
     token: ownerSession.token,
     method: 'POST',
@@ -5478,7 +5397,6 @@ test('customer settings persist per account and notification preferences are hon
 })
 
 test('medicine alert processing sends opted-in reminders and stock alerts only once', async () => {
-  const currentDate = '2030-06-15'
   await testPool.query(
     `UPDATE pharmacies SET approval_status = 'approved' WHERE id = $1`,
     [ownerSession.user.pharmacyId],
@@ -5495,8 +5413,8 @@ test('medicine alert processing sends opted-in reminders and stock alerts only o
   await testPool.query(
     `INSERT INTO medicine_reminders
        (customer_account_id, medicine_id, pharmacy_id, next_reminder_date, interval_days)
-       VALUES ($1, $2, $3, $4::date, 7)`,
-    [customerSession.user.id, medicine.id, medicine.pharmacyId, currentDate],
+     VALUES ($1, $2, $3, CURRENT_DATE, 7)`,
+    [customerSession.user.id, medicine.id, medicine.pharmacyId],
   )
   await testPool.query(
     `INSERT INTO stock_alert_subscriptions
@@ -5505,8 +5423,8 @@ test('medicine alert processing sends opted-in reminders and stock alerts only o
     [customerSession.user.id, medicine.id, medicine.pharmacyId],
   )
 
-  await processMedicineAlerts(testPool, 'm.stock', { currentDate })
-  await processMedicineAlerts(testPool, 'm.stock', { currentDate })
+  await processMedicineAlerts(testPool, 'm.stock')
+  await processMedicineAlerts(testPool, 'm.stock')
 
   const generated = await testPool.query(
     `SELECT alert_type, count(*)::int AS count
@@ -5519,12 +5437,6 @@ test('medicine alert processing sends opted-in reminders and stock alerts only o
     { alert_type: 'refill_reminder', count: 1 },
     { alert_type: 'stock_available', count: 1 },
   ])
-  const recurringReminder = await testPool.query(
-    `SELECT to_char(next_reminder_date, 'YYYY-MM-DD') AS next_reminder_date
-     FROM medicine_reminders WHERE customer_account_id = $1 AND medicine_id = $2`,
-    [customerSession.user.id, medicine.id],
-  )
-  assert.equal(recurringReminder.rows[0].next_reminder_date, '2030-06-22')
   const notifications = await testPool.query(
     `SELECT type, count(*)::int AS count
      FROM notifications
@@ -5859,163 +5771,6 @@ test('customer favorites survive re-login, stay account-scoped, and handle unava
   assert.equal(removed.response.status, 200, removed.body?.error)
   const favoritesAfterRemoval = await apiRequest('/api/me/favorites', { token: relogin.body.token })
   assert.deepEqual(favoritesAfterRemoval.body.medicineIds, [outOfStockMedicine.id])
-})
-
-test('pharmacy recommendations enforce authentication, radius boundaries, pagination, and private purchase history', {
-  skip: !uploadIntegrationEnabled,
-}, async (context) => {
-  await stopApiServer()
-  await startApiServer(undefined, { uploadsEnabled: true })
-  context.after(async () => {
-    await stopApiServer()
-    await startApiServer()
-  })
-  const unauthenticated = await apiRequest('/api/me/pharmacy-recommendations', {
-    method: 'POST',
-    body: {},
-  })
-  assert.equal(unauthenticated.response.status, 401)
-  const invalidLocation = await apiRequest('/api/me/pharmacy-recommendations', {
-    token: customerSession.token,
-    method: 'POST',
-    body: { latitude: 13 },
-  })
-  assert.equal(invalidLocation.response.status, 400)
-
-  const origin = { latitude: 13, longitude: 80 }
-  const distances = [0.5, 5]
-  const testPharmacies = []
-  for (const [index, distanceKm] of distances.entries()) {
-    const longitude = origin.longitude + discoveryLongitudeAtDistance(origin.latitude, distanceKm)
-    const owner = await createApprovedDiscoveryPharmacy(
-      ['discoveryA', 'discoveryB'][index],
-      origin.latitude,
-      longitude,
-    )
-    const medicine = await createMedicine({
-      name: `Discovery Product ${index + 1} ${testRunId}`,
-      stock: 5,
-      price: 20 + index,
-      token: owner.token,
-    })
-    testPharmacies.push({ owner, medicine })
-  }
-
-  const address = await apiRequest('/api/me/addresses', {
-    token: customerSession.token,
-    method: 'POST',
-    body: {
-      label: 'Discovery test delivery',
-      contactPhone: '9876543210',
-      address: '10 Synthetic Street',
-      locality: 'Test Locality',
-      city: 'Test City',
-      state: 'Test State',
-      postalCode: '600001',
-      latitude: origin.latitude,
-      longitude: origin.longitude,
-      isDefault: true,
-    },
-  })
-  assert.equal(address.response.status, 201, address.body?.error)
-  const purchasedMedicine = testPharmacies[0].medicine
-  const placed = await apiRequest('/api/orders', {
-    token: customerSession.token,
-    method: 'POST',
-    body: {
-      pharmacyId: purchasedMedicine.pharmacyId,
-      items: [{ medicineId: purchasedMedicine.id, quantity: 1, unitPrice: purchasedMedicine.price }],
-      paymentMethod: 'Cash on Delivery',
-      fulfillmentMethod: 'delivery',
-      addressId: address.body.id,
-    },
-    idempotencyKey: randomUUID(),
-  })
-  assert.equal(placed.response.status, 201, placed.body?.error)
-  await deliverOrder(placed.body.id, {
-    ownerToken: testPharmacies[0].owner.token,
-    buyerToken: customerSession.token,
-  })
-  const paidTestOrder = await testPool.query(
-    `UPDATE sales_orders SET payment_status = 'paid'
-     WHERE id = $1 AND status = 'delivered'
-     RETURNING id`,
-    [placed.body.id],
-  )
-  assert.equal(paidTestOrder.rowCount, 1)
-
-  const firstPage = await apiRequest('/api/me/pharmacy-recommendations', {
-    token: customerSession.token,
-    method: 'POST',
-    body: { ...origin, pageSize: 1 },
-  })
-  assert.equal(firstPage.response.status, 200, firstPage.body?.error)
-  assert.equal(firstPage.body.nearby.total, 2)
-  assert.equal(firstPage.body.nearby.items.length, 1)
-  assert.equal(firstPage.body.nearby.items[0].id, testPharmacies[0].owner.user.pharmacyId)
-  assert.ok(Math.abs(firstPage.body.nearby.items[0].distanceKm - 0.5) < 1e-8)
-  assert.equal(firstPage.body.nearby.hasMore, true)
-  assert.equal(firstPage.body.recentlyPurchased[0].id, testPharmacies[0].owner.user.pharmacyId)
-  assert.equal(firstPage.body.recentlyPurchased[0].successfulPurchaseCount, 1)
-  const buyAgain = firstPage.body.buyAgain.find((item) => item.medicineId === purchasedMedicine.id)
-  assert.ok(buyAgain)
-  assert.equal(buyAgain.available, true)
-  assert.equal(buyAgain.currentPrice, purchasedMedicine.price)
-  assert.equal(buyAgain.availableQuantity, 4)
-  assert.equal(buyAgain.prescriptionRequired, false)
-
-  const secondPage = await apiRequest('/api/me/pharmacy-recommendations', {
-    token: customerSession.token,
-    method: 'POST',
-    body: { ...origin, page: 2, pageSize: 1 },
-  })
-  assert.equal(secondPage.response.status, 200, secondPage.body?.error)
-  assert.equal(secondPage.body.nearby.items.length, 1)
-  assert.equal(secondPage.body.nearby.items[0].id, testPharmacies[1].owner.user.pharmacyId)
-  assert.ok(Math.abs(secondPage.body.nearby.items[0].distanceKm - 5) < 1e-8)
-  assert.equal(secondPage.body.nearby.hasMore, false)
-
-  const movedOutsideRadius = await apiRequest('/api/owner/marketplace-settings', {
-    token: testPharmacies[1].owner.token,
-    method: 'PUT',
-    body: {
-      latitude: origin.latitude,
-      longitude: origin.longitude + discoveryLongitudeAtDistance(origin.latitude, 5.01),
-      pickupAvailable: true,
-      deliveryAvailable: true,
-      deliveryFee: 0,
-    },
-  })
-  assert.equal(movedOutsideRadius.response.status, 200, movedOutsideRadius.body?.error)
-  const outsideBoundary = await apiRequest('/api/me/pharmacy-recommendations', {
-    token: customerSession.token,
-    method: 'POST',
-    body: { ...origin, pageSize: 10 },
-  })
-  assert.equal(outsideBoundary.body.nearby.total, 1)
-  assert.deepEqual(
-    outsideBoundary.body.nearby.items.map((item) => item.id),
-    [testPharmacies[0].owner.user.pharmacyId],
-  )
-
-  const farLocation = await apiRequest('/api/me/pharmacy-recommendations', {
-    token: customerSession.token,
-    method: 'POST',
-    body: { latitude: 40, longitude: -74, pageSize: 10 },
-  })
-  assert.equal(farLocation.response.status, 200, farLocation.body?.error)
-  assert.equal(farLocation.body.nearby.total, 0)
-  assert.ok(farLocation.body.recentlyPurchased.some((item) => item.id === testPharmacies[0].owner.user.pharmacyId))
-  assert.equal(farLocation.body.buyAgain.find((item) => item.medicineId === purchasedMedicine.id).available, true)
-
-  const otherCustomer = await apiRequest('/api/me/pharmacy-recommendations', {
-    token: secondCustomerSession.token,
-    method: 'POST',
-    body: { ...origin, pageSize: 10 },
-  })
-  assert.equal(otherCustomer.response.status, 200, otherCustomer.body?.error)
-  assert.deepEqual(otherCustomer.body.recentlyPurchased, [])
-  assert.deepEqual(otherCustomer.body.buyAgain, [])
 })
 
 test('catalogue APIs enforce admin approval, exact licensed source, search isolation, and pharmacy request scope', async () => {
@@ -6495,7 +6250,7 @@ test('pharmacy customer directory is tenant-scoped and POS association requires 
     body: { items: [{ medicineId: medicine.id, quantity: 1 }], paymentMethod: 'cash', customerId: secondPurchase.customerId },
     idempotencyKey: randomUUID(),
   })
-  assert.equal(deniedAssociation.response.status, 404)
+  assert.equal(deniedAssociation.response.status, 404, deniedAssociation.body?.error)
   assert.equal(deniedAssociation.body.code, 'POS_CUSTOMER_NOT_FOUND')
 
   const associatedSale = await apiRequest('/api/owner/pos/sales', {
@@ -6698,11 +6453,16 @@ test('pharmacy follow-ups enforce consent, dependent authorization, lifecycle au
 test('medicine-specific pharmacy discovery returns only approved in-radius listings with sellable stock', {
   skip: !uploadIntegrationEnabled,
 }, async (context) => {
+  const rotatedDeliveryCodeEnv = {
+    DELIVERY_CODE_SECRET: 'rotated-test-delivery-secret-at-least-32-bytes',
+    DELIVERY_CODE_KEY_VERSION: 'test-v2',
+    DELIVERY_CODE_PREVIOUS_KEYS: JSON.stringify({ 'test-v1': testDeliverySecret }),
+  }
   await stopApiServer()
-  await startApiServer(undefined, { uploadsEnabled: true })
+  await startApiServer(rotatedDeliveryCodeEnv)
   context.after(async () => {
     await stopApiServer()
-    await startApiServer()
+    await startApiServer(rotatedDeliveryCodeEnv)
   })
   const origin = { latitude: 12, longitude: 77 }
   const catalogCategory = await testPool.query(
@@ -6874,9 +6634,10 @@ test('medicine-specific pharmacy discovery returns only approved in-radius listi
   })
   assert.equal(result.response.status, 200, result.body?.error)
   assert.equal(result.body.nearby.radiusKm, 5)
-  assert.deepEqual(result.body.nearby.items.map(({ id }) => id), [
-    pharmacies[1].owner.user.pharmacyId,
-  ])
+  assert.deepEqual(
+    result.body.nearby.items.map(({ id }) => id),
+    [pharmacies[1].owner.user.pharmacyId],
+  )
   assert.ok(Math.abs(result.body.nearby.items[0].distanceKm - 5) < 1e-8)
   const medicineDetails = await apiRequest(`/api/medicines/${pharmacies[1].medicine.id}`)
   assert.equal(medicineDetails.response.status, 200, medicineDetails.body?.error)

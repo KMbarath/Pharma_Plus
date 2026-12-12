@@ -198,13 +198,19 @@ html[data-owner-theme="dark"] .owner-app-shell {
   z-index: 15;
   top: 0;
   display: flex;
-  min-height: 64px;
+  min-height: 84px;
   align-items: center;
   justify-content: space-between;
   gap: 18px;
   padding: 10px clamp(18px, 3vw, 36px);
-  border-bottom: 1px solid var(--owner-border);
-  background: var(--owner-surface);
+  border-bottom: 1px solid rgb(255 255 255 / 14%);
+  border-radius: 0 0 20px 20px;
+  color: #fff;
+  background: var(--brand-racing-blue);
+}
+
+.owner-app-bar-home {
+  display: none;
 }
 
 .owner-app-bar-context,
@@ -216,24 +222,41 @@ html[data-owner-theme="dark"] .owner-app-shell {
 }
 
 .owner-app-bar-context {
+  flex: 1;
   overflow: hidden;
-  color: var(--owner-muted);
-  font-size: 14px;
-  font-weight: 650;
+  color: rgb(255 255 255 / 88%);
+}
+
+.owner-app-bar-heading {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+
+.owner-app-bar-brand {
+  color: rgb(255 255 255 / 76%);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: .12em;
+}
+
+.owner-app-bar-title {
+  overflow: hidden;
+  color: #fff;
+  font-size: clamp(18px, 2vw, 24px);
+  font-weight: 800;
+  line-height: 1.15;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.owner-app-bar-context svg {
-  width: 18px;
-  height: 18px;
-  flex: 0 0 auto;
-  color: var(--owner-sage);
-}
-
-.owner-app-bar-context > svg,
-.owner-app-bar-brand {
-  display: none;
+.owner-app-bar-subtitle {
+  overflow: hidden;
+  color: rgb(255 255 255 / 82%);
+  font-size: 12px;
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .owner-overview-link {
@@ -241,7 +264,7 @@ html[data-owner-theme="dark"] .owner-app-shell {
   min-height: 38px;
   align-items: center;
   gap: 5px;
-  color: var(--owner-sage);
+  color: #fff;
   font-size: 14px;
   font-weight: 700;
   text-decoration: none;
@@ -252,6 +275,10 @@ html[data-owner-theme="dark"] .owner-app-shell {
   height: 16px;
 }
 
+.owner-overview-link:hover {
+  text-decoration: underline;
+}
+
 .owner-app-bar-actions {
   flex: 0 0 auto;
 }
@@ -259,14 +286,13 @@ html[data-owner-theme="dark"] .owner-app-shell {
 .owner-account-name {
   max-width: 240px;
   overflow: hidden;
-  color: var(--owner-muted);
+  color: rgb(255 255 255 / 88%);
   font-size: 13px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.owner-icon-button,
-.owner-sign-out {
+.owner-icon-button {
   position: relative;
   display: inline-flex;
   min-width: 42px;
@@ -275,18 +301,21 @@ html[data-owner-theme="dark"] .owner-app-shell {
   justify-content: center;
   gap: 8px;
   padding: 8px 10px;
-  border: 1px solid var(--owner-border);
+  border: 1px solid rgb(255 255 255 / 28%);
   border-radius: 10px;
-  color: var(--owner-text);
-  background: var(--owner-surface);
+  color: #fff;
+  background: rgb(255 255 255 / 10%);
   font: inherit;
   font-size: 13px;
   font-weight: 650;
   cursor: pointer;
 }
 
-.owner-icon-button svg,
-.owner-sign-out svg {
+.owner-icon-button:hover {
+  background: rgb(255 255 255 / 18%);
+}
+
+.owner-icon-button svg {
   width: 17px;
   height: 17px;
 }
@@ -308,7 +337,7 @@ html[data-owner-theme="dark"] .owner-app-shell {
 .owner-route-main {
   min-width: 0;
   flex: 1;
-  padding: 26px clamp(16px, 3vw, 36px) 40px;
+  padding: 12px clamp(16px, 3vw, 36px) 40px;
   overflow-x: clip;
 }
 
@@ -318,6 +347,16 @@ html[data-owner-theme="dark"] .owner-app-shell {
   margin-inline: auto;
   color: var(--owner-text);
   line-height: 1.5;
+}
+
+.owner-workspace-home .owner-route-main {
+  padding: 0 0 40px;
+}
+
+.owner-workspace-home .owner-route-main .dashboard-route-content {
+  width: 100%;
+  max-width: none;
+  margin: 0;
 }
 
 .owner-workspace-shell :is(button, a, input, select, textarea, summary):focus-visible {
@@ -747,51 +786,51 @@ html[data-owner-theme="dark"] .owner-app-shell {
   }
 
   .owner-app-bar {
-    min-height: 56px;
+    min-height: 78px;
     gap: 8px;
-    padding: 7px 12px;
+    padding: 9px 10px;
   }
 
   .owner-app-bar-context {
-    gap: 7px;
-    font-size: 13px;
+    min-width: 0;
   }
 
-  .owner-app-bar-context > svg,
   .owner-app-bar-brand {
-    display: inline;
+    font-size: 9px;
   }
 
-  .owner-app-bar-context svg {
-    width: 16px;
-    height: 16px;
+  .owner-app-bar-title {
+    font-size: 16px;
+  }
+
+  .owner-app-bar-subtitle {
+    font-size: 11px;
+  }
+
+  .owner-overview-link {
+    display: none;
   }
 
   .owner-app-bar-actions {
-    gap: 6px;
+    gap: 5px;
+  }
+
+  .owner-icon-button {
+    min-width: 38px;
+    min-height: 38px;
+    padding: 6px;
   }
 
   .owner-account-name {
     display: none;
   }
 
-  .owner-sign-out {
-    min-width: 40px;
-    min-height: 40px;
-    padding: 7px;
-  }
-
-  .owner-sign-out span {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip: rect(0, 0, 0, 0);
-    white-space: nowrap;
-  }
-
   .owner-route-main {
     padding: 18px 12px calc(88px + env(safe-area-inset-bottom));
+  }
+
+  .owner-workspace-home .owner-route-main {
+    padding: 0 0 calc(88px + env(safe-area-inset-bottom));
   }
 
   .owner-bottom-nav {
@@ -1178,5 +1217,269 @@ html[data-owner-theme="dark"] .owner-app-shell {
   .owner-customer-consent {
     max-width: none;
     text-align: left;
+  }
+}
+
+.owner-app-shell .dashboard-route-content .o04-inventory-overview {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.owner-app-shell .dashboard-route-content .o04-summary-error {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.owner-app-shell .dashboard-route-content .o04-summary-error .owner-form-error {
+  min-width: min(100%, 260px);
+  flex: 1 1 320px;
+  margin: 0;
+}
+
+.owner-app-shell .dashboard-route-content .o04-summary-error > button {
+  min-height: 44px;
+  flex: 0 0 auto;
+}
+
+.owner-app-shell .dashboard-route-content .o04-inventory-overview article {
+  min-width: 0;
+  min-height: 104px;
+  align-content: start;
+  gap: 6px;
+}
+
+.owner-app-shell .dashboard-route-content .o04-inventory-overview article > small {
+  color: var(--owner-muted);
+  font-size: 11px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.owner-app-shell .dashboard-route-content .o04-desktop-table {
+  display: none;
+  min-width: 0;
+  overflow-x: auto;
+  border: 1px solid var(--owner-border);
+  border-radius: 14px;
+  background: var(--owner-surface);
+  -webkit-overflow-scrolling: touch;
+}
+
+.owner-app-shell .dashboard-route-content .o04-desktop-table table {
+  width: 100%;
+  min-width: 930px;
+  border-collapse: collapse;
+  text-align: left;
+}
+
+.owner-app-shell .dashboard-route-content .o04-desktop-table th {
+  padding: 13px 12px;
+  border-bottom: 1px solid var(--owner-border);
+  color: var(--owner-muted);
+  background: var(--owner-sand);
+  font-size: 11px;
+  font-weight: 750;
+  white-space: nowrap;
+}
+
+.owner-app-shell .dashboard-route-content .o04-desktop-table td {
+  padding: 12px;
+  border-bottom: 1px solid var(--owner-border);
+  color: var(--owner-text);
+  font-size: 13px;
+  vertical-align: middle;
+}
+
+.owner-app-shell .dashboard-route-content .o04-desktop-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.owner-app-shell .dashboard-route-content .o04-desktop-table tbody tr.selected {
+  background: var(--owner-sage-soft);
+}
+
+.owner-app-shell .dashboard-route-content .o04-desktop-table td > small,
+.owner-app-shell .dashboard-route-content .o04-table-medicine small {
+  display: block;
+  margin-top: 4px;
+  color: var(--owner-muted);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.owner-app-shell .dashboard-route-content .o04-table-medicine {
+  display: grid;
+  max-width: 260px;
+  padding: 0;
+  border: 0;
+  color: inherit;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.owner-app-shell .dashboard-route-content .o04-table-medicine strong {
+  overflow-wrap: anywhere;
+}
+
+.owner-app-shell .dashboard-route-content .o04-table-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.owner-app-shell .dashboard-route-content .o04-table-actions button {
+  min-height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--owner-border);
+  border-radius: 8px;
+  color: var(--owner-text);
+  background: var(--owner-surface);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.owner-app-shell .dashboard-route-content :is(.o04-table-medicine, .o04-table-actions button):focus-visible {
+  outline: 3px solid var(--owner-focus);
+  outline-offset: 2px;
+}
+
+.owner-app-shell .dashboard-route-content .medicine-editor-section-title {
+  display: grid;
+  gap: 3px;
+  padding-top: 8px;
+}
+
+.owner-app-shell .dashboard-route-content .medicine-editor-section-title:not(:first-child) {
+  margin-top: 3px;
+  border-top: 1px solid var(--owner-border);
+}
+
+.owner-app-shell .dashboard-route-content .medicine-editor-section-title strong {
+  color: var(--owner-text);
+  font-size: 14px;
+}
+
+.owner-app-shell .dashboard-route-content .medicine-editor-section-title span {
+  color: var(--owner-muted);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.owner-app-shell .dashboard-route-content .medicine-catalogue-selected {
+  align-items: flex-start;
+}
+
+.owner-app-shell .dashboard-route-content .medicine-catalogue-selected > div {
+  display: grid;
+  min-width: 0;
+  gap: 5px;
+}
+
+.owner-app-shell .dashboard-route-content .medicine-catalogue-selected > div > strong {
+  color: var(--owner-text);
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}
+
+.owner-app-shell .dashboard-route-content .medicine-catalogue-selected > div > span:not(.medicine-catalogue-selected-label),
+.owner-app-shell .dashboard-route-content .medicine-catalogue-selected > div > small {
+  color: var(--owner-muted);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.owner-app-shell .dashboard-route-content .medicine-catalogue-selected-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--owner-success);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+}
+
+.owner-app-shell .dashboard-route-content .medicine-editor-advanced {
+  align-self: start;
+  border: 1px solid var(--owner-border);
+  border-radius: 12px;
+  background: var(--owner-surface);
+}
+
+.owner-app-shell .dashboard-route-content .medicine-editor-advanced > summary {
+  min-height: 46px;
+  padding: 14px;
+  color: var(--owner-text);
+  font-size: 13px;
+  font-weight: 750;
+  cursor: pointer;
+}
+
+.owner-app-shell .dashboard-route-content .medicine-editor-advanced[open] {
+  padding-bottom: 14px;
+}
+
+.owner-app-shell .dashboard-route-content .medicine-editor-advanced[open] > .medicine-editor-fields {
+  padding: 0 14px;
+}
+
+.owner-app-shell .dashboard-route-content .o31-form-section-title {
+  display: grid;
+  gap: 4px;
+  padding: 8px 0 4px;
+  border-bottom: 1px solid var(--owner-border);
+}
+
+.owner-app-shell .dashboard-route-content .o31-form-section-title strong {
+  color: var(--owner-text);
+  font-size: max(14px, calc(15px * var(--owner-font-scale, 1)));
+}
+
+.owner-app-shell .dashboard-route-content .o31-form-section-title span {
+  color: var(--owner-muted);
+  font-size: max(12px, calc(13px * var(--owner-font-scale, 1)));
+  line-height: 1.4;
+}
+
+@media (min-width: 1200px) {
+  .owner-app-shell .dashboard-route-content .o04-desktop-table {
+    display: block;
+  }
+
+  .owner-app-shell .dashboard-route-content .o04-medicine-list {
+    display: none;
+  }
+}
+
+@media (min-width: 761px) and (max-width: 1100px) {
+  .owner-app-shell .dashboard-route-content .o04-inventory-overview {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 760px) {
+  .owner-app-shell .dashboard-route-content .o04-inventory-overview {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .owner-app-shell .dashboard-route-content .o04-inventory-overview article {
+    min-height: 92px;
+    padding: 12px;
+  }
+
+  .owner-app-shell .dashboard-route-content .o04-inventory-overview article > strong {
+    font-size: 18px;
+  }
+
+  .owner-app-shell .dashboard-route-content .medicine-catalogue-selected {
+    flex-direction: column;
+    align-items: stretch;
   }
 }

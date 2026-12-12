@@ -20,8 +20,8 @@ export function getClamAvEnabled(env = process.env) {
 
 export function getApiBindHost(env = process.env) {
   const host = env.API_BIND_HOST || (env.NODE_ENV === 'production' ? '0.0.0.0' : '127.0.0.1')
-  if (env.NODE_ENV === 'production' && host !== '0.0.0.0') {
-    throw new Error('API_BIND_HOST must be 0.0.0.0 in production.')
+  if (env.NODE_ENV === 'production' && !['0.0.0.0', '127.0.0.1'].includes(host)) {
+    throw new Error('API_BIND_HOST must be 0.0.0.0 or 127.0.0.1 in production.')
   }
   return host
 }

@@ -1,0 +1,1 @@
+declare const __PHARMA_API_CONTRACT_VERSION__: string
