@@ -4161,11 +4161,18 @@ function customerPageTitle(pathname: string) {
   return 'Pharma Plus'
 }
 
-function CustomerScrollHeader() {
-  const navigate = useNavigate()
-  const location = useLocation()
+function ScrollPageHeader({
+  title,
+  onBack,
+  backDisabled = false,
+  centerInWorkspace = false,
+}: {
+  title: string
+  onBack: () => void
+  backDisabled?: boolean
+  centerInWorkspace?: boolean
+}) {
   const [visible, setVisible] = useState(false)
-  const title = customerPageTitle(location.pathname)
 
   useEffect(() => {
     let revealTimer: number | undefined
@@ -4183,6 +4190,34 @@ function CustomerScrollHeader() {
     }
   }, [])
 
+  return createPortal(
+    <nav
+      className={`scroll-page-header${visible ? ' visible' : ''}${centerInWorkspace ? ' workspace-centered' : ''}`}
+      aria-label={`${title} navigation`}
+      aria-hidden={!visible}
+      inert={!visible}
+    >
+      <button
+        className="scroll-page-header-back"
+        type="button"
+        aria-label="Go back"
+        onClick={onBack}
+        disabled={backDisabled}
+      >
+        <ArrowLeft className="icon" aria-hidden="true" />
+      </button>
+      <span className="scroll-page-header-title">{title}</span>
+      <span className="scroll-page-header-brand" aria-hidden="true">P+</span>
+    </nav>,
+    document.body,
+  )
+}
+
+function CustomerScrollHeader() {
+  const navigate = useNavigate()
+  const location = useLocation()
+  const title = customerPageTitle(location.pathname)
+
   const goBack = () => {
     const historyState = window.history.state
     if (
@@ -4195,21 +4230,7 @@ function CustomerScrollHeader() {
     navigate('/')
   }
 
-  return createPortal(
-    <nav
-      className={`customer-scroll-header${visible ? ' visible' : ''}`}
-      aria-label={`${title} navigation`}
-      aria-hidden={!visible}
-      inert={!visible}
-    >
-      <button className="customer-scroll-back" type="button" aria-label="Go back" onClick={goBack}>
-        <ArrowLeft className="icon" aria-hidden="true" />
-      </button>
-      <span className="customer-scroll-title">{title}</span>
-      <span className="customer-scroll-brand" aria-hidden="true">P+</span>
-    </nav>,
-    document.body,
-  )
+  return <ScrollPageHeader key={location.pathname} title={title} onBack={goBack} />
 }
 
 function CustomerMedicineEnquiriesPage({
@@ -12717,8 +12738,32 @@ function AdminPage({ session, onSignOut }: { session: AccountSession; onSignOut:
     { id: 'subscription', label: 'Subscriptions', icon: CreditCard },
     { id: 'audit', label: 'Audit history', icon: ShieldCheck },
   ]
+  const adminHeaderTitles: Record<AdminScreen, string> = {
+    overview: 'Marketplace dashboard',
+    queue: 'Pharmacy review queue',
+    review: selectedPharmacy ? `Review: ${selectedPharmacy.name}` : 'Pharmacy review',
+    directory: 'Pharmacy directory',
+    audit: 'Audit history',
+    catalogue: 'Medicine catalogue',
+    subscription: 'Pharmacy subscriptions',
+  }
+  const goBack = () => {
+    setError('')
+    setMessage('')
+    if (screen === 'review') {
+      setScreen('queue')
+    } else if (screen !== 'overview') {
+      setScreen('overview')
+    }
+  }
   return (
     <main className="admin-page">
+      <ScrollPageHeader
+        key={adminHeaderTitles[screen]}
+        title={adminHeaderTitles[screen]}
+        onBack={goBack}
+        backDisabled={screen === 'overview'}
+      />
       <header className="admin-header">
         <div className="admin-brand"><div className="brand-mark">P+</div><div><h1>Administration</h1><p>Verified marketplace operations</p></div></div>
         <button className="quiet-action" onClick={onSignOut}><LogOut className="icon" /> Sign out</button>
@@ -14088,6 +14133,20 @@ function DashboardPage({
         : activeSection === 'purchases' && purchasePageView === 'receipt'
           ? 'Receive approved quantities into traceable pharmacy stock.'
           : `Manage your pharmacy ${activeSection} at a glance.`
+  const canGoBack = Boolean(orderId || enquiryId || activeSection !== defaultSection)
+  const goBack = () => {
+    if (!canGoBack) return
+    const historyState = window.history.state
+    if (
+      historyState && typeof historyState === 'object' &&
+      'idx' in historyState && typeof historyState.idx === 'number' && historyState.idx > 0
+    ) {
+      navigate(-1)
+      return
+    }
+    const fallbackSection = defaultSection === 'home' ? '/dashboard' : `/dashboard/${defaultSection}`
+    navigate(orderId ? '/dashboard/orders' : enquiryId ? '/dashboard/medicine-enquiries' : fallbackSection)
+  }
 
   useEffect(() => {
     if (!isOwner && !section && !enquiryId) navigate(`/dashboard/${defaultSection}`, { replace: true })
@@ -14126,13 +14185,21 @@ function DashboardPage({
 
   return (
     <>
+    {!verificationPromptOpen && (
+      <ScrollPageHeader
+        key={`${location.pathname}${location.search}`}
+        title={dashboardHeaderTitle}
+        onBack={goBack}
+        backDisabled={!canGoBack}
+        centerInWorkspace
+      />
+    )}
     <OwnerApplicationShell
       activeSection={activeSection}
       pageTitle={dashboardHeaderTitle}
       pageSubtitle={dashboardHeaderSubtitle}
       navigation={visibleSidebarItems}
       showMore={moreWorkspaceItems.length > 0}
-      showOverviewLink={activeSection !== 'home' && !orderId}
       showAccountName={activeSection !== 'more'}
       isOwner={isOwner}
       notificationCount={notificationCount}

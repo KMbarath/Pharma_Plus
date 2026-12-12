@@ -259,26 +259,6 @@ html[data-owner-theme="dark"] .owner-app-shell {
   white-space: nowrap;
 }
 
-.owner-overview-link {
-  display: inline-flex;
-  min-height: 38px;
-  align-items: center;
-  gap: 5px;
-  color: #fff;
-  font-size: 14px;
-  font-weight: 700;
-  text-decoration: none;
-}
-
-.owner-overview-link svg {
-  width: 16px;
-  height: 16px;
-}
-
-.owner-overview-link:hover {
-  text-decoration: underline;
-}
-
 .owner-app-bar-actions {
   flex: 0 0 auto;
 }
@@ -805,10 +785,6 @@ html[data-owner-theme="dark"] .owner-app-shell {
 
   .owner-app-bar-subtitle {
     font-size: 11px;
-  }
-
-  .owner-overview-link {
-    display: none;
   }
 
   .owner-app-bar-actions {

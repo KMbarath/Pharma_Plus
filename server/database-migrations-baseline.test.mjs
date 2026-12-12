@@ -11,6 +11,7 @@ import {
 import { getLocalTestDatabaseConfig } from './order-test-isolation.mjs'
 
 const historicalBaselineChecksum = '53a31b14b717c51c405256043c71f264c2b5ec516c71fd0ee3db91cef4ac8952'
+const historicalCustomerFollowupsChecksum = '05d95884cceef3694c41bb56b874fc85227f2014601569f0e3ea5e4224258f42'
 const localDatabaseConfig = getLocalTestDatabaseConfig()
 const adminPool = new pg.Pool({
   ...localDatabaseConfig,
@@ -108,6 +109,19 @@ test('0000 baseline is the immutable pre-release schema snapshot', async () => {
   assert.equal(checksum, historicalBaselineChecksum)
   assert.equal(databaseMigrations[0].version, '0000-schema-baseline')
   assert.equal(databaseMigrations[0].checksum, historicalBaselineChecksum)
+})
+
+test('December 11 follow-up migration stays immutable and later changes use a forward migration', async () => {
+  const migration = await readFile(
+    new URL('../database/migrations/2026-12-11-owner-customer-followups.sql', import.meta.url),
+    'utf8',
+  )
+  const checksum = createHash('sha256').update(migration.replace(/\r\n/g, '\n')).digest('hex')
+
+  assert.equal(checksum, historicalCustomerFollowupsChecksum)
+  assert.equal(databaseMigrations.find(({ version }) =>
+    version === '2026-12-11-owner-customer-followups')?.checksum, historicalCustomerFollowupsChecksum)
+  assert.equal(databaseMigrations.at(-1)?.version, '2026-12-13-pharmacy-subscriptions')
 })
 
 test('fresh install and December 7 upgrade finish ready and preserve synthetic data', async () => {

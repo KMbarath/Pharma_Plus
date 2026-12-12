@@ -10,8 +10,12 @@ const migrationSources = [
   ['2026-12-09-inventory-condition-quantities', new URL('../database/migrations/2026-12-09-inventory-condition-quantities.sql', import.meta.url)],
   ['2026-12-10-pharmacy-evidence-storage-key', new URL('../database/migrations/2026-12-10-pharmacy-evidence-storage-key.sql', import.meta.url)],
   ['2026-12-11-owner-customer-followups', new URL('../database/migrations/2026-12-11-owner-customer-followups.sql', import.meta.url)],
+  ['2026-12-12-owner-customer-followups-compatibility', new URL('../database/migrations/2026-12-12-owner-customer-followups-compatibility.sql', import.meta.url)],
   ['2026-12-13-pharmacy-subscriptions', new URL('../database/migrations/2026-12-13-pharmacy-subscriptions.sql', import.meta.url)],
 ]
+const historicalMigrationChecksums = new Map([
+  ['2026-12-11-owner-customer-followups', ['63e4ddaa0d7d084833ce3e095c807879abd7883b7c7e1db59d8c618a0c73e1c0']],
+])
 
 export const databaseMigrations = await Promise.all(migrationSources.map(async ([version, path]) => {
   const sql = (await readFile(path, 'utf8')).replace(/\r\n/g, '\n')
@@ -21,7 +25,10 @@ export const databaseMigrations = await Promise.all(migrationSources.map(async (
     version,
     sql,
     checksum,
-    legacyChecksums: windowsChecksum === checksum ? [] : [windowsChecksum],
+    legacyChecksums: [
+      ...(windowsChecksum === checksum ? [] : [windowsChecksum]),
+      ...(historicalMigrationChecksums.get(version) ?? []),
+    ],
   }
 }))
 

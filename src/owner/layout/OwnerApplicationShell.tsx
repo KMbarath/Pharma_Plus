@@ -1,6 +1,5 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from 'react'
 import { NavLink } from 'react-router-dom'
-import ArrowLeft from 'lucide-react/icons/arrow-left'
 import BellRing from 'lucide-react/icons/bell-ring'
 import MoreHorizontal from 'lucide-react/icons/more-horizontal'
 import type { OwnerNavigationGroup, OwnerNavigationItem } from '../contracts'
@@ -24,7 +23,6 @@ export function OwnerApplicationShell({
   pageSubtitle,
   navigation,
   showMore,
-  showOverviewLink,
   showAccountName,
   isOwner,
   notificationCount,
@@ -40,7 +38,6 @@ export function OwnerApplicationShell({
   pageSubtitle: string
   navigation: OwnerNavigationItem[]
   showMore: boolean
-  showOverviewLink: boolean
   showAccountName: boolean
   isOwner: boolean
   notificationCount: number
@@ -126,11 +123,6 @@ export function OwnerApplicationShell({
               <strong className="owner-app-bar-title">{pageTitle}</strong>
               <span className="owner-app-bar-subtitle">{pageSubtitle}</span>
             </div>
-            {showOverviewLink && (
-              <NavLink className="owner-overview-link" to="/dashboard">
-                <ArrowLeft aria-hidden="true" /><span>Overview</span>
-              </NavLink>
-            )}
           </div>
           <div className="owner-app-bar-actions">
             {isOwner && (
