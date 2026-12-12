@@ -5215,6 +5215,7 @@ function CustomerMedicineEnquiryThreadPage({
               token={session.token}
               endpoint="/api/me/medicine-enquiries/attachments"
               compact
+              scrollToLatest
               locale={locale}
             />
           ) : (
@@ -5548,16 +5549,44 @@ function MedicineEnquiryMessages({
   token,
   endpoint,
   compact = false,
+  scrollToLatest = false,
   locale = 'en',
 }: {
   messages: MedicineEnquiryMessage[]
   token: string
   endpoint: string
   compact?: boolean
+  scrollToLatest?: boolean
   locale?: CustomerLocale
 }) {
+  const messagesContainer = useRef<HTMLDivElement>(null)
+  const pinnedToLatest = useRef(true)
+  const lastMessageId = messages[messages.length - 1]?.id
+
+  const scrollToLatestMessage = () => {
+    const container = messagesContainer.current
+    if (scrollToLatest && pinnedToLatest.current && container) {
+      container.scrollTop = container.scrollHeight
+    }
+  }
+
+  useLayoutEffect(() => {
+    if (!scrollToLatest || !messagesContainer.current) return
+    pinnedToLatest.current = true
+    messagesContainer.current.scrollTop = messagesContainer.current.scrollHeight
+  }, [lastMessageId, messages.length, scrollToLatest])
+
   return (
-    <div className={`medicine-enquiry-messages${compact ? ' compact' : ''}`} aria-live="polite" aria-label={customerText(locale, 'enquiry.conversation')}>
+    <div
+      ref={messagesContainer}
+      className={`medicine-enquiry-messages${compact ? ' compact' : ''}`}
+      aria-live="polite"
+      aria-label={customerText(locale, 'enquiry.conversation')}
+      onScroll={(event) => {
+        const container = event.currentTarget
+        pinnedToLatest.current = container.scrollHeight - container.scrollTop - container.clientHeight < 100
+      }}
+    >
       {messages.map((message, index) => {
         const date = new Date(message.createdAt)
         const isValidDate = !Number.isNaN(date.getTime())
@@ -5584,7 +5613,13 @@ function MedicineEnquiryMessages({
               <p>{message.body}</p>
               {compact && timestamp && <time className="c23-message-time">{timestamp}</time>}
               {message.attachments.map((attachment) => (
-                <MedicineEnquiryAttachmentImage key={attachment.id} attachment={attachment} token={token} endpoint={endpoint} />
+                <MedicineEnquiryAttachmentImage
+                  key={attachment.id}
+                  attachment={attachment}
+                  token={token}
+                  endpoint={endpoint}
+                  onLoaded={scrollToLatest ? scrollToLatestMessage : undefined}
+                />
               ))}
             </article>
           </div>
@@ -5612,10 +5647,12 @@ function MedicineEnquiryAttachmentImage({
   attachment,
   token,
   endpoint,
+  onLoaded,
 }: {
   attachment: MedicineEnquiryAttachment
   token: string
   endpoint: string
+  onLoaded?: () => void
 }) {
   const [source, setSource] = useState('')
   const [unavailable, setUnavailable] = useState(false)
@@ -5638,7 +5675,7 @@ function MedicineEnquiryAttachmentImage({
   }, [attachment.id, endpoint, token])
   if (unavailable) return <p className="medicine-enquiry-image-error">Image unavailable</p>
   return source
-    ? <img className="medicine-enquiry-attachment" src={source} alt="Customer-provided medicine image" />
+    ? <img className="medicine-enquiry-attachment" src={source} alt="Customer-provided medicine image" onLoad={onLoaded} />
     : <span className="medicine-enquiry-image-loading">Loading private image…</span>
 }
 
