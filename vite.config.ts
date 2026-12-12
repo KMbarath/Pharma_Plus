@@ -18,6 +18,7 @@ export default defineConfig({
     include: ['react', 'react-dom/client', 'react-router-dom', 'framer-motion', 'recharts'],
   },
   server: {
+    host: '127.0.0.1',
     watch: {
       ignored: ['**/android/**'],
     },

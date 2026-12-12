@@ -11,6 +11,7 @@ import {
 import { getLocalTestDatabaseConfig } from './order-test-isolation.mjs'
 
 const historicalBaselineChecksum = '53a31b14b717c51c405256043c71f264c2b5ec516c71fd0ee3db91cef4ac8952'
+const historicalCustomerFollowupsChecksum = '05d95884cceef3694c41bb56b874fc85227f2014601569f0e3ea5e4224258f42'
 const localDatabaseConfig = getLocalTestDatabaseConfig()
 const adminPool = new pg.Pool({
   ...localDatabaseConfig,
@@ -23,7 +24,11 @@ const expectedMissingRelationsBeforeUpgrade = [
   'pharmacy_customer_followups',
   'pharmacy_customer_preference_audit_events',
   'pharmacy_customer_preferences',
+  'pharmacy_subscription_audit_events',
+  'pharmacy_subscriptions',
+  'platform_subscription_qr',
   'product_image_uploads',
+  'subscription_payment_requests',
 ]
 const expectedMissingColumnsBeforeUpgrade = [
   'inventory_audits.counted_condition_quantities',
@@ -37,6 +42,10 @@ const expectedMissingColumnsBeforeUpgrade = [
   'pharmacy_customer_preferences.communication_consent',
   'pharmacy_customer_preferences.communication_method',
   'pharmacy_customer_preferences.pos_association_consent',
+  'pharmacy_subscription_audit_events.payment_request_id',
+  'pharmacy_subscriptions.granted_by_user_account_id',
+  'pharmacy_subscriptions.valid_until',
+  'platform_subscription_qr.image_data',
   'product_image_uploads.checksum_sha256',
   'product_image_uploads.content_type',
   'product_image_uploads.created_at',
@@ -53,6 +62,8 @@ const expectedMissingColumnsBeforeUpgrade = [
   'product_image_uploads.source_sha256',
   'product_image_uploads.status',
   'product_image_uploads.width',
+  'subscription_payment_requests.requested_at',
+  'subscription_payment_requests.status',
 ]
 
 after(async () => {
@@ -98,6 +109,19 @@ test('0000 baseline is the immutable pre-release schema snapshot', async () => {
   assert.equal(checksum, historicalBaselineChecksum)
   assert.equal(databaseMigrations[0].version, '0000-schema-baseline')
   assert.equal(databaseMigrations[0].checksum, historicalBaselineChecksum)
+})
+
+test('December 11 follow-up migration stays immutable and later changes use a forward migration', async () => {
+  const migration = await readFile(
+    new URL('../database/migrations/2026-12-11-owner-customer-followups.sql', import.meta.url),
+    'utf8',
+  )
+  const checksum = createHash('sha256').update(migration.replace(/\r\n/g, '\n')).digest('hex')
+
+  assert.equal(checksum, historicalCustomerFollowupsChecksum)
+  assert.equal(databaseMigrations.find(({ version }) =>
+    version === '2026-12-11-owner-customer-followups')?.checksum, historicalCustomerFollowupsChecksum)
+  assert.equal(databaseMigrations.at(-1)?.version, '2026-12-13-pharmacy-subscriptions')
 })
 
 test('fresh install and December 7 upgrade finish ready and preserve synthetic data', async () => {
@@ -186,6 +210,12 @@ async function assertLatestSchema(pool) {
     ['product_image_uploads', 'object_key'],
     ['pharmacy_customer_preferences', 'communication_consent'],
     ['pharmacy_customer_followups', 'scheduled_at'],
+    ['pharmacy_subscriptions', 'valid_until'],
+    ['pharmacy_subscriptions', 'granted_by_user_account_id'],
+    ['subscription_payment_requests', 'status'],
+    ['subscription_payment_requests', 'requested_at'],
+    ['platform_subscription_qr', 'image_data'],
+    ['pharmacy_subscription_audit_events', 'payment_request_id'],
   ]
   const columns = await pool.query(
     `SELECT required.table_name, required.column_name

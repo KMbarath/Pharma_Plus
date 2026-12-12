@@ -36,6 +36,8 @@ export async function processMedicineAlerts(databasePool, availableStockExpressi
        FROM medicine_reminders r
        JOIN medicines m ON m.id = r.medicine_id
        JOIN pharmacies p ON p.id = r.pharmacy_id
+       JOIN pharmacy_subscriptions ss
+         ON ss.pharmacy_id = p.id AND ss.valid_until >= CURRENT_DATE
        JOIN user_accounts u ON u.id = r.customer_account_id
        LEFT JOIN customer_settings cs ON cs.user_account_id = r.customer_account_id
        WHERE r.opt_in AND r.cancelled_at IS NULL
@@ -89,6 +91,8 @@ export async function processMedicineAlerts(databasePool, availableStockExpressi
        FROM stock_alert_subscriptions s
        JOIN medicines m ON m.id = s.medicine_id
        JOIN pharmacies p ON p.id = s.pharmacy_id
+       JOIN pharmacy_subscriptions ss
+         ON ss.pharmacy_id = p.id AND ss.valid_until >= CURRENT_DATE
        JOIN user_accounts u ON u.id = s.customer_account_id
        LEFT JOIN customer_settings cs ON cs.user_account_id = s.customer_account_id
        WHERE s.active AND s.cancelled_at IS NULL

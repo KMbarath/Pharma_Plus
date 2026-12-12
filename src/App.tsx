@@ -42,6 +42,7 @@ import Send from 'lucide-react/icons/send'
 import CalendarDays from 'lucide-react/icons/calendar-days'
 import Package from 'lucide-react/icons/package'
 import CircleCheck from 'lucide-react/icons/circle-check'
+import CreditCard from 'lucide-react/icons/credit-card'
 import Settings from 'lucide-react/icons/settings'
 import Pencil from 'lucide-react/icons/pencil'
 import Trash2 from 'lucide-react/icons/trash-2'
@@ -2205,6 +2206,7 @@ const sidebarItems: OwnerNavigationItem[] = [
   { label: 'Inventory', section: 'medicines', icon: Pill, group: 'primary' },
   { label: 'POS', section: 'pos', icon: ShoppingBag, group: 'primary' },
   { label: 'Business settings', section: 'settings', icon: Settings, group: 'business' },
+  { label: 'Subscription', section: 'subscription', icon: CreditCard, group: 'business' },
   { label: 'Finance & sales', section: 'finance', icon: ClipboardList, group: 'business' },
   { label: 'Discount campaigns', section: 'discounts', icon: ClipboardList, group: 'business' },
   { label: 'Prescriptions', section: 'prescriptions', icon: ClipboardList, group: 'clinical' },
@@ -4159,11 +4161,18 @@ function customerPageTitle(pathname: string) {
   return 'Pharma Plus'
 }
 
-function CustomerScrollHeader() {
-  const navigate = useNavigate()
-  const location = useLocation()
+function ScrollPageHeader({
+  title,
+  onBack,
+  backDisabled = false,
+  centerInWorkspace = false,
+}: {
+  title: string
+  onBack: () => void
+  backDisabled?: boolean
+  centerInWorkspace?: boolean
+}) {
   const [visible, setVisible] = useState(false)
-  const title = customerPageTitle(location.pathname)
 
   useEffect(() => {
     let revealTimer: number | undefined
@@ -4181,6 +4190,34 @@ function CustomerScrollHeader() {
     }
   }, [])
 
+  return createPortal(
+    <nav
+      className={`scroll-page-header${visible ? ' visible' : ''}${centerInWorkspace ? ' workspace-centered' : ''}`}
+      aria-label={`${title} navigation`}
+      aria-hidden={!visible}
+      inert={!visible}
+    >
+      <button
+        className="scroll-page-header-back"
+        type="button"
+        aria-label="Go back"
+        onClick={onBack}
+        disabled={backDisabled}
+      >
+        <ArrowLeft className="icon" aria-hidden="true" />
+      </button>
+      <span className="scroll-page-header-title">{title}</span>
+      <span className="scroll-page-header-brand" aria-hidden="true">P+</span>
+    </nav>,
+    document.body,
+  )
+}
+
+function CustomerScrollHeader() {
+  const navigate = useNavigate()
+  const location = useLocation()
+  const title = customerPageTitle(location.pathname)
+
   const goBack = () => {
     const historyState = window.history.state
     if (
@@ -4193,21 +4230,7 @@ function CustomerScrollHeader() {
     navigate('/')
   }
 
-  return createPortal(
-    <nav
-      className={`customer-scroll-header${visible ? ' visible' : ''}`}
-      aria-label={`${title} navigation`}
-      aria-hidden={!visible}
-      inert={!visible}
-    >
-      <button className="customer-scroll-back" type="button" aria-label="Go back" onClick={goBack}>
-        <ArrowLeft className="icon" aria-hidden="true" />
-      </button>
-      <span className="customer-scroll-title">{title}</span>
-      <span className="customer-scroll-brand" aria-hidden="true">P+</span>
-    </nav>,
-    document.body,
-  )
+  return <ScrollPageHeader key={location.pathname} title={title} onBack={goBack} />
 }
 
 function CustomerMedicineEnquiriesPage({
@@ -12326,15 +12349,73 @@ type AdminAuditEvent = {
   actorName: string
   createdAt: string
 }
-type AdminScreen = 'overview' | 'queue' | 'review' | 'directory' | 'audit' | 'catalogue'
+type AdminSubscription = {
+  pharmacyId: number
+  pharmacyName: string
+  email: string | null
+  city: string | null
+  state: string | null
+  approvalStatus: string
+  validUntil: string | null
+  active: boolean
+  paymentRequestId: number | null
+  paymentRequestStatus: 'pending' | 'approved' | 'rejected' | null
+  paymentRequestedAt: string | null
+  paymentResolutionNote: string | null
+}
+type AdminSubscriptionDetails = {
+  pharmacy: {
+    id: number
+    name: string
+    email: string | null
+    phone: string | null
+    address: string | null
+    city: string | null
+    state: string | null
+    postalCode: string | null
+    gstin: string | null
+    drugLicenseNumber: string | null
+    approvalStatus: string
+    createdAt: string
+    ownerName: string | null
+    ownerEmail: string | null
+    ownerPhone: string | null
+    registrationNumber: string | null
+    licenseNumber: string | null
+    licenseExpiryDate: string | null
+  }
+  products: { totalProducts: number; listedProducts: number }
+  revenue: { today: number; week: number; month: number; paidOrdersLast30Days: number }
+  topProducts: Array<{ name: string; unitsSold: number; orders: number }>
+  revenueDefinition: string
+}
+function formatAdminCurrency(value: number) {
+  return new Intl.NumberFormat('en-IN', {
+    style: 'currency',
+    currency: 'INR',
+    maximumFractionDigits: 2,
+  }).format(value)
+}
+type AdminScreen = 'overview' | 'queue' | 'review' | 'directory' | 'audit' | 'catalogue' | 'subscription'
 
 function AdminPage({ session, onSignOut }: { session: AccountSession; onSignOut: () => void }) {
   const [screen, setScreen] = useState<AdminScreen>('overview')
+  const [subscriptionFilter, setSubscriptionFilter] = useState<'active' | 'pending' | 'paused'>('active')
   const [overview, setOverview] = useState<AdminOverview | null>(null)
   const [pharmacies, setPharmacies] = useState<AdminPharmacy[]>([])
   const [selectedPharmacy, setSelectedPharmacy] = useState<AdminPharmacy | null>(null)
   const [selectedPharmacyId, setSelectedPharmacyId] = useState<number | null>(null)
   const [auditEvents, setAuditEvents] = useState<AdminAuditEvent[]>([])
+  const [subscriptions, setSubscriptions] = useState<AdminSubscription[]>([])
+  const [viewingSubscription, setViewingSubscription] = useState<AdminSubscription | null>(null)
+  const [subscriptionDetails, setSubscriptionDetails] = useState<AdminSubscriptionDetails | null>(null)
+  const [subscriptionDetailsLoading, setSubscriptionDetailsLoading] = useState(false)
+  const [subscriptionDetailsError, setSubscriptionDetailsError] = useState('')
+  const [subscriptionQrAvailable, setSubscriptionQrAvailable] = useState(false)
+  const [subscriptionQrDataUrl, setSubscriptionQrDataUrl] = useState('')
+  const [subscriptionQrFile, setSubscriptionQrFile] = useState<File | null>(null)
+  const [subscriptionGrantReasons, setSubscriptionGrantReasons] = useState<Record<number, string>>({})
+  const [subscriptionRejectionReasons, setSubscriptionRejectionReasons] = useState<Record<number, string>>({})
   const [auditType, setAuditType] = useState<'all' | 'reviews' | 'access'>('all')
   const [queueStatus, setQueueStatus] = useState('pending')
   const [directoryStatus, setDirectoryStatus] = useState('all')
@@ -12369,6 +12450,23 @@ function AdminPage({ session, onSignOut }: { session: AccountSession; onSignOut:
     if (!response.ok) throw new Error(result.error || 'Could not load the audit history.')
     setAuditEvents(result.events ?? [])
   }, [session.token])
+  const loadSubscriptions = useCallback(async () => {
+    const response = await authenticatedApiFetch('/api/admin/subscriptions', session.token)
+    const result = await response.json() as { items?: AdminSubscription[]; qrAvailable?: boolean; error?: string }
+    if (!response.ok) throw new Error(result.error || 'Could not load pharmacy subscriptions.')
+    setSubscriptions(result.items ?? [])
+    setSubscriptionQrAvailable(result.qrAvailable ?? false)
+  }, [session.token])
+  const loadSubscriptionQr = useCallback(async () => {
+    const response = await authenticatedApiFetch('/api/admin/subscriptions/qr', session.token)
+    if (response.status === 404) {
+      setSubscriptionQrDataUrl('')
+      return
+    }
+    const result = await response.json() as { dataUrl?: string; error?: string }
+    if (!response.ok) throw new Error(result.error || 'Could not load the subscription QR.')
+    setSubscriptionQrDataUrl(result.dataUrl ?? '')
+  }, [session.token])
 
   useEffect(() => {
     let cancelled = false
@@ -12381,6 +12479,7 @@ function AdminPage({ session, onSignOut }: { session: AccountSession; onSignOut:
         if (screen === 'directory') await loadPharmacies(directoryStatus, directorySearch)
         if (screen === 'review' && selectedPharmacyId) await loadSelectedPharmacy(selectedPharmacyId)
         if (screen === 'audit') await loadAudit(auditType)
+        if (screen === 'subscription') await Promise.all([loadSubscriptions(), loadSubscriptionQr()])
       } catch (reason) {
         if (!cancelled) setError(reason instanceof Error ? reason.message : 'Could not load administration data.')
       } finally {
@@ -12389,7 +12488,7 @@ function AdminPage({ session, onSignOut }: { session: AccountSession; onSignOut:
     }
     void load()
     return () => { cancelled = true }
-  }, [screen, queueStatus, directoryStatus, directorySearch, selectedPharmacyId, auditType, session.token, refreshOverview, loadPharmacies, loadSelectedPharmacy, loadAudit])
+  }, [screen, queueStatus, directoryStatus, directorySearch, selectedPharmacyId, auditType, session.token, refreshOverview, loadPharmacies, loadSelectedPharmacy, loadAudit, loadSubscriptions, loadSubscriptionQr])
 
   const openReview = (id: number) => {
     setSelectedPharmacyId(id)
@@ -12445,15 +12544,226 @@ function AdminPage({ session, onSignOut }: { session: AccountSession; onSignOut:
     }
   }
 
+  const uploadSubscriptionQr = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!subscriptionQrFile) {
+      setError('Choose a payment QR image to upload.')
+      return
+    }
+    setSaving(true)
+    setError('')
+    try {
+      const body = new FormData()
+      body.append('file', subscriptionQrFile)
+      const response = await authenticatedApiFetch('/api/admin/subscriptions/qr', session.token, {
+        method: 'POST',
+        body,
+      })
+      const result = await response.json() as { error?: string }
+      if (!response.ok) throw new Error(result.error || 'Could not upload the subscription QR.')
+      setSubscriptionQrFile(null)
+      setMessage('Subscription payment QR updated.')
+      await Promise.all([loadSubscriptions(), loadSubscriptionQr()])
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not upload the subscription QR.')
+    } finally {
+      setSaving(false)
+    }
+  }
+  const removeSubscriptionQr = async () => {
+    setSaving(true)
+    setError('')
+    try {
+      const response = await authenticatedApiFetch('/api/admin/subscriptions/qr', session.token, { method: 'DELETE' })
+      if (!response.ok) {
+        const result = await response.json() as { error?: string }
+        throw new Error(result.error || 'Could not remove the subscription QR.')
+      }
+      setMessage('Subscription payment QR removed.')
+      await Promise.all([loadSubscriptions(), loadSubscriptionQr()])
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not remove the subscription QR.')
+    } finally {
+      setSaving(false)
+    }
+  }
+  const grantSubscription = async (pharmacyId: number) => {
+    const reason = subscriptionGrantReasons[pharmacyId]?.trim() ?? ''
+    if (reason.length < 3) {
+      setError('Enter an admin note of at least 3 characters. Access is granted for 30 days.')
+      return
+    }
+    setSaving(true)
+    setError('')
+    try {
+      const response = await authenticatedApiFetch(`/api/admin/subscriptions/${pharmacyId}/grant`, session.token, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason }),
+      })
+      const result = await response.json() as { error?: string; validUntil?: string }
+      if (!response.ok) throw new Error(result.error || 'Could not grant pharmacy access.')
+      if (!result.validUntil) throw new Error('The server did not return the calculated subscription expiry date.')
+      setMessage(`30-day subscription access granted through ${new Date(`${result.validUntil}T00:00:00`).toLocaleDateString()}.`)
+      setSubscriptionGrantReasons((current) => ({ ...current, [pharmacyId]: '' }))
+      await loadSubscriptions()
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not grant pharmacy access.')
+    } finally {
+      setSaving(false)
+    }
+  }
+  const rejectSubscriptionPayment = async (pharmacyId: number) => {
+    const reason = subscriptionRejectionReasons[pharmacyId]?.trim() ?? ''
+    if (reason.length < 3) {
+      setError('Enter a payment review note of at least 3 characters before rejecting.')
+      return
+    }
+    setSaving(true)
+    setError('')
+    try {
+      const response = await authenticatedApiFetch(`/api/admin/subscriptions/${pharmacyId}/reject`, session.token, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason }),
+      })
+      const result = await response.json() as { error?: string }
+      if (!response.ok) throw new Error(result.error || 'Could not reject the payment request.')
+      setMessage('Payment request rejected. The pharmacy can submit a new request.')
+      setSubscriptionRejectionReasons((current) => ({ ...current, [pharmacyId]: '' }))
+      await loadSubscriptions()
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not reject the payment request.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const viewSubscriptionDetails = async (item: AdminSubscription) => {
+    setViewingSubscription(item)
+    setSubscriptionDetails(null)
+    setSubscriptionDetailsError('')
+    setSubscriptionDetailsLoading(true)
+    try {
+      const response = await authenticatedApiFetch(`/api/admin/subscriptions/${item.pharmacyId}/details`, session.token)
+      const result = await response.json() as AdminSubscriptionDetails & { error?: string }
+      if (!response.ok) throw new Error(result.error || 'Could not load pharmacy details.')
+      setSubscriptionDetails(result)
+    } catch (reason) {
+      setSubscriptionDetailsError(reason instanceof Error ? reason.message : 'Could not load pharmacy details.')
+    } finally {
+      setSubscriptionDetailsLoading(false)
+    }
+  }
+
+  const pendingSubscriptionRequests = subscriptions.filter((item) => item.paymentRequestStatus === 'pending')
+  const activeSubscriptions = subscriptions.filter((item) => item.active && item.paymentRequestStatus !== 'pending')
+  const pausedSubscriptions = subscriptions.filter((item) => !item.active && item.paymentRequestStatus !== 'pending')
+  const renderSubscriptionCard = (item: AdminSubscription) => {
+    const statusLabel = item.active ? 'Active' : 'Paused'
+    const requestLabel = item.paymentRequestStatus
+      ? item.paymentRequestStatus === 'pending' ? 'Payment review pending' : `Payment ${item.paymentRequestStatus}`
+      : 'No payment request'
+    return (
+      <article className="admin-subscription-pharmacy" key={item.pharmacyId}>
+        <header className="admin-subscription-pharmacy-heading">
+          <div><h4>{item.pharmacyName}</h4><p>{[item.city, item.state].filter(Boolean).join(', ') || item.email || 'Pharmacy account'}</p></div>
+          <span className={`admin-status-pill ${item.active ? 'approved' : 'incomplete'}`}>{statusLabel}</span>
+        </header>
+        <dl className="admin-subscription-details">
+          <div><dt>30-day access through</dt><dd>{item.validUntil ? new Date(`${item.validUntil}T00:00:00`).toLocaleDateString() : 'No subscription'}</dd></div>
+          <div><dt>Payment status</dt><dd>{requestLabel}</dd></div>
+          {item.paymentRequestedAt && <div><dt>Request received</dt><dd>{new Date(item.paymentRequestedAt).toLocaleString()}</dd></div>}
+        </dl>
+        {item.paymentResolutionNote && <p className="admin-subscription-help">Latest review note: {item.paymentResolutionNote}</p>}
+        <div className="admin-subscription-grant">
+          <div className="admin-subscription-duration"><span>Access duration</span><strong>30 days from grant date</strong></div>
+          <label>Admin note
+            <input
+              type="text"
+              minLength={3}
+              maxLength={500}
+              value={subscriptionGrantReasons[item.pharmacyId] ?? ''}
+              placeholder="e.g. UPI payment confirmed"
+              onChange={(event) => setSubscriptionGrantReasons((current) => ({ ...current, [item.pharmacyId]: event.target.value }))}
+            />
+          </label>
+          <button type="button" className="primary-cta dark" disabled={saving} onClick={() => void grantSubscription(item.pharmacyId)}>
+            {item.active ? 'Renew for 30 days' : 'Grant 30-day access'}
+          </button>
+        </div>
+        {item.paymentRequestStatus === 'pending' && (
+          <div className="admin-subscription-reject">
+            <label>Payment review note
+              <input
+                type="text"
+                minLength={3}
+                maxLength={500}
+                value={subscriptionRejectionReasons[item.pharmacyId] ?? ''}
+                placeholder="Required if payment cannot be confirmed"
+                onChange={(event) => setSubscriptionRejectionReasons((current) => ({ ...current, [item.pharmacyId]: event.target.value }))}
+              />
+            </label>
+            <button type="button" className="quiet-action danger-action" disabled={saving} onClick={() => void rejectSubscriptionPayment(item.pharmacyId)}>Reject request</button>
+          </div>
+        )}
+        <button
+          type="button"
+          className="admin-subscription-view"
+          disabled={subscriptionDetailsLoading}
+          onClick={() => void viewSubscriptionDetails(item)}
+        >
+          View pharmacy details
+        </button>
+      </article>
+    )
+  }
+  const subscriptionGroups: Array<{
+    id: 'active' | 'pending' | 'paused'
+    title: string
+    items: AdminSubscription[]
+    emptyMessage: string
+  }> = [
+    { id: 'active', title: 'Active', items: activeSubscriptions, emptyMessage: 'No active pharmacy subscriptions.' },
+    { id: 'pending', title: 'Pending', items: pendingSubscriptionRequests, emptyMessage: 'No payment requests are waiting for review.' },
+    { id: 'paused', title: 'Paused', items: pausedSubscriptions, emptyMessage: 'No paused pharmacy accounts.' },
+  ]
+  const selectedSubscriptionGroup = subscriptionGroups.find((group) => group.id === subscriptionFilter) ?? subscriptionGroups[0]
+
   const screens: Array<{ id: AdminScreen; label: string; icon: LucideIcon }> = [
     { id: 'overview', label: 'Dashboard', icon: Home },
     { id: 'queue', label: 'Review queue', icon: ClipboardList },
     { id: 'directory', label: 'Pharmacies', icon: Store },
     { id: 'catalogue', label: 'Medicine catalogue', icon: Pill },
+    { id: 'subscription', label: 'Subscriptions', icon: CreditCard },
     { id: 'audit', label: 'Audit history', icon: ShieldCheck },
   ]
+  const adminHeaderTitles: Record<AdminScreen, string> = {
+    overview: 'Marketplace dashboard',
+    queue: 'Pharmacy review queue',
+    review: selectedPharmacy ? `Review: ${selectedPharmacy.name}` : 'Pharmacy review',
+    directory: 'Pharmacy directory',
+    audit: 'Audit history',
+    catalogue: 'Medicine catalogue',
+    subscription: 'Pharmacy subscriptions',
+  }
+  const goBack = () => {
+    setError('')
+    setMessage('')
+    if (screen === 'review') {
+      setScreen('queue')
+    } else if (screen !== 'overview') {
+      setScreen('overview')
+    }
+  }
   return (
     <main className="admin-page">
+      <ScrollPageHeader
+        key={adminHeaderTitles[screen]}
+        title={adminHeaderTitles[screen]}
+        onBack={goBack}
+        backDisabled={screen === 'overview'}
+      />
       <header className="admin-header">
         <div className="admin-brand"><div className="brand-mark">P+</div><div><h1>Administration</h1><p>Verified marketplace operations</p></div></div>
         <button className="quiet-action" onClick={onSignOut}><LogOut className="icon" /> Sign out</button>
@@ -12550,6 +12860,170 @@ function AdminPage({ session, onSignOut }: { session: AccountSession; onSignOut:
         <section className="admin-content" aria-labelledby="admin-directory-title">
           <div className="admin-title-row"><div><span className="admin-eyebrow">A04 · Marketplace</span><h2 id="admin-directory-title">Pharmacy directory</h2><p>Search real pharmacy records and inspect their approval state.</p></div><div className="admin-directory-filters"><label className="admin-filter">Status<select value={directoryStatus} onChange={(event) => setDirectoryStatus(event.target.value)}><option value="all">All pharmacies</option><option value="pending">Pending review</option><option value="incomplete">Verification not submitted</option><option value="approved">Approved</option><option value="rejected">Rejected</option><option value="revoked">Revoked</option></select></label><label className="admin-search"><Search className="icon" /><input value={directorySearch} onChange={(event) => setDirectorySearch(event.target.value)} placeholder="Search name, city, email" /></label></div></div>
           <div className="admin-record-list">{pharmacies.map((item) => <article className="admin-record" key={item.id}><div><div className="admin-record-heading"><h3>{item.name}</h3><span className={`admin-status-pill ${adminPharmacyStatusClass(item)}`}>{adminPharmacyStatusLabel(item)}</span></div><p>{[item.address, item.city, item.state].filter(Boolean).join(', ') || 'Address not provided'}</p><p>{item.email || 'Email unavailable'}{item.phone ? ` · ${item.phone}` : ''}</p></div><button type="button" className="quiet-action" onClick={() => openReview(item.id)}>View details <ArrowUpRight className="icon" /></button></article>)}{!pharmacies.length && !loading && <p className="admin-empty">No pharmacies match this search.</p>}</div>
+        </section>
+      )}
+
+      {screen === 'subscription' && (
+        <section className="admin-content" aria-labelledby="admin-subscription-title">
+          <div className="admin-title-row">
+            <div>
+              <span className="admin-eyebrow">A06 · Billing and access</span>
+              <h2 id="admin-subscription-title">Pharmacy subscriptions</h2>
+              <p>Manage the shared ₹499 payment QR, review payment requests and grant a fixed 30-day period from the grant date.</p>
+            </div>
+          </div>
+          <div className="admin-subscription-layout">
+            <article className="admin-subscription-qr-card">
+              <div className="admin-card-heading">
+                <div><h3>Payment QR</h3><p>Shown to pharmacy owners when they choose Ready to buy.</p></div>
+                <span className={`admin-status-pill ${subscriptionQrAvailable ? 'approved' : 'incomplete'}`}>
+                  {subscriptionQrAvailable ? 'Configured' : 'Not configured'}
+                </span>
+              </div>
+              {subscriptionQrDataUrl && (
+                <img className="admin-subscription-qr-preview" src={subscriptionQrDataUrl} alt="Current subscription payment QR" />
+              )}
+              <form className="admin-subscription-upload" onSubmit={(event) => void uploadSubscriptionQr(event)}>
+                <label>Upload QR image (PNG, JPEG or WebP, max 1 MB)
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    onChange={(event) => setSubscriptionQrFile(event.target.files?.[0] ?? null)}
+                  />
+                </label>
+                <div className="admin-subscription-actions">
+                  <button type="submit" className="primary-cta dark" disabled={saving || !subscriptionQrFile}>
+                    {saving ? 'Saving…' : subscriptionQrAvailable ? 'Replace QR' : 'Upload QR'}
+                  </button>
+                  {subscriptionQrAvailable && <button type="button" className="quiet-action danger-action" disabled={saving} onClick={() => void removeSubscriptionQr()}>Remove QR</button>}
+                </div>
+              </form>
+              <p className="admin-subscription-help">Owners pay ₹499 for 30 days through this QR. Payment is not automatically verified; grant access only after confirming the payment.</p>
+            </article>
+            <article className="admin-subscription-summary">
+              <h3>Access policy</h3>
+              <p><strong>₹499 / 30 days</strong> · access expires 30 days after the administrator grants it.</p>
+              <p>When access expires, the pharmacy workspace is paused and its medicines are hidden from customers. Existing medicines, orders, stock and account data remain stored.</p>
+              <p>After confirming payment, grant a new 30-day period and add a short audit note. The owner can then continue from the same saved workspace.</p>
+            </article>
+          </div>
+          <div className="admin-subscription-list-heading">
+            <h3>Pharmacy subscriptions</h3>
+            <button type="button" className="quiet-action" disabled={saving || loading} onClick={() => void Promise.all([loadSubscriptions(), loadSubscriptionQr()]).catch((reason) => setError(String(reason)))}><RefreshCw className="icon" /> Refresh</button>
+          </div>
+          <div className="admin-subscription-tabs" role="tablist" aria-label="Filter pharmacy subscriptions">
+            {subscriptionGroups.map((group) => (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={subscriptionFilter === group.id}
+                aria-controls="admin-subscription-tabpanel"
+                className={subscriptionFilter === group.id ? 'selected' : ''}
+                key={group.id}
+                onClick={() => setSubscriptionFilter(group.id)}
+              >
+                {group.title}<span>{group.items.length}</span>
+              </button>
+            ))}
+          </div>
+          <section
+            className="admin-subscription-tabpanel"
+            id="admin-subscription-tabpanel"
+            role="tabpanel"
+            aria-label={`${selectedSubscriptionGroup.title} pharmacies`}
+          >
+            {selectedSubscriptionGroup.items.length
+              ? <div className="admin-subscription-list">{selectedSubscriptionGroup.items.map(renderSubscriptionCard)}</div>
+              : !loading && <p className="admin-empty">{selectedSubscriptionGroup.emptyMessage}</p>}
+            {!subscriptions.length && !loading && <p className="admin-empty">No pharmacy accounts are available.</p>}
+          </section>
+          {viewingSubscription && (
+            <div className="admin-subscription-view-backdrop" onMouseDown={(event) => {
+              if (event.target === event.currentTarget && !subscriptionDetailsLoading) setViewingSubscription(null)
+            }}>
+              <section
+                className="admin-subscription-profile-dialog"
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="admin-subscription-details-title"
+                onKeyDown={(event) => {
+                  if (event.key === 'Escape' && !subscriptionDetailsLoading) setViewingSubscription(null)
+                }}
+              >
+                <header className="admin-subscription-profile-heading">
+                  <div>
+                    <span className="admin-eyebrow">PHARMACY PROFILE</span>
+                    <h2 id="admin-subscription-details-title">{subscriptionDetails?.pharmacy.name ?? viewingSubscription.pharmacyName}</h2>
+                    <p>{viewingSubscription.active ? 'Subscription active' : 'Subscription paused'} · {viewingSubscription.validUntil ? `access through ${new Date(`${viewingSubscription.validUntil}T00:00:00`).toLocaleDateString()}` : 'no subscription granted'}</p>
+                  </div>
+                  <button type="button" className="quiet-action" aria-label="Close pharmacy details" autoFocus onClick={() => setViewingSubscription(null)} disabled={subscriptionDetailsLoading}><X className="icon" /></button>
+                </header>
+                {subscriptionDetailsLoading && <p className="admin-loading" role="status">Loading pharmacy profile and sales summary…</p>}
+                {subscriptionDetailsError && <p className="auth-error" role="alert">{subscriptionDetailsError}</p>}
+                {subscriptionDetails && (
+                  <>
+                    <section className="admin-subscription-profile-section" aria-labelledby="admin-subscription-performance-title">
+                      <div className="admin-subscription-profile-section-heading">
+                        <div><h3 id="admin-subscription-performance-title">Business performance</h3><p>Verified figures from this pharmacy’s catalog and paid orders.</p></div>
+                        <span className={`admin-status-pill ${subscriptionDetails.pharmacy.approvalStatus === 'approved' ? 'approved' : 'incomplete'}`}>{subscriptionDetails.pharmacy.approvalStatus}</span>
+                      </div>
+                      <div className="admin-subscription-metrics">
+                        <article><span>Products uploaded</span><strong>{subscriptionDetails.products.totalProducts.toLocaleString('en-IN')}</strong></article>
+                        <article><span>Currently listed</span><strong>{subscriptionDetails.products.listedProducts.toLocaleString('en-IN')}</strong></article>
+                        <article><span>Revenue today</span><strong>{formatAdminCurrency(subscriptionDetails.revenue.today)}</strong></article>
+                        <article><span>Last 7 days</span><strong>{formatAdminCurrency(subscriptionDetails.revenue.week)}</strong></article>
+                        <article><span>Last 30 days</span><strong>{formatAdminCurrency(subscriptionDetails.revenue.month)}</strong></article>
+                        <article><span>Paid orders · 30 days</span><strong>{subscriptionDetails.revenue.paidOrdersLast30Days.toLocaleString('en-IN')}</strong></article>
+                      </div>
+                      <p className="admin-subscription-revenue-definition">{subscriptionDetails.revenueDefinition}</p>
+                    </section>
+                    <div className="admin-subscription-profile-columns">
+                      <section className="admin-subscription-profile-section" aria-labelledby="admin-subscription-contact-title">
+                        <h3 id="admin-subscription-contact-title">Pharmacy and owner</h3>
+                        <dl className="admin-subscription-profile-details">
+                          <div><dt>Owner</dt><dd>{subscriptionDetails.pharmacy.ownerName || 'Not provided'}</dd></div>
+                          <div><dt>Owner phone</dt><dd>{subscriptionDetails.pharmacy.ownerPhone || 'Not provided'}</dd></div>
+                          <div><dt>Owner email</dt><dd>{subscriptionDetails.pharmacy.ownerEmail || 'Not provided'}</dd></div>
+                          <div><dt>Pharmacy phone</dt><dd>{subscriptionDetails.pharmacy.phone || 'Not provided'}</dd></div>
+                          <div><dt>Pharmacy email</dt><dd>{subscriptionDetails.pharmacy.email || 'Not provided'}</dd></div>
+                          <div><dt>Address</dt><dd>{[
+                            subscriptionDetails.pharmacy.address,
+                            subscriptionDetails.pharmacy.city,
+                            subscriptionDetails.pharmacy.state,
+                            subscriptionDetails.pharmacy.postalCode,
+                          ].filter(Boolean).join(', ') || 'Not provided'}</dd></div>
+                          <div><dt>GSTIN</dt><dd>{subscriptionDetails.pharmacy.gstin || 'Not provided'}</dd></div>
+                          <div><dt>Drug license</dt><dd>{subscriptionDetails.pharmacy.licenseNumber || subscriptionDetails.pharmacy.drugLicenseNumber || 'Not provided'}</dd></div>
+                          <div><dt>Registration number</dt><dd>{subscriptionDetails.pharmacy.registrationNumber || 'Not provided'}</dd></div>
+                          <div><dt>License expiry</dt><dd>{subscriptionDetails.pharmacy.licenseExpiryDate ? new Date(`${subscriptionDetails.pharmacy.licenseExpiryDate}T00:00:00`).toLocaleDateString() : 'Not provided'}</dd></div>
+                          <div><dt>Account created</dt><dd>{new Date(subscriptionDetails.pharmacy.createdAt).toLocaleDateString()}</dd></div>
+                          <div><dt>Payment review</dt><dd>{viewingSubscription.paymentRequestStatus ? viewingSubscription.paymentRequestStatus.replaceAll('_', ' ') : 'No request submitted'}</dd></div>
+                        </dl>
+                      </section>
+                      <section className="admin-subscription-profile-section" aria-labelledby="admin-subscription-top-products-title">
+                        <h3 id="admin-subscription-top-products-title">Top-selling products</h3>
+                        <p className="admin-subscription-profile-caption">All-time ranking by units sold in paid orders.</p>
+                        {subscriptionDetails.topProducts.length ? (
+                          <div className="admin-subscription-products-table-wrap">
+                            <table className="admin-subscription-products-table">
+                              <thead><tr><th scope="col">Product</th><th scope="col">Units</th><th scope="col">Orders</th></tr></thead>
+                              <tbody>{subscriptionDetails.topProducts.map((product, index) => (
+                                <tr key={`${product.name}-${index}`}>
+                                  <td><span className="admin-subscription-product-rank">{index + 1}</span>{product.name}</td>
+                                  <td>{product.unitsSold.toLocaleString('en-IN')}</td>
+                                  <td>{product.orders.toLocaleString('en-IN')}</td>
+                                </tr>
+                              ))}</tbody>
+                            </table>
+                          </div>
+                        ) : <p className="admin-empty">No paid product sales have been recorded yet.</p>}
+                      </section>
+                    </div>
+                  </>
+                )}
+              </section>
+            </div>
+          )}
         </section>
       )}
 
@@ -13418,11 +13892,39 @@ function DashboardPage({
   const location = useLocation()
   const shouldReduceMotion = useReducedMotion()
   const isOwner = ownerSession.user.role === 'pharmacy_owner'
+  const isPharmacyUser = isOwner || ownerSession.user.role === 'pharmacy_staff'
   const staffHomeSection = ownerSession.user.staffRole === 'inventory'
     ? 'medicines'
     : ownerSession.user.staffRole === 'pharmacist' ? 'prescriptions' : 'pos'
   const defaultSection = isOwner ? 'home' : staffHomeSection
   const activeSection = orderId ? 'orders' : enquiryId ? 'medicine-enquiries' : section ?? defaultSection
+  const [subscriptionStatus, setSubscriptionStatus] = useState<OwnerSubscriptionStatus | null>(null)
+  const [subscriptionStatusLoading, setSubscriptionStatusLoading] = useState(isPharmacyUser)
+  const [subscriptionStatusError, setSubscriptionStatusError] = useState('')
+  const refreshSubscriptionStatus = useCallback(async () => {
+    if (!isPharmacyUser) return
+    try {
+      const response = await ownerApiFetch('/api/owner/subscription', ownerSession.token)
+      const result = await response.json() as OwnerSubscriptionStatus & { error?: string }
+      if (!response.ok) throw new Error(result.error || 'Could not load subscription status.')
+      setSubscriptionStatus(result)
+      setSubscriptionStatusError('')
+    } catch (requestError) {
+      setSubscriptionStatus(null)
+      setSubscriptionStatusError(requestError instanceof Error
+        ? requestError.message
+        : 'Could not load subscription status.')
+    } finally {
+      setSubscriptionStatusLoading(false)
+    }
+  }, [isPharmacyUser, ownerSession.token])
+  useEffect(() => {
+    if (!isPharmacyUser) return
+    // oxlint-disable-next-line react/set-state-in-effect
+    void refreshSubscriptionStatus()
+    const interval = window.setInterval(() => void refreshSubscriptionStatus(), 60_000)
+    return () => window.clearInterval(interval)
+  }, [isPharmacyUser, refreshSubscriptionStatus])
   const visibleSidebarItems = isOwner
     ? sidebarItems
     : sidebarItems.filter(({ label }) => {
@@ -13440,6 +13942,12 @@ function DashboardPage({
       description: 'Delivery, pickup and payment settings',
       icon: Settings,
       links: [{ label: 'Open settings', section: 'settings' }],
+    },
+    {
+      label: 'Subscription',
+      description: '₹499 per 30 days · renewal and access status',
+      icon: CreditCard,
+      links: [{ label: 'Manage subscription', section: 'subscription' }],
     },
     {
       label: 'Verification',
@@ -13494,7 +14002,7 @@ function DashboardPage({
     '/api/owner/notifications',
     ownerSession.token,
     ownerApiFetch,
-    isOwner,
+    isOwner && subscriptionStatus?.active === true,
   )
   const [verificationData, setVerificationData] = useState<OwnerVerificationData | null>(null)
   const [verificationStatusError, setVerificationStatusError] = useState('')
@@ -13516,9 +14024,10 @@ function DashboardPage({
   }, [ownerSession.token])
   useRetryingPolling(
     loadVerificationStatus,
-    isOwner && verificationData?.pharmacy.approvalStatus !== 'approved',
+    isOwner && subscriptionStatus?.active === true &&
+      verificationData?.pharmacy.approvalStatus !== 'approved',
   )
-  const verificationPromptOpen = isOwner &&
+  const verificationPromptOpen = isOwner && subscriptionStatus?.active === true &&
     verificationData !== null &&
     verificationData.pharmacy.approvalStatus !== 'approved' &&
     !verificationPromptDeferred
@@ -13577,6 +14086,7 @@ function DashboardPage({
     'application-status': 'Application status',
     alerts: 'Inventory alerts',
     staff: 'Staff and permissions',
+    subscription: 'Subscription',
   }
   const purchasePageView = activeSection === 'purchases' ? new URLSearchParams(location.search).get('view') : null
   const medicinePageView = activeSection === 'medicines' ? new URLSearchParams(location.search).get('view') : null
@@ -13612,6 +14122,8 @@ function DashboardPage({
       ? 'Edit catalog details; use batch tools for stock changes.'
     : activeSection === 'medicines' && medicinePageView === 'adjustment'
       ? 'Record a reasoned batch adjustment or physical stock count.'
+    : activeSection === 'subscription'
+      ? '₹499 per 30 days · manual payment review and access dates.'
     : activeSection === 'medicines'
       ? 'Medicines, stock and expiry for this pharmacy.'
     : activeSection === 'staff' && staffPageView === 'new'
@@ -13621,10 +14133,50 @@ function DashboardPage({
         : activeSection === 'purchases' && purchasePageView === 'receipt'
           ? 'Receive approved quantities into traceable pharmacy stock.'
           : `Manage your pharmacy ${activeSection} at a glance.`
+  const canGoBack = Boolean(orderId || enquiryId || activeSection !== defaultSection)
+  const goBack = () => {
+    if (!canGoBack) return
+    const historyState = window.history.state
+    if (
+      historyState && typeof historyState === 'object' &&
+      'idx' in historyState && typeof historyState.idx === 'number' && historyState.idx > 0
+    ) {
+      navigate(-1)
+      return
+    }
+    const fallbackSection = defaultSection === 'home' ? '/dashboard' : `/dashboard/${defaultSection}`
+    navigate(orderId ? '/dashboard/orders' : enquiryId ? '/dashboard/medicine-enquiries' : fallbackSection)
+  }
 
   useEffect(() => {
     if (!isOwner && !section && !enquiryId) navigate(`/dashboard/${defaultSection}`, { replace: true })
   }, [defaultSection, enquiryId, isOwner, navigate, section])
+
+  if (isPharmacyUser && subscriptionStatusLoading) {
+    return <main className="owner-subscription-loading" role="status">Loading subscription status…</main>
+  }
+  if (isPharmacyUser && !subscriptionStatus) {
+    return (
+      <main className="owner-subscription-loading">
+        <p role="alert">{subscriptionStatusError || 'Could not verify subscription access.'}</p>
+        <button type="button" className="quiet-action" onClick={() => void refreshSubscriptionStatus()}>Try again</button>
+        <button type="button" className="owner-subscription-signout" onClick={onSignOut}><LogOut aria-hidden="true" /> Sign out</button>
+      </main>
+    )
+  }
+  if (isPharmacyUser && subscriptionStatus && !subscriptionStatus.active) {
+    return (
+      <main className="owner-subscription-gate">
+        <PharmacySubscriptionPage
+          session={ownerSession}
+          subscription={subscriptionStatus}
+          onRefresh={refreshSubscriptionStatus}
+          onSignOut={onSignOut}
+          isFrozen
+        />
+      </main>
+    )
+  }
 
   const canAccessCurrentSection = activeSection === 'more'
     ? moreWorkspaceItems.length > 0
@@ -13633,13 +14185,21 @@ function DashboardPage({
 
   return (
     <>
+    {!verificationPromptOpen && (
+      <ScrollPageHeader
+        key={`${location.pathname}${location.search}`}
+        title={dashboardHeaderTitle}
+        onBack={goBack}
+        backDisabled={!canGoBack}
+        centerInWorkspace
+      />
+    )}
     <OwnerApplicationShell
       activeSection={activeSection}
       pageTitle={dashboardHeaderTitle}
       pageSubtitle={dashboardHeaderSubtitle}
       navigation={visibleSidebarItems}
       showMore={moreWorkspaceItems.length > 0}
-      showOverviewLink={activeSection !== 'home' && !orderId}
       showAccountName={activeSection !== 'more'}
       isOwner={isOwner}
       notificationCount={notificationCount}
@@ -13710,6 +14270,15 @@ function DashboardPage({
             />
           )}
           {isOwner && activeSection === 'application-status' && <PharmacyApplicationStatusScreen token={ownerSession.token} />}
+          {isOwner && activeSection === 'subscription' && subscriptionStatus && (
+            <PharmacySubscriptionPage
+              session={ownerSession}
+              subscription={subscriptionStatus}
+              onRefresh={refreshSubscriptionStatus}
+              onSignOut={onSignOut}
+              isFrozen={false}
+            />
+          )}
           {(isOwner || ownerSession.user.staffRole === 'inventory') && activeSection === 'alerts' && (
             <PharmacyAlertsScreen
               token={ownerSession.token}
@@ -13866,6 +14435,166 @@ function OwnerMoreWorkspace({
         <LogOut aria-hidden="true" />
         Sign out
       </button>
+    </section>
+  )
+}
+
+type OwnerSubscriptionStatus = {
+  pharmacyId: number
+  pharmacyName: string
+  validUntil: string | null
+  active: boolean
+  qrAvailable: boolean
+  paymentRequestId: number | null
+  paymentRequestStatus: 'pending' | 'approved' | 'rejected' | null
+  paymentRequestedAt: string | null
+  paymentResolutionNote: string | null
+}
+
+function PharmacySubscriptionPage({
+  session,
+  subscription,
+  onRefresh,
+  onSignOut,
+  isFrozen,
+}: {
+  session: OwnerSession
+  subscription: OwnerSubscriptionStatus
+  onRefresh: () => Promise<void>
+  onSignOut: () => void
+  isFrozen: boolean
+}) {
+  const [dialogOpen, setDialogOpen] = useState(false)
+  const [qrDataUrl, setQrDataUrl] = useState('')
+  const [loadingQr, setLoadingQr] = useState(false)
+  const [submitting, setSubmitting] = useState(false)
+  const [error, setError] = useState('')
+  const [message, setMessage] = useState('')
+  const canManage = session.user.role === 'pharmacy_owner'
+  const paymentPending = subscription.paymentRequestStatus === 'pending'
+  const openPayment = async () => {
+    setError('')
+    if (!subscription.qrAvailable) {
+      setError('Payment setup is not ready yet. Please contact support or try again later.')
+      return
+    }
+    setLoadingQr(true)
+    try {
+      const response = await ownerApiFetch('/api/owner/subscription/qr', session.token)
+      const result = await response.json() as { dataUrl?: string; error?: string }
+      if (!response.ok) throw new Error(result.error || 'Could not load the payment QR.')
+      if (!result.dataUrl) throw new Error('The payment QR is not available.')
+      setQrDataUrl(result.dataUrl)
+      setDialogOpen(true)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not load the payment QR.')
+    } finally {
+      setLoadingQr(false)
+    }
+  }
+  const submitPaymentRequest = async () => {
+    setSubmitting(true)
+    setError('')
+    setMessage('')
+    try {
+      const response = await ownerApiFetch('/api/owner/subscription/payment-request', session.token, {
+        method: 'POST',
+      })
+      const result = await response.json() as { error?: string }
+      if (!response.ok) throw new Error(result.error || 'Could not send the payment request.')
+      setDialogOpen(false)
+      setMessage('Payment request sent. Your workspace will resume after an administrator confirms payment.')
+      await onRefresh()
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not send the payment request.')
+    } finally {
+      setSubmitting(false)
+    }
+  }
+  const validUntilLabel = subscription.validUntil
+    ? new Date(`${subscription.validUntil}T00:00:00`).toLocaleDateString()
+    : 'No active subscription'
+
+  return (
+    <section className={`owner-subscription-page${isFrozen ? ' frozen' : ''}`} aria-labelledby="owner-subscription-title">
+      <header className="owner-subscription-header">
+        <span className="owner-subscription-mark" aria-hidden="true"><CreditCard /></span>
+        <div><p>PHARMA PLUS · PHARMACY PLAN</p><h1 id="owner-subscription-title">Subscription</h1><span>{subscription.pharmacyName}</span></div>
+        <button type="button" className="owner-subscription-signout" onClick={onSignOut}><LogOut aria-hidden="true" /> Sign out</button>
+      </header>
+      {error && <p className="owner-subscription-alert error" role="alert">{error}</p>}
+      {message && <p className="owner-subscription-alert success" role="status">{message}</p>}
+      {isFrozen && (
+        <section className="owner-subscription-paused" role="status">
+          <strong>Workspace paused</strong>
+          <p>{subscription.validUntil
+            ? `Your 30-day access period ended on ${validUntilLabel}. Submit a renewal request to restore your workspace.`
+            : 'No subscription has been granted yet. Your 30-day access period will start on the date an administrator grants access.'} Your medicines, orders, stock and account details remain saved.</p>
+        </section>
+      )}
+      <div className="owner-subscription-grid">
+        <section className="owner-subscription-plan">
+          <span className={`owner-subscription-status ${subscription.active ? 'active' : 'paused'}`}>
+            <span aria-hidden="true" />{subscription.active ? 'Subscription active' : 'Subscription required'}
+          </span>
+          <h2>Pharmacy workspace plan</h2>
+          <p className="owner-subscription-price"><strong>₹499</strong><span> / 30 days</span></p>
+          <p className="owner-subscription-description">Keep your pharmacy workspace available and your eligible medicines visible to customers.</p>
+          <p className="owner-subscription-duration-note">Each subscription lasts 30 days from the date an administrator grants access. The expiry date below is calculated from that grant date.</p>
+          <ul>
+            <li><CircleCheck aria-hidden="true" /> Pharmacy workspace and saved business records</li>
+            <li><CircleCheck aria-hidden="true" /> Customer-facing medicine listings while access is active</li>
+            <li><CircleCheck aria-hidden="true" /> Human-reviewed payment confirmation and 30-day access</li>
+          </ul>
+          <div className="owner-subscription-renewal">
+            <span>{subscription.active ? '30-day access through' : 'Access status'}</span>
+            <strong>{validUntilLabel}</strong>
+          </div>
+          {paymentPending ? (
+            <p className="owner-subscription-pending"><Clock3 aria-hidden="true" /> Payment submitted for review{subscription.paymentRequestedAt ? ` on ${new Date(subscription.paymentRequestedAt).toLocaleDateString()}` : ''}. We’ll restore access after confirmation.</p>
+          ) : (
+            <button
+              type="button"
+              className="owner-subscription-buy"
+              disabled={!canManage || !subscription.qrAvailable || loadingQr}
+              onClick={() => void openPayment()}
+            >
+              {loadingQr ? 'Loading payment QR…' : subscription.active ? 'Renew subscription' : 'Ready to buy · ₹499'}
+            </button>
+          )}
+          {!canManage && <small className="owner-subscription-owner-note">Ask the pharmacy owner to complete or renew the subscription.</small>}
+          {!subscription.qrAvailable && <small className="owner-subscription-owner-note">Payment instructions are being set up. Please try again later.</small>}
+          {subscription.paymentRequestStatus === 'rejected' && subscription.paymentResolutionNote && (
+            <p className="owner-subscription-rejection">Latest payment review: {subscription.paymentResolutionNote}</p>
+          )}
+        </section>
+        <aside className="owner-subscription-steps">
+          <h2>How renewal works</h2>
+          <ol>
+            <li><span>1</span><div><strong>Scan the secure QR</strong><p>Pay ₹499 for 30 days using your UPI app.</p></div></li>
+            <li><span>2</span><div><strong>Tell us you’ve paid</strong><p>Submit a payment review request from this screen.</p></div></li>
+            <li><span>3</span><div><strong>Admin confirms access</strong><p>Your 30-day period starts on the grant date; its expiry is shown here.</p></div></li>
+          </ol>
+          <p className="owner-subscription-manual-note">Payments are reviewed manually. This page does not store payment credentials or charge automatically.</p>
+        </aside>
+      </div>
+      {dialogOpen && (
+        <div className="owner-subscription-dialog-backdrop" onMouseDown={(event) => {
+          if (event.target === event.currentTarget && !submitting) setDialogOpen(false)
+        }}>
+          <section className="owner-subscription-dialog" role="dialog" aria-modal="true" aria-labelledby="owner-subscription-dialog-title">
+            <button type="button" className="owner-subscription-dialog-close" aria-label="Close payment details" onClick={() => setDialogOpen(false)} disabled={submitting}>×</button>
+            <p className="owner-subscription-eyebrow">SECURE PAYMENT</p>
+            <h2 id="owner-subscription-dialog-title">Pay ₹499 for 30 days</h2>
+            <p>Scan this QR with your UPI app. After payment, return here and send a review request.</p>
+            <img className="owner-subscription-qr" src={qrDataUrl} alt="Subscription payment QR code" />
+            <p className="owner-subscription-payment-note">Please verify the amount and payee shown in your UPI app before confirming payment.</p>
+            <button type="button" className="owner-subscription-buy" disabled={submitting} onClick={() => void submitPaymentRequest()}>
+              {submitting ? 'Sending request…' : 'I’ve paid · request confirmation'}
+            </button>
+          </section>
+        </div>
+      )}
     </section>
   )
 }

@@ -29,3 +29,10 @@ uploads/
 android/app/src/debug/res/raw/pharmaplus_dev_ca.pem
 android/app/google-services.json
 ios/App/App/GoogleService-Info.plist
+
+# Local verification evidence can contain private or customer-like data.
+/screenshots/
+/verification-artifacts/
+/.local-verification/
+/playwright-report/
+/test-results/

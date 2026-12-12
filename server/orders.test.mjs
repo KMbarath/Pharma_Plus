@@ -104,7 +104,16 @@ async function apiFileRequest(path, { token } = {}) {
   return { response, bytes: Buffer.from(await response.arrayBuffer()) }
 }
 
-async function createSession(role, suffix, phoneOverride) {
+async function grantTestSubscription(pharmacyId) {
+  await testPool.query(
+    `INSERT INTO pharmacy_subscriptions
+       (pharmacy_id, valid_until, grant_reason)
+     VALUES ($1, CURRENT_DATE + 30, 'Isolated integration-test subscription')`,
+    [pharmacyId],
+  )
+}
+
+async function createSession(role, suffix, phoneOverride, { subscriptionActive = true } = {}) {
   const phoneSuffix = {
     owner: '1',
     customer: '2',
@@ -128,6 +137,9 @@ async function createSession(role, suffix, phoneOverride) {
     },
   })
   assert.equal(response.status, 201, body?.error)
+  if (role === 'pharmacy_owner' && subscriptionActive) {
+    await grantTestSubscription(body.user.pharmacyId)
+  }
   return body
 }
 
@@ -237,6 +249,118 @@ test('serves SPA routes without caching HTML and caches fingerprinted assets imm
     assert.equal(assetResponse.status, 200, `Could not load ${assetPath}.`)
     assert.equal(assetResponse.headers.get('cache-control'), 'public, max-age=31536000, immutable')
   }
+})
+
+test('new pharmacy accounts are paused until subscription access is granted', async () => {
+  const unsubscribedOwner = await createSession(
+    'pharmacy_owner',
+    `unsubscribed-${randomUUID()}`,
+    undefined,
+    { subscriptionActive: false },
+  )
+  const subscription = await apiRequest('/api/owner/subscription', {
+    token: unsubscribedOwner.token,
+  })
+  assert.equal(subscription.response.status, 200, subscription.body?.error)
+  assert.equal(subscription.body.active, false)
+  assert.equal(subscription.body.validUntil, null)
+
+  const blockedWorkspace = await apiRequest('/api/owner/pharmacy/verification', {
+    token: unsubscribedOwner.token,
+  })
+  assert.equal(blockedWorkspace.response.status, 403)
+  assert.equal(blockedWorkspace.body.code, 'SUBSCRIPTION_REQUIRED')
+})
+
+test('admin grants 30-day subscription access from the grant date', async () => {
+  const unsubscribedOwner = await createSession(
+    'pharmacy_owner',
+    `subscription-grant-${randomUUID()}`,
+    undefined,
+    { subscriptionActive: false },
+  )
+  const expectedExpiry = await testPool.query('SELECT (CURRENT_DATE + 30)::text AS valid_until')
+  const reason = 'Payment confirmed by admin'
+  const grant = await apiRequest(`/api/admin/subscriptions/${unsubscribedOwner.user.pharmacyId}/grant`, {
+    token: adminSession.token,
+    method: 'POST',
+    body: { reason },
+  })
+
+  assert.equal(grant.response.status, 200, grant.body?.error)
+  assert.equal(grant.body.validUntil, expectedExpiry.rows[0].valid_until)
+  assert.equal(grant.body.active, true)
+
+  const subscription = await apiRequest('/api/owner/subscription', {
+    token: unsubscribedOwner.token,
+  })
+  assert.equal(subscription.response.status, 200, subscription.body?.error)
+  assert.equal(subscription.body.active, true)
+  assert.equal(subscription.body.validUntil, expectedExpiry.rows[0].valid_until)
+
+  const audit = await testPool.query(
+    `SELECT action, new_valid_until::text AS valid_until, note
+     FROM pharmacy_subscription_audit_events
+     WHERE pharmacy_id = $1
+     ORDER BY id DESC
+     LIMIT 1`,
+    [unsubscribedOwner.user.pharmacyId],
+  )
+  assert.deepEqual(audit.rows[0], {
+    action: 'access_granted',
+    valid_until: expectedExpiry.rows[0].valid_until,
+    note: reason,
+  })
+
+  const arbitraryExpiry = await apiRequest(`/api/admin/subscriptions/${unsubscribedOwner.user.pharmacyId}/grant`, {
+    token: adminSession.token,
+    method: 'POST',
+    body: { reason, validUntil: '2099-01-01' },
+  })
+  assert.equal(arbitraryExpiry.response.status, 400)
+})
+
+test('subscription pharmacy details are admin-only and report catalog, revenue, and top products', async () => {
+  const suffix = `subscription-details-${randomUUID()}`
+  const owner = await createSession('pharmacy_owner', suffix)
+  const medicineName = `Top Seller ${randomUUID()}`
+  const medicine = await createMedicine({ name: medicineName, stock: 20, token: owner.token })
+  const orderNumbers = [randomUUID(), randomUUID()].map((id) => `SUB-${id}`)
+  const orders = await testPool.query(
+    `INSERT INTO sales_orders
+       (order_number, pharmacy_id, status, order_channel, payment_method, payment_status,
+        subtotal, discount_amount, tax_amount, delivery_fee, total, created_at)
+     VALUES
+       ($1, $3, 'delivered', 'POS', 'Cash', 'paid', 30, 0, 0, 0, 30, now()),
+       ($2, $3, 'delivered', 'POS', 'Cash', 'paid', 50, 0, 0, 0, 50, now())
+     RETURNING id`,
+    [orderNumbers[0], orderNumbers[1], owner.user.pharmacyId],
+  )
+  await testPool.query(
+    `INSERT INTO sales_order_items
+       (order_id, medicine_id, medicine_name, quantity, unit_price, line_total)
+     VALUES ($1, $3, $4, 3, 10, 30), ($2, $3, $4, 5, 10, 50)`,
+    [orders.rows[0].id, orders.rows[1].id, medicine.id, medicineName],
+  )
+
+  const denied = await apiRequest(`/api/admin/subscriptions/${owner.user.pharmacyId}/details`, {
+    token: owner.token,
+  })
+  assert.equal(denied.response.status, 403)
+
+  const details = await apiRequest(`/api/admin/subscriptions/${owner.user.pharmacyId}/details`, {
+    token: adminSession.token,
+  })
+  assert.equal(details.response.status, 200, details.body?.error)
+  assert.equal(details.body.pharmacy.name, `Order Test Pharmacy ${suffix}`)
+  assert.equal(details.body.pharmacy.ownerName, `Order Test ${suffix}`)
+  assert.equal(details.body.products.totalProducts, 1)
+  assert.equal(details.body.products.listedProducts, 1)
+  assert.equal(details.body.revenue.today, 80)
+  assert.equal(details.body.revenue.week, 80)
+  assert.equal(details.body.revenue.month, 80)
+  assert.equal(details.body.revenue.paidOrdersLast30Days, 2)
+  assert.deepEqual(details.body.topProducts, [{ name: medicineName, unitsSold: 8, orders: 2 }])
 })
 
 test('pharmacy verification is owner-scoped and blocks incomplete or unscanned submissions', async () => {
@@ -636,6 +760,7 @@ test('public registration rejects staff and admin roles and keeps new pharmacies
   })
   assert.equal(ownerSignup.response.status, 201, ownerSignup.body?.error)
   assert.equal(ownerSignup.body.user.role, 'pharmacy_owner')
+  await grantTestSubscription(ownerSignup.body.user.pharmacyId)
 
   const pharmacy = await testPoolRawQuery(
     'SELECT approval_status, onboarding_submitted_at FROM pharmacies WHERE id = $1',
@@ -1747,7 +1872,7 @@ before(async () => {
     /strictly ordered versions and checksums/,
   )
 
-  const rollbackVersion = '2026-12-12-test-rollback'
+  const rollbackVersion = '2026-12-14-test-rollback'
   const rollbackSql = `CREATE TABLE pharma_test_migration_rollback_probe (value INTEGER);
     INSERT INTO pharma_test_migration_rollback_probe VALUES (1);
     SELECT 1 / 0;`
@@ -3704,6 +3829,7 @@ test('owner receipts record supplier cost, reconcile stock, and keep expired lot
     },
   })
   assert.equal(otherOwner.response.status, 201, otherOwner.body?.error)
+  await grantTestSubscription(otherOwner.body.user.pharmacyId)
   const otherOwnerInventory = await apiRequest('/api/owner/medicines', {
     token: otherOwner.body.token,
   })
@@ -3800,6 +3926,7 @@ test('owner medicine routes scope edits, audit price changes, and deactivate wit
     },
   })
   assert.equal(otherOwner.response.status, 201, otherOwner.body?.error)
+  await grantTestSubscription(otherOwner.body.user.pharmacyId)
   const crossPharmacyEdit = await apiRequest(`/api/owner/medicines/${medicine.id}`, {
     token: otherOwner.body.token,
     method: 'PATCH',
@@ -4739,6 +4866,7 @@ test('owner dashboard aggregates batch stock, expiry, pending orders, and collec
     },
   })
   assert.equal(secondOwner.response.status, 201, secondOwner.body?.error)
+  await grantTestSubscription(secondOwner.body.user.pharmacyId)
   const [isolatedDashboard, isolatedAlerts] = await Promise.all([
     apiRequest('/api/owner/dashboard', { token: secondOwner.body.token }),
     apiRequest('/api/owner/alerts', { token: secondOwner.body.token }),
@@ -5463,6 +5591,7 @@ test('pharmacy-owned suppliers and purchase receipts isolate access and reconcil
     },
   })
   assert.equal(secondOwner.response.status, 201, secondOwner.body?.error)
+  await grantTestSubscription(secondOwner.body.user.pharmacyId)
 
   const missingSupplierContact = await apiRequest('/api/owner/suppliers', {
     token: ownerSession.token,

@@ -1017,7 +1017,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 .bottom-nav-item.active { color: var(--action-secondary-text); font-weight: 850; }
 .nav-icon-bubble.active { color: var(--action-secondary-text); background: var(--action-secondary); box-shadow: none; }
 .nav-icon-bubble.active .icon { width: 20px; height: 20px; }
-.customer-scroll-header {
+.scroll-page-header {
   position: fixed;
   z-index: 45;
   top: max(10px, env(safe-area-inset-top));
@@ -1041,8 +1041,9 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   visibility: hidden;
   transition: transform .22s ease, opacity .2s ease, visibility .22s ease;
 }
-.customer-scroll-header.visible { opacity: 1; pointer-events: auto; transform: translate(-50%, 0); visibility: visible; }
-.customer-scroll-header .customer-scroll-back {
+.scroll-page-header.visible { opacity: 1; pointer-events: auto; transform: translate(-50%, 0); visibility: visible; }
+.scroll-page-header.workspace-centered { left: calc(50% + 124px); }
+.scroll-page-header .scroll-page-header-back {
   display: grid;
   width: 46px;
   height: 46px;
@@ -1054,10 +1055,11 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   background: rgba(255,255,255,.14);
   transition: background-color .18s ease, transform .18s ease;
 }
-.customer-scroll-header .customer-scroll-back:hover { background: rgba(255,255,255,.24); transform: translateX(-2px); }
-.customer-scroll-header .customer-scroll-back:focus-visible { outline: 3px solid #fff; outline-offset: -4px; }
-.customer-scroll-header .icon { width: 21px; height: 21px; }
-.customer-scroll-header .customer-scroll-title {
+.scroll-page-header .scroll-page-header-back:hover:not(:disabled) { background: rgba(255,255,255,.24); transform: translateX(-2px); }
+.scroll-page-header .scroll-page-header-back:focus-visible { outline: 3px solid #fff; outline-offset: -4px; }
+.scroll-page-header .scroll-page-header-back:disabled { cursor: default; opacity: .58; }
+.scroll-page-header .icon { width: 21px; height: 21px; }
+.scroll-page-header .scroll-page-header-title {
   min-width: 0;
   overflow: hidden;
   flex: 1;
@@ -1068,7 +1070,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.customer-scroll-header .customer-scroll-brand {
+.scroll-page-header .scroll-page-header-brand {
   display: grid;
   width: 38px;
   height: 38px;
@@ -1082,9 +1084,15 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   font-weight: 900;
   letter-spacing: -.06em;
 }
+@media (max-width: 1120px) {
+  .scroll-page-header.workspace-centered { left: calc(50% + 109px); }
+}
+@media (max-width: 760px) {
+  .scroll-page-header.workspace-centered { left: 50%; }
+}
 @media (prefers-reduced-motion: reduce) {
-  .customer-scroll-header,
-  .customer-scroll-header .customer-scroll-back { transition: none; }
+  .scroll-page-header,
+  .scroll-page-header .scroll-page-header-back { transition: none; }
 }
 .customer-page-screen { display: flex; min-height: calc(100dvh - 100px); flex-direction: column; gap: 14px; padding-top: 5px; }
 .customer-page-header { position: relative; display: grid; gap: 7px; padding: 8px 0 9px; }
@@ -3036,6 +3044,66 @@ html[data-customer-theme='dark'] .c23-selected-attachment span { color: #edf7f0;
 .admin-preview-footer { max-width: 1120px; margin: 22px auto 0; padding-top: 12px; border-top: 1px solid var(--color-border); color: var(--color-text-secondary); font-size: 9px; }
 .verification-evidence-upload input { min-height: 42px; padding: 8px; }
 .verification-evidence-upload small { color: var(--color-text); font-size: 9px; }
+.admin-subscription-layout { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(260px, .85fr); gap: 12px; margin-bottom: 24px; }
+.admin-subscription-qr-card, .admin-subscription-summary, .admin-subscription-pharmacy { min-width: 0; padding: 18px; border: 1px solid var(--color-border); border-radius: 14px; background: var(--color-surface); }
+.admin-subscription-qr-card .admin-card-heading { align-items: flex-start; }
+.admin-subscription-qr-card .admin-card-heading p, .admin-subscription-summary p, .admin-subscription-help { margin-top: 7px; color: var(--color-text-secondary); font-size: 10px; line-height: 1.55; }
+.admin-subscription-qr-preview { display: block; width: min(100%, 220px); aspect-ratio: 1; object-fit: contain; margin: 18px auto; border: 1px solid var(--color-border); border-radius: 12px; background: #fff; }
+.admin-subscription-upload { display: grid; gap: 10px; margin-top: 16px; }
+.admin-subscription-upload label, .admin-subscription-grant label, .admin-subscription-reject label, .admin-subscription-duration { display: grid; gap: 6px; color: var(--color-text-secondary); font-size: 9px; font-weight: 750; }
+.admin-subscription-upload input, .admin-subscription-grant input, .admin-subscription-reject input { width: 100%; min-width: 0; min-height: 38px; padding: 7px 10px; border: 1px solid var(--color-border); border-radius: 9px; color: var(--color-text); background: var(--color-surface); font: inherit; font-size: 10px; }
+.admin-subscription-duration strong { display: flex; min-height: 38px; align-items: center; padding: 7px 10px; border: 1px solid var(--color-border); border-radius: 9px; color: var(--color-text); background: var(--color-primary-soft); font-size: 10px; }
+.admin-subscription-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.admin-subscription-help { margin-bottom: 0; }
+.admin-subscription-summary h3, .admin-subscription-list-heading h3 { margin: 0; font-size: 14px; }
+.admin-subscription-summary p { margin-bottom: 0; }
+.admin-subscription-list-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.admin-subscription-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; margin-bottom: 12px; padding: 4px; border: 1px solid var(--color-border); border-radius: 12px; background: var(--color-primary-soft); }
+.admin-subscription-tabs button { display: flex; min-width: 0; min-height: 40px; align-items: center; justify-content: center; gap: 7px; padding: 6px 10px; border: 0; border-radius: 9px; color: var(--color-text-secondary); background: transparent; font: inherit; font-size: 10px; font-weight: 800; cursor: pointer; }
+.admin-subscription-tabs button.selected { color: var(--color-primary); background: var(--color-surface); box-shadow: 0 1px 5px rgb(26 55 37 / 8%); }
+.admin-subscription-tabs button span { display: grid; min-width: 19px; height: 19px; place-items: center; padding: 0 5px; border-radius: 99px; color: inherit; background: var(--color-primary-soft); font-size: 8px; }
+.admin-subscription-tabpanel { min-width: 0; }
+.admin-subscription-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.admin-subscription-view { display: flex; width: 100%; min-height: 36px; align-items: center; justify-content: center; margin-top: 12px; padding: 7px 10px; border: 1px solid var(--color-border); border-radius: 9px; color: var(--color-primary); background: var(--color-surface); font: inherit; font-size: 10px; font-weight: 800; cursor: pointer; }
+.admin-subscription-view:hover { background: var(--color-primary-soft); }
+.admin-subscription-view:disabled { cursor: wait; opacity: .6; }
+.admin-subscription-view-backdrop { position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; padding: 24px; background: rgb(15 23 42 / 58%); }
+.admin-subscription-profile-dialog { width: min(980px, 100%); max-height: calc(100vh - 48px); overflow-y: auto; padding: 24px; border: 1px solid var(--color-border); border-radius: 18px; color: var(--color-text); background: var(--color-surface); box-shadow: 0 24px 80px rgb(15 23 42 / 28%); }
+.admin-subscription-profile-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; margin-bottom: 20px; padding-bottom: 16px; border-bottom: 1px solid var(--color-border); }
+.admin-subscription-profile-heading h2 { margin: 4px 0 5px; font-size: 22px; }
+.admin-subscription-profile-heading p, .admin-subscription-profile-section-heading p, .admin-subscription-profile-caption { margin: 0; color: var(--color-text-secondary); font-size: 10px; line-height: 1.5; }
+.admin-subscription-profile-heading > button { flex: 0 0 auto; }
+.admin-subscription-profile-section { min-width: 0; padding: 16px; border: 1px solid var(--color-border); border-radius: 13px; background: var(--color-surface); }
+.admin-subscription-profile-section > h3, .admin-subscription-profile-section-heading h3 { margin: 0; font-size: 13px; }
+.admin-subscription-profile-section-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+.admin-subscription-profile-section-heading p { margin-top: 4px; }
+.admin-subscription-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; }
+.admin-subscription-metrics article { display: grid; min-width: 0; gap: 7px; padding: 13px; border: 1px solid var(--color-border); border-radius: 11px; background: var(--color-primary-soft); }
+.admin-subscription-metrics article span { color: var(--color-text-secondary); font-size: 9px; font-weight: 700; }
+.admin-subscription-metrics article strong { overflow-wrap: anywhere; font-size: 16px; }
+.admin-subscription-revenue-definition { margin: 12px 0 0; color: var(--color-text-secondary); font-size: 9px; line-height: 1.5; }
+.admin-subscription-profile-columns { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, .9fr); align-items: start; gap: 12px; margin-top: 12px; }
+.admin-subscription-profile-details { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 16px; margin: 10px 0 0; }
+.admin-subscription-profile-details > div { min-width: 0; padding: 9px 0; border-bottom: 1px solid var(--color-border); }
+.admin-subscription-profile-details dt { margin-bottom: 4px; color: var(--color-text-secondary); font-size: 9px; font-weight: 700; }
+.admin-subscription-profile-details dd { margin: 0; overflow-wrap: anywhere; font-size: 10px; line-height: 1.45; }
+.admin-subscription-profile-caption { margin: 5px 0 12px; }
+.admin-subscription-products-table-wrap { overflow-x: auto; }
+.admin-subscription-products-table { width: 100%; border-collapse: collapse; text-align: left; }
+.admin-subscription-products-table th { padding: 9px 7px; color: var(--color-text-secondary); font-size: 9px; font-weight: 750; }
+.admin-subscription-products-table td { padding: 10px 7px; border-top: 1px solid var(--color-border); font-size: 10px; }
+.admin-subscription-products-table td:not(:first-child) { white-space: nowrap; }
+.admin-subscription-product-rank { display: inline-grid; width: 20px; height: 20px; place-items: center; margin-right: 7px; border-radius: 50%; color: var(--color-primary); background: var(--color-primary-soft); font-size: 8px; font-weight: 800; }
+.admin-subscription-pharmacy-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.admin-subscription-pharmacy-heading h4 { margin: 0; font-size: 13px; }
+.admin-subscription-pharmacy-heading p { margin-top: 5px; color: var(--color-text-secondary); font-size: 9px; }
+.admin-subscription-details { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 14px 0; }
+.admin-subscription-details > div { min-width: 0; padding: 10px; border-radius: 9px; background: var(--color-primary-soft); }
+.admin-subscription-details dt { color: var(--color-text-secondary); font-size: 8px; font-weight: 750; }
+.admin-subscription-details dd { margin: 5px 0 0; overflow-wrap: anywhere; font-size: 10px; font-weight: 700; }
+.admin-subscription-grant { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; gap: 9px; margin-top: 14px; }
+.admin-subscription-grant .primary-cta { grid-column: 1 / -1; }
+.admin-subscription-reject { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 9px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--color-border); }
 @media (max-width: 650px) {
   .verification-form { grid-template-columns: 1fr; }.verification-form label:last-of-type, .verification-form button { grid-column: auto; }.admin-application { flex-direction: column; }.admin-application-actions { justify-content: flex-start; }
   .admin-page { padding: 20px 14px 34px; }
@@ -3057,6 +3125,15 @@ html[data-customer-theme='dark'] .c23-selected-attachment span { color: #edf7f0;
   .admin-search { min-width: 100%; min-height: 38px; }
   .admin-review-layout { grid-template-columns: 1fr; }
   .admin-detail-list { grid-template-columns: 1fr 1fr; }
+  .admin-subscription-layout, .admin-subscription-list { grid-template-columns: 1fr; }
+  .admin-subscription-profile-dialog { max-height: calc(100dvh - 24px); padding: 16px; }
+  .admin-subscription-profile-columns { grid-template-columns: 1fr; }
+  .admin-subscription-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .admin-subscription-profile-heading h2 { font-size: 18px; }
+  .admin-subscription-grant { grid-template-columns: 1fr; }
+  .admin-subscription-grant .primary-cta { grid-column: auto; }
+  .admin-subscription-reject { grid-template-columns: 1fr; }
+  .admin-subscription-list-heading { align-items: flex-start; flex-direction: column; }
   .admin-audit-event { grid-template-columns: 34px minmax(0, 1fr); }
   .admin-audit-event time { grid-column: 2; text-align: left; }
   .admin-audit-icon { grid-row: span 2; }
