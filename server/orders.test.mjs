@@ -264,6 +264,7 @@ test('new pharmacy accounts are paused until subscription access is granted', as
   assert.equal(subscription.response.status, 200, subscription.body?.error)
   assert.equal(subscription.body.active, false)
   assert.equal(subscription.body.validUntil, null)
+  assert.equal(subscription.body.hasPaymentProof, false)
 
   const blockedWorkspace = await apiRequest('/api/owner/pharmacy/verification', {
     token: unsubscribedOwner.token,
@@ -318,6 +319,136 @@ test('admin grants 30-day subscription access from the grant date', async () => 
     body: { reason, validUntil: '2099-01-01' },
   })
   assert.equal(arbitraryExpiry.response.status, 400)
+})
+
+test('subscription rejection reason is delivered to the owner notification inbox', async () => {
+  const owner = await createSession(
+    'pharmacy_owner',
+    `subscription-review-${randomUUID()}`,
+    undefined,
+    { subscriptionActive: false },
+  )
+  const paymentRequest = await testPool.query(
+    `INSERT INTO subscription_payment_requests (pharmacy_id, requested_by_user_account_id)
+     VALUES ($1, $2)
+     RETURNING id::int AS id`,
+    [owner.user.pharmacyId, owner.user.id],
+  )
+  const reason = 'The payment screenshot does not show a completed transfer.'
+  const rejection = await apiRequest(`/api/admin/subscriptions/${owner.user.pharmacyId}/reject`, {
+    token: adminSession.token,
+    method: 'POST',
+    body: { reason },
+  })
+
+  assert.equal(rejection.response.status, 200, rejection.body?.error)
+  assert.equal(rejection.body.paymentRequestStatus, 'rejected')
+
+  const inbox = await apiRequest('/api/owner/notifications', { token: owner.token })
+  assert.equal(inbox.response.status, 200, inbox.body?.error)
+  const notification = inbox.body.notifications.find(
+    (item) => item.referenceId === paymentRequest.rows[0].id,
+  )
+  assert.deepEqual(
+    {
+      type: notification?.type,
+      referenceType: notification?.referenceType,
+      title: notification?.title,
+      message: notification?.message,
+      isRead: notification?.isRead,
+    },
+    {
+      type: 'subscription_review',
+      referenceType: 'subscription_payment_request',
+      title: 'Subscription payment needs attention',
+      message: reason,
+      isRead: false,
+    },
+  )
+
+  const subscription = await apiRequest('/api/owner/subscription', { token: owner.token })
+  assert.equal(subscription.response.status, 200, subscription.body?.error)
+  assert.equal(Object.hasOwn(subscription.body, 'paymentResolutionNote'), false)
+})
+
+test('subscription payment requests store screenshots for admin-only review', {
+  skip: !uploadIntegrationEnabled,
+}, async () => {
+  const suffix = `subscription-proof-${randomUUID()}`
+  const owner = await createSession('pharmacy_owner', suffix, undefined, { subscriptionActive: false })
+  const png = await sharp({
+    create: {
+      width: 24,
+      height: 24,
+      channels: 4,
+      background: { r: 30, g: 130, b: 80, alpha: 1 },
+    },
+  }).png().toBuffer()
+  await testPool.query(
+    `INSERT INTO platform_subscription_qr (id, mime_type, image_data)
+     VALUES (1, 'image/png', $1)
+     ON CONFLICT (id) DO NOTHING`,
+    [png],
+  )
+
+  const submission = await apiMultipartRequest('/api/owner/subscription/payment-request', {
+    token: owner.token,
+    file: { name: 'upi-payment.png', type: 'image/png', bytes: png },
+  })
+  assert.equal(submission.response.status, 201, submission.body?.error)
+  assert.equal(submission.body.hasPaymentProof, true)
+
+  const request = await testPool.query(
+    `SELECT id, payment_proof_mime_type, payment_proof_data
+     FROM subscription_payment_requests
+     WHERE pharmacy_id = $1 AND status = 'pending'`,
+    [owner.user.pharmacyId],
+  )
+  assert.equal(request.rowCount, 1)
+  assert.equal(request.rows[0].payment_proof_mime_type, 'image/png')
+  assert.deepEqual(request.rows[0].payment_proof_data, png)
+
+  const ownerSubscription = await apiRequest('/api/owner/subscription', { token: owner.token })
+  assert.equal(ownerSubscription.response.status, 200)
+  assert.equal(ownerSubscription.body.hasPaymentProof, true)
+
+  const adminSubscriptions = await apiRequest('/api/admin/subscriptions', { token: adminSession.token })
+  assert.equal(adminSubscriptions.response.status, 200, adminSubscriptions.body?.error)
+  const adminCard = adminSubscriptions.body.items.find((item) => item.pharmacyId === owner.user.pharmacyId)
+  assert.equal(adminCard.hasPaymentProof, true)
+  assert.equal(adminCard.paymentRequestId, submission.body.id)
+
+  const denied = await apiFileRequest(
+    `/api/admin/subscriptions/${owner.user.pharmacyId}/payment-requests/${submission.body.id}/proof`,
+    { token: owner.token },
+  )
+  assert.equal(denied.response.status, 403)
+
+  const proof = await apiFileRequest(
+    `/api/admin/subscriptions/${owner.user.pharmacyId}/payment-requests/${submission.body.id}/proof`,
+    { token: adminSession.token },
+  )
+  assert.equal(proof.response.status, 200)
+  assert.equal(proof.response.headers.get('cache-control'), 'no-store')
+  assert.equal(proof.response.headers.get('content-type'), 'image/png')
+  assert.deepEqual(proof.bytes, png)
+})
+
+test('subscription payment screenshots are blocked when malware scanning is disabled', {
+  skip: uploadIntegrationEnabled,
+}, async () => {
+  const result = await apiMultipartRequest('/api/owner/subscription/payment-request', {
+    token: ownerSession.token,
+    file: { name: 'payment.png', type: 'image/png', bytes: Buffer.from('not-an-image') },
+  })
+  assert.equal(result.response.status, 503)
+  assert.match(result.body.error, /malware scanning is enabled/i)
+
+  const proofPath = `/api/admin/subscriptions/${ownerSession.user.pharmacyId}/payment-requests/2147483647/proof`
+  const ownerProof = await apiFileRequest(proofPath, { token: ownerSession.token })
+  assert.equal(ownerProof.response.status, 403)
+  const missingAdminProof = await apiFileRequest(proofPath, { token: adminSession.token })
+  assert.equal(missingAdminProof.response.status, 404)
 })
 
 test('subscription pharmacy details are admin-only and report catalog, revenue, and top products', async () => {
@@ -1872,7 +2003,7 @@ before(async () => {
     /strictly ordered versions and checksums/,
   )
 
-  const rollbackVersion = '2026-12-14-test-rollback'
+  const rollbackVersion = '2026-12-16-test-rollback'
   const rollbackSql = `CREATE TABLE pharma_test_migration_rollback_probe (value INTEGER);
     INSERT INTO pharma_test_migration_rollback_probe VALUES (1);
     SELECT 1 / 0;`

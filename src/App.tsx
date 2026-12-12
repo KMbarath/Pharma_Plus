@@ -748,10 +748,10 @@ type CustomerReturnRequest = {
 
 type OrderNotification = {
   id: number
-  type: 'order_placed' | 'order_status' | 'refill_reminder' | 'stock_available' | 'enquiry_reply'
+  type: 'order_placed' | 'order_status' | 'refill_reminder' | 'stock_available' | 'enquiry_reply' | 'subscription_review'
   title: string
   message: string
-  referenceType: 'sales_order' | 'medicine' | 'medicine_enquiry'
+  referenceType: 'sales_order' | 'medicine' | 'medicine_enquiry' | 'subscription_payment_request'
   referenceId: number
   isRead: boolean
   createdAt: string
@@ -6204,6 +6204,9 @@ function OrderNotificationsPage({
     if (isOwner && notification.referenceType === 'medicine_enquiry') {
       return `/dashboard/medicine-enquiries/${notification.referenceId}`
     }
+    if (isOwner && notification.referenceType === 'subscription_payment_request') {
+      return '/dashboard/subscription'
+    }
     if (isOwner) return null
     if (notification.referenceType === 'medicine_enquiry') return `/medicine-enquiries/${notification.referenceId}`
     if (notification.referenceType === 'medicine') return `/product/${notification.referenceId}`
@@ -6337,7 +6340,11 @@ function OrderNotificationsPage({
                   className={`notification-card ${notification.isRead ? 'read' : 'unread'}`}
                   onClick={() => void openNotification(notification)}
                 >
-                  <span className="notification-card-icon"><BellRing className="icon" /></span>
+                  <span className="notification-card-icon">
+                    {notification.referenceType === 'subscription_payment_request'
+                      ? <CreditCard className="icon" />
+                      : <BellRing className="icon" />}
+                  </span>
                   <span className="notification-card-content">
                     <strong>{notification.title}</strong>
                     <span>{notification.message}</span>
@@ -6346,7 +6353,13 @@ function OrderNotificationsPage({
                         {notification.orderNumber} · Current status: {orderStatusLabel[notification.currentStatus ?? ''] ?? notification.currentStatus}
                       </small>
                     ) : (
-                      <small>{notification.referenceType === 'medicine_enquiry' ? 'Customer medicine enquiry' : `${notification.medicineName ?? 'Medicine'} · Open the current catalog`}</small>
+                      <small>
+                        {notification.referenceType === 'medicine_enquiry'
+                          ? 'Customer medicine enquiry'
+                          : notification.referenceType === 'subscription_payment_request'
+                            ? 'Pharmacy subscription'
+                            : `${notification.medicineName ?? 'Medicine'} · Open the current catalog`}
+                      </small>
                     )}
                     <small>{new Date(notification.eventTime ?? notification.createdAt).toLocaleString()}</small>
                   </span>
@@ -6376,14 +6389,18 @@ function OrderNotificationsPage({
                   ? notification.eventStatus === 'out_for_delivery' ? Truck : PackageCheck
                   : notification.referenceType === 'medicine_enquiry'
                     ? MessageCircle
-                    : BellRing
+                    : notification.referenceType === 'subscription_payment_request'
+                      ? CreditCard
+                      : BellRing
                 const context = notification.referenceType === 'sales_order'
                   ? `Order${notification.orderNumber ? ` #${notification.orderNumber}` : ' reference unavailable'}${notification.currentStatus
                     ? ` · Current: ${orderStatusLabel[notification.currentStatus] ?? notification.currentStatus.replaceAll('_', ' ')}`
                     : ''}`
                   : notification.referenceType === 'medicine_enquiry'
                     ? `${notification.pharmacyName ?? 'Pharmacy name unavailable'} · Medicine enquiry`
-                    : `${notification.medicineName ?? 'Medicine name unavailable'} · ${notification.type === 'stock_available' ? 'Stock available' : 'Refill reminder'}`
+                    : notification.referenceType === 'subscription_payment_request'
+                      ? 'Pharmacy subscription'
+                      : `${notification.medicineName ?? 'Medicine name unavailable'} · ${notification.type === 'stock_available' ? 'Stock available' : 'Refill reminder'}`
                 return (
                   <article className={`notification-entry c25-notification-entry ${notification.isRead ? 'read' : 'unread'}`} key={notification.id}>
                     <button
@@ -12362,6 +12379,7 @@ type AdminSubscription = {
   paymentRequestStatus: 'pending' | 'approved' | 'rejected' | null
   paymentRequestedAt: string | null
   paymentResolutionNote: string | null
+  hasPaymentProof: boolean
 }
 type AdminSubscriptionDetails = {
   pharmacy: {
@@ -12396,6 +12414,63 @@ function formatAdminCurrency(value: number) {
     maximumFractionDigits: 2,
   }).format(value)
 }
+
+function AdminSubscriptionPaymentProof({
+  pharmacyId,
+  paymentRequestId,
+  token,
+}: {
+  pharmacyId: number
+  paymentRequestId: number
+  token: string
+}) {
+  const [expanded, setExpanded] = useState(false)
+  const [imageUrl, setImageUrl] = useState('')
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+
+  useEffect(() => () => {
+    if (imageUrl) URL.revokeObjectURL(imageUrl)
+  }, [imageUrl])
+
+  const toggleProof = async () => {
+    if (expanded) {
+      setExpanded(false)
+      return
+    }
+    setExpanded(true)
+    if (imageUrl) return
+    setLoading(true)
+    setError('')
+    try {
+      const response = await authenticatedApiFetch(
+        `/api/admin/subscriptions/${pharmacyId}/payment-requests/${paymentRequestId}/proof`,
+        token,
+      )
+      if (!response.ok) {
+        const result = await response.json() as { error?: string }
+        throw new Error(result.error || 'Could not load the payment screenshot.')
+      }
+      setImageUrl(URL.createObjectURL(await response.blob()))
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not load the payment screenshot.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  return (
+    <div className="admin-subscription-proof">
+      <button type="button" className="admin-subscription-proof-toggle" aria-expanded={expanded} disabled={loading} onClick={() => void toggleProof()}>
+        {loading ? 'Loading screenshot…' : expanded ? 'Hide payment screenshot' : 'View payment screenshot'}
+      </button>
+      {expanded && loading && <p className="admin-subscription-proof-message" role="status">Loading payment screenshot…</p>}
+      {expanded && error && <p className="admin-subscription-proof-error" role="alert">{error}</p>}
+      {expanded && imageUrl && <img className="admin-subscription-proof-image" src={imageUrl} alt="Pharmacy subscription payment screenshot" />}
+    </div>
+  )
+}
+
 type AdminScreen = 'overview' | 'queue' | 'review' | 'directory' | 'audit' | 'catalogue' | 'subscription'
 
 function AdminPage({ session, onSignOut }: { session: AccountSession; onSignOut: () => void }) {
@@ -12667,7 +12742,18 @@ function AdminPage({ session, onSignOut }: { session: AccountSession; onSignOut:
     return (
       <article className="admin-subscription-pharmacy" key={item.pharmacyId}>
         <header className="admin-subscription-pharmacy-heading">
-          <div><h4>{item.pharmacyName}</h4><p>{[item.city, item.state].filter(Boolean).join(', ') || item.email || 'Pharmacy account'}</p></div>
+          <div>
+            <h4>{item.pharmacyName}</h4>
+            <p>{[item.city, item.state].filter(Boolean).join(', ') || item.email || 'Pharmacy account'}</p>
+            {item.hasPaymentProof && item.paymentRequestId !== null && (
+              <AdminSubscriptionPaymentProof
+                key={item.paymentRequestId}
+                pharmacyId={item.pharmacyId}
+                paymentRequestId={item.paymentRequestId}
+                token={session.token}
+              />
+            )}
+          </div>
           <span className={`admin-status-pill ${item.active ? 'approved' : 'incomplete'}`}>{statusLabel}</span>
         </header>
         <dl className="admin-subscription-details">
@@ -14165,6 +14251,19 @@ function DashboardPage({
     )
   }
   if (isPharmacyUser && subscriptionStatus && !subscriptionStatus.active) {
+    if (isOwner && activeSection === 'notifications') {
+      return (
+        <div className="owner-subscription-gate owner-subscription-notifications-gate">
+          <header className="owner-subscription-notifications-header">
+            <button type="button" className="owner-subscription-notifications-back" onClick={() => navigate('/dashboard/subscription')}>
+              <ArrowLeft aria-hidden="true" /> Back to subscription
+            </button>
+            <h1>Notifications</h1>
+          </header>
+          <OrderNotificationsPage session={ownerSession} isOwner nativePush={nativePush} />
+        </div>
+      )
+    }
     return (
       <main className="owner-subscription-gate">
         <PharmacySubscriptionPage
@@ -14448,7 +14547,7 @@ type OwnerSubscriptionStatus = {
   paymentRequestId: number | null
   paymentRequestStatus: 'pending' | 'approved' | 'rejected' | null
   paymentRequestedAt: string | null
-  paymentResolutionNote: string | null
+  hasPaymentProof: boolean
 }
 
 function PharmacySubscriptionPage({
@@ -14464,16 +14563,27 @@ function PharmacySubscriptionPage({
   onSignOut: () => void
   isFrozen: boolean
 }) {
+  const navigate = useNavigate()
   const [dialogOpen, setDialogOpen] = useState(false)
   const [qrDataUrl, setQrDataUrl] = useState('')
+  const [paymentProofFile, setPaymentProofFile] = useState<File | null>(null)
+  const [paymentProofPreview, setPaymentProofPreview] = useState('')
   const [loadingQr, setLoadingQr] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
   const canManage = session.user.role === 'pharmacy_owner'
   const paymentPending = subscription.paymentRequestStatus === 'pending'
+  const paymentPendingWithoutProof = paymentPending && !subscription.hasPaymentProof
+
+  useEffect(() => () => {
+    if (paymentProofPreview) URL.revokeObjectURL(paymentProofPreview)
+  }, [paymentProofPreview])
+
   const openPayment = async () => {
     setError('')
+    setPaymentProofFile(null)
+    setPaymentProofPreview('')
     if (!subscription.qrAvailable) {
       setError('Payment setup is not ready yet. Please contact support or try again later.')
       return
@@ -14493,16 +14603,25 @@ function PharmacySubscriptionPage({
     }
   }
   const submitPaymentRequest = async () => {
+    if (!paymentProofFile) {
+      setError('Upload a screenshot of the successful UPI payment to continue.')
+      return
+    }
     setSubmitting(true)
     setError('')
     setMessage('')
     try {
+      const body = new FormData()
+      body.append('file', paymentProofFile)
       const response = await ownerApiFetch('/api/owner/subscription/payment-request', session.token, {
         method: 'POST',
+        body,
       })
       const result = await response.json() as { error?: string }
       if (!response.ok) throw new Error(result.error || 'Could not send the payment request.')
       setDialogOpen(false)
+      setPaymentProofFile(null)
+      setPaymentProofPreview('')
       setMessage('Payment request sent. Your workspace will resume after an administrator confirms payment.')
       await onRefresh()
     } catch (reason) {
@@ -14520,6 +14639,11 @@ function PharmacySubscriptionPage({
       <header className="owner-subscription-header">
         <span className="owner-subscription-mark" aria-hidden="true"><CreditCard /></span>
         <div><p>PHARMA PLUS · PHARMACY PLAN</p><h1 id="owner-subscription-title">Subscription</h1><span>{subscription.pharmacyName}</span></div>
+        {isFrozen && (
+          <button type="button" className="owner-subscription-notifications" onClick={() => navigate('/dashboard/notifications')}>
+            <BellRing aria-hidden="true" /> Notifications
+          </button>
+        )}
         <button type="button" className="owner-subscription-signout" onClick={onSignOut}><LogOut aria-hidden="true" /> Sign out</button>
       </header>
       {error && <p className="owner-subscription-alert error" role="alert">{error}</p>}
@@ -14550,7 +14674,7 @@ function PharmacySubscriptionPage({
             <span>{subscription.active ? '30-day access through' : 'Access status'}</span>
             <strong>{validUntilLabel}</strong>
           </div>
-          {paymentPending ? (
+          {paymentPending && !paymentPendingWithoutProof ? (
             <p className="owner-subscription-pending"><Clock3 aria-hidden="true" /> Payment submitted for review{subscription.paymentRequestedAt ? ` on ${new Date(subscription.paymentRequestedAt).toLocaleDateString()}` : ''}. We’ll restore access after confirmation.</p>
           ) : (
             <button
@@ -14559,14 +14683,15 @@ function PharmacySubscriptionPage({
               disabled={!canManage || !subscription.qrAvailable || loadingQr}
               onClick={() => void openPayment()}
             >
-              {loadingQr ? 'Loading payment QR…' : subscription.active ? 'Renew subscription' : 'Ready to buy · ₹499'}
+              {loadingQr
+                ? 'Loading payment QR…'
+                : paymentPendingWithoutProof
+                  ? 'Upload payment screenshot'
+                  : subscription.active ? 'Renew subscription' : 'Ready to buy · ₹499'}
             </button>
           )}
           {!canManage && <small className="owner-subscription-owner-note">Ask the pharmacy owner to complete or renew the subscription.</small>}
           {!subscription.qrAvailable && <small className="owner-subscription-owner-note">Payment instructions are being set up. Please try again later.</small>}
-          {subscription.paymentRequestStatus === 'rejected' && subscription.paymentResolutionNote && (
-            <p className="owner-subscription-rejection">Latest payment review: {subscription.paymentResolutionNote}</p>
-          )}
         </section>
         <aside className="owner-subscription-steps">
           <h2>How renewal works</h2>
@@ -14585,13 +14710,63 @@ function PharmacySubscriptionPage({
           <section className="owner-subscription-dialog" role="dialog" aria-modal="true" aria-labelledby="owner-subscription-dialog-title">
             <button type="button" className="owner-subscription-dialog-close" aria-label="Close payment details" onClick={() => setDialogOpen(false)} disabled={submitting}>×</button>
             <p className="owner-subscription-eyebrow">SECURE PAYMENT</p>
-            <h2 id="owner-subscription-dialog-title">Pay ₹499 for 30 days</h2>
-            <p>Scan this QR with your UPI app. After payment, return here and send a review request.</p>
-            <img className="owner-subscription-qr" src={qrDataUrl} alt="Subscription payment QR code" />
-            <p className="owner-subscription-payment-note">Please verify the amount and payee shown in your UPI app before confirming payment.</p>
-            <button type="button" className="owner-subscription-buy" disabled={submitting} onClick={() => void submitPaymentRequest()}>
-              {submitting ? 'Sending request…' : 'I’ve paid · request confirmation'}
-            </button>
+            <h2 id="owner-subscription-dialog-title">{paymentPendingWithoutProof ? 'Add payment screenshot' : 'Pay ₹499 for 30 days'}</h2>
+            <p className="owner-subscription-dialog-intro">Pay with any UPI app. After payment, upload the successful transaction screenshot so an admin can verify it.</p>
+            <div className="owner-subscription-payment-grid">
+              <section className="owner-subscription-payment-step">
+                <h3><span>1</span> Pay using any UPI app</h3>
+                <img className="owner-subscription-qr" src={qrDataUrl} alt="Subscription payment QR code" />
+                <p className="owner-subscription-payment-note">Verify the ₹499 amount and recipient in your UPI app. You may use a different UPI app to pay.</p>
+              </section>
+              <section className="owner-subscription-payment-step">
+                <h3><span>2</span> Upload payment screenshot</h3>
+                <p className="owner-subscription-payment-note">Choose the success or receipt screen that shows the payment details. The screenshot will be visible only to administrators.</p>
+                <label className="owner-subscription-proof-upload" htmlFor="owner-subscription-payment-proof">
+                  <span>{paymentProofFile ? 'Choose a different screenshot' : 'Choose payment screenshot'}</span>
+                  <small>PNG, JPG, or WebP · up to 2 MB</small>
+                  <input
+                    id="owner-subscription-payment-proof"
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    disabled={submitting}
+                    onChange={(event) => {
+                      const file = event.currentTarget.files?.[0] ?? null
+                      if (file && file.size > 2 * 1024 * 1024) {
+                        setError('Payment screenshots must be 2 MB or smaller.')
+                        setPaymentProofFile(null)
+                        setPaymentProofPreview('')
+                        event.currentTarget.value = ''
+                        return
+                      }
+                      if (file && !['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+                        setError('Choose a PNG, JPG, or WebP screenshot.')
+                        setPaymentProofFile(null)
+                        setPaymentProofPreview('')
+                        event.currentTarget.value = ''
+                        return
+                      }
+                      setError('')
+                      setPaymentProofFile(file)
+                      setPaymentProofPreview(file ? URL.createObjectURL(file) : '')
+                    }}
+                  />
+                </label>
+                {paymentProofPreview && paymentProofFile && (
+                  <div className="owner-subscription-proof-preview">
+                    <img src={paymentProofPreview} alt="Selected payment screenshot preview" />
+                    <span>{paymentProofFile.name}</span>
+                  </div>
+                )}
+                <button
+                  type="button"
+                  className="owner-subscription-buy"
+                  disabled={submitting || !paymentProofFile}
+                  onClick={() => void submitPaymentRequest()}
+                >
+                  {submitting ? 'Sending for review…' : 'Submit payment for review'}
+                </button>
+              </section>
+            </div>
           </section>
         </div>
       )}

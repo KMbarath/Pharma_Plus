@@ -3097,6 +3097,14 @@ html[data-customer-theme='dark'] .c23-selected-attachment span { color: #edf7f0;
 .admin-subscription-pharmacy-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
 .admin-subscription-pharmacy-heading h4 { margin: 0; font-size: 13px; }
 .admin-subscription-pharmacy-heading p { margin-top: 5px; color: var(--color-text-secondary); font-size: 9px; }
+.admin-subscription-proof { margin-top: 9px; }
+.admin-subscription-proof-toggle { min-height: 30px; padding: 5px 9px; border: 1px solid var(--color-border); border-radius: 8px; color: var(--color-primary); background: var(--color-surface); font: inherit; font-size: 9px; font-weight: 800; cursor: pointer; }
+.admin-subscription-proof-toggle:hover { background: var(--color-primary-soft); }
+.admin-subscription-proof-toggle:disabled { cursor: wait; opacity: .65; }
+.admin-subscription-proof-image { display: block; width: min(100%, 260px); max-height: 220px; margin-top: 8px; border: 1px solid var(--color-border); border-radius: 9px; background: #fff; object-fit: contain; }
+.admin-subscription-proof-message, .admin-subscription-proof-error { margin: 7px 0 0; font-size: 9px; line-height: 1.4; }
+.admin-subscription-proof-message { color: var(--color-text-secondary); }
+.admin-subscription-proof-error { color: var(--color-danger, #b42318); }
 .admin-subscription-details { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 14px 0; }
 .admin-subscription-details > div { min-width: 0; padding: 10px; border-radius: 9px; background: var(--color-primary-soft); }
 .admin-subscription-details dt { color: var(--color-text-secondary); font-size: 8px; font-weight: 750; }

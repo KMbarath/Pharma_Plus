@@ -62,6 +62,8 @@ const expectedMissingColumnsBeforeUpgrade = [
   'product_image_uploads.source_sha256',
   'product_image_uploads.status',
   'product_image_uploads.width',
+  'subscription_payment_requests.payment_proof_data',
+  'subscription_payment_requests.payment_proof_mime_type',
   'subscription_payment_requests.requested_at',
   'subscription_payment_requests.status',
 ]
@@ -121,7 +123,7 @@ test('December 11 follow-up migration stays immutable and later changes use a fo
   assert.equal(checksum, historicalCustomerFollowupsChecksum)
   assert.equal(databaseMigrations.find(({ version }) =>
     version === '2026-12-11-owner-customer-followups')?.checksum, historicalCustomerFollowupsChecksum)
-  assert.equal(databaseMigrations.at(-1)?.version, '2026-12-13-pharmacy-subscriptions')
+  assert.equal(databaseMigrations.at(-1)?.version, '2026-12-15-subscription-review-notifications')
 })
 
 test('fresh install and December 7 upgrade finish ready and preserve synthetic data', async () => {
@@ -214,6 +216,8 @@ async function assertLatestSchema(pool) {
     ['pharmacy_subscriptions', 'granted_by_user_account_id'],
     ['subscription_payment_requests', 'status'],
     ['subscription_payment_requests', 'requested_at'],
+    ['subscription_payment_requests', 'payment_proof_mime_type'],
+    ['subscription_payment_requests', 'payment_proof_data'],
     ['platform_subscription_qr', 'image_data'],
     ['pharmacy_subscription_audit_events', 'payment_request_id'],
   ]
@@ -236,6 +240,11 @@ async function assertLatestSchema(pool) {
     'pharmacy_customer_preferences_communication_method_check',
     'pharmacy_customer_followups_reason_check',
     'pharmacy_customer_followup_audit_events_action_check',
+    'subscription_payment_requests_resolution_check',
+    'subscription_payment_requests_payment_proof_check',
+    'pharmacy_subscription_audit_events_note_check',
+    'notifications_type_check',
+    'notifications_reference_type_check',
   ]
   const constraints = await pool.query(
     `SELECT conname

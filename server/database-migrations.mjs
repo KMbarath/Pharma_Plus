@@ -12,6 +12,8 @@ const migrationSources = [
   ['2026-12-11-owner-customer-followups', new URL('../database/migrations/2026-12-11-owner-customer-followups.sql', import.meta.url)],
   ['2026-12-12-owner-customer-followups-compatibility', new URL('../database/migrations/2026-12-12-owner-customer-followups-compatibility.sql', import.meta.url)],
   ['2026-12-13-pharmacy-subscriptions', new URL('../database/migrations/2026-12-13-pharmacy-subscriptions.sql', import.meta.url)],
+  ['2026-12-14-pharmacy-subscription-payment-proof', new URL('../database/migrations/2026-12-14-pharmacy-subscription-payment-proof.sql', import.meta.url)],
+  ['2026-12-15-subscription-review-notifications', new URL('../database/migrations/2026-12-15-subscription-review-notifications.sql', import.meta.url)],
 ]
 const historicalMigrationChecksums = new Map([
   ['2026-12-11-owner-customer-followups', ['63e4ddaa0d7d084833ce3e095c807879abd7883b7c7e1db59d8c618a0c73e1c0']],
@@ -106,6 +108,8 @@ const requiredColumns = [
   ['pharmacy_subscriptions', 'granted_by_user_account_id'],
   ['subscription_payment_requests', 'status'],
   ['subscription_payment_requests', 'requested_at'],
+  ['subscription_payment_requests', 'payment_proof_mime_type'],
+  ['subscription_payment_requests', 'payment_proof_data'],
   ['platform_subscription_qr', 'image_data'],
   ['pharmacy_subscription_audit_events', 'payment_request_id'],
 ]
@@ -120,7 +124,10 @@ const requiredConstraints = [
   ['pharmacy_customer_followups', 'pharmacy_customer_followups_reason_check'],
   ['pharmacy_customer_followup_audit_events', 'pharmacy_customer_followup_audit_events_action_check'],
   ['subscription_payment_requests', 'subscription_payment_requests_resolution_check'],
+  ['subscription_payment_requests', 'subscription_payment_requests_payment_proof_check'],
   ['pharmacy_subscription_audit_events', 'pharmacy_subscription_audit_events_note_check'],
+  ['notifications', 'notifications_type_check'],
+  ['notifications', 'notifications_reference_type_check'],
 ]
 const legacyBaselineRelations = [
   'user_accounts',

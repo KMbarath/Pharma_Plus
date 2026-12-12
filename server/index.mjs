@@ -115,6 +115,10 @@ const upiQrUpload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 1024 * 1024, files: 1, fields: 0, parts: 1 },
 })
+const subscriptionPaymentProofUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 2 * 1024 * 1024, files: 1, fields: 0, parts: 1 },
+})
 const pharmacyEvidenceUpload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 5 * 1024 * 1024, files: 1, fields: 5, parts: 6, fieldSize: 1024 },
@@ -196,6 +200,19 @@ function parseUpiQrUpload(request, response, next) {
       const tooLarge = error.code === 'LIMIT_FILE_SIZE'
       return response.status(tooLarge ? 413 : 400).json({
         error: tooLarge ? 'UPI QR images must be 1 MB or smaller.' : 'Upload one UPI QR image.',
+      })
+    }
+    if (error) return next(error)
+    next()
+  })
+}
+
+function parseSubscriptionPaymentProofUpload(request, response, next) {
+  subscriptionPaymentProofUpload.single('file')(request, response, (error) => {
+    if (error instanceof multer.MulterError) {
+      const tooLarge = error.code === 'LIMIT_FILE_SIZE'
+      return response.status(tooLarge ? 413 : 400).json({
+        error: tooLarge ? 'Payment screenshots must be 2 MB or smaller.' : 'Upload one payment screenshot.',
       })
     }
     if (error) return next(error)
@@ -570,7 +587,8 @@ const requireOwner = (request, response, next) => {
         return response.status(403).json({ error: 'Your pharmacy staff role does not allow this action.' })
       }
     }
-    const subscriptionRoute = request.path.startsWith('/api/owner/subscription')
+    const subscriptionRoute = request.path.startsWith('/api/owner/subscription') ||
+      request.path.startsWith('/api/owner/notifications')
     if (subscriptionRoute) return next()
     pool.query(
       `SELECT valid_until >= CURRENT_DATE AS active
@@ -735,6 +753,19 @@ function validateUpiQrFile(file) {
   if (file.mimetype === 'image/webp' && file.buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
       file.buffer.subarray(8, 12).toString('ascii') === 'WEBP') return null
   return 'Use a valid PNG, JPEG, or WebP UPI QR image.'
+}
+
+function validateSubscriptionPaymentProofFile(file) {
+  if (!file || !Buffer.isBuffer(file.buffer) || file.buffer.length === 0) {
+    return 'Choose a payment screenshot to upload.'
+  }
+  if (file.mimetype === 'image/png' &&
+      file.buffer.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return null
+  if (file.mimetype === 'image/jpeg' &&
+      file.buffer.length >= 3 && file.buffer[0] === 0xff && file.buffer[1] === 0xd8 && file.buffer[2] === 0xff) return null
+  if (file.mimetype === 'image/webp' && file.buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      file.buffer.subarray(8, 12).toString('ascii') === 'WEBP') return null
+  return 'Use a valid PNG, JPEG, or WebP payment screenshot.'
 }
 
 app.get('/api/uploads/products/:pharmacyId/:fileName', async (request, response, next) => {
@@ -2777,11 +2808,12 @@ app.get('/api/owner/subscription', requireOwner, async (request, response, next)
           latest.id::int AS "paymentRequestId",
           latest.status AS "paymentRequestStatus",
           latest.requested_at AS "paymentRequestedAt",
-          latest.resolution_note AS "paymentResolutionNote"
+          COALESCE(latest.has_payment_proof, false) AS "hasPaymentProof"
        FROM pharmacies p
        LEFT JOIN pharmacy_subscriptions s ON s.pharmacy_id = p.id
        LEFT JOIN LATERAL (
-         SELECT id, status, requested_at, resolution_note
+         SELECT id, status, requested_at,
+                payment_proof_data IS NOT NULL AS has_payment_proof
          FROM subscription_payment_requests
          WHERE pharmacy_id = p.id
          ORDER BY requested_at DESC, id DESC
@@ -2814,59 +2846,101 @@ app.get('/api/owner/subscription/qr', requireOwner, async (_request, response, n
   }
 })
 
-app.post('/api/owner/subscription/payment-request', requireOwner, async (request, response, next) => {
-  if (request.user.role !== 'pharmacy_owner') {
-    return response.status(403).json({ error: 'Only the pharmacy owner can submit a subscription payment request.' })
-  }
-  if (Object.keys(request.body ?? {}).length) {
-    return response.status(400).json({ error: 'This request does not accept additional fields.' })
-  }
-  let client
-  try {
-    client = await pool.connect()
-    await client.query('BEGIN')
-    const pharmacy = await client.query(
-      'SELECT id FROM pharmacies WHERE id = $1 FOR UPDATE',
-      [request.user.pharmacyId],
-    )
-    if (!pharmacy.rowCount) {
-      await client.query('ROLLBACK')
-      return response.status(404).json({ error: 'Pharmacy was not found.' })
+app.post(
+  '/api/owner/subscription/payment-request',
+  requireOwner,
+  (request, response, next) => {
+    if (request.user.role !== 'pharmacy_owner') {
+      return response.status(403).json({ error: 'Only the pharmacy owner can submit a subscription payment request.' })
     }
-    const qr = await client.query('SELECT 1 FROM platform_subscription_qr WHERE id = 1')
-    if (!qr.rowCount) {
-      await client.query('ROLLBACK')
-      return response.status(503).json({ error: 'Subscription payment is not available yet. Please contact support.' })
+    next()
+  },
+  requireMalwareScanner,
+  parseSubscriptionPaymentProofUpload,
+  async (request, response, next) => {
+    const fileError = validateSubscriptionPaymentProofFile(request.file)
+    if (fileError) return response.status(400).json({ error: fileError })
+    if (Object.keys(request.body ?? {}).length) {
+      return response.status(400).json({ error: 'This request does not accept additional fields.' })
     }
-    const inserted = await client.query(
-      `INSERT INTO subscription_payment_requests (pharmacy_id, requested_by_user_account_id)
-       VALUES ($1, $2)
-       ON CONFLICT (pharmacy_id) WHERE status = 'pending' DO NOTHING
-       RETURNING id::int AS id, status, requested_at AS "requestedAt"`,
-      [request.user.pharmacyId, request.user.id],
-    )
-    const paymentRequest = inserted.rows[0] ?? (await client.query(
-      `SELECT id::int AS id, status, requested_at AS "requestedAt"
-       FROM subscription_payment_requests
-       WHERE pharmacy_id = $1 AND status = 'pending'`,
-      [request.user.pharmacyId],
-    )).rows[0]
-    if (inserted.rowCount) {
+    try {
+      await scanUploadedBuffer(request.file.buffer)
+    } catch (error) {
+      return next(error)
+    }
+    let client
+    try {
+      client = await pool.connect()
+      await client.query('BEGIN')
+      const pharmacy = await client.query(
+        'SELECT id FROM pharmacies WHERE id = $1 FOR UPDATE',
+        [request.user.pharmacyId],
+      )
+      if (!pharmacy.rowCount) {
+        await client.query('ROLLBACK')
+        return response.status(404).json({ error: 'Pharmacy was not found.' })
+      }
+      const qr = await client.query('SELECT 1 FROM platform_subscription_qr WHERE id = 1')
+      if (!qr.rowCount) {
+        await client.query('ROLLBACK')
+        return response.status(503).json({ error: 'Subscription payment is not available yet. Please contact support.' })
+      }
+      const inserted = await client.query(
+        `INSERT INTO subscription_payment_requests
+           (pharmacy_id, requested_by_user_account_id, payment_proof_mime_type, payment_proof_data)
+         VALUES ($1, $2, $3, $4)
+         ON CONFLICT (pharmacy_id) WHERE status = 'pending' DO UPDATE SET
+           requested_by_user_account_id = EXCLUDED.requested_by_user_account_id,
+           requested_at = now(),
+           payment_proof_mime_type = EXCLUDED.payment_proof_mime_type,
+           payment_proof_data = EXCLUDED.payment_proof_data
+         RETURNING id::int AS id, status, requested_at AS "requestedAt"`,
+        [request.user.pharmacyId, request.user.id, request.file.mimetype, request.file.buffer],
+      )
+      const paymentRequest = inserted.rows[0]
       await client.query(
         `INSERT INTO pharmacy_subscription_audit_events
            (pharmacy_id, actor_user_account_id, payment_request_id, action, note)
-         VALUES ($1, $2, $3, 'payment_requested', 'Pharmacy submitted payment for review.')`,
+         VALUES ($1, $2, $3, 'payment_requested', 'Pharmacy submitted payment for review with a screenshot.')`,
         [request.user.pharmacyId, request.user.id, paymentRequest.id],
       )
+      await client.query('COMMIT')
+      response.set('Cache-Control', 'no-store')
+      response.status(201).json({ ...paymentRequest, hasPaymentProof: true })
+    } catch (error) {
+      if (client) await client.query('ROLLBACK')
+      next(error)
+    } finally {
+      client?.release()
     }
-    await client.query('COMMIT')
-    response.set('Cache-Control', 'no-store')
-    response.status(inserted.rowCount ? 201 : 200).json(paymentRequest)
+  },
+)
+
+app.get('/api/admin/subscriptions/:pharmacyId/payment-requests/:requestId/proof', requireAdmin, async (request, response, next) => {
+  const pharmacyId = Number(request.params.pharmacyId)
+  const requestId = Number(request.params.requestId)
+  if (!Number.isSafeInteger(pharmacyId) || pharmacyId < 1 ||
+      !Number.isSafeInteger(requestId) || requestId < 1) {
+    return response.status(400).json({ error: 'Enter valid pharmacy and payment request identifiers.' })
+  }
+  try {
+    const result = await pool.query(
+      `SELECT payment_proof_mime_type, payment_proof_data
+       FROM subscription_payment_requests
+       WHERE id = $1 AND pharmacy_id = $2`,
+      [requestId, pharmacyId],
+    )
+    if (!result.rowCount || !result.rows[0].payment_proof_data) {
+      return response.status(404).json({ error: 'Payment screenshot was not found for this request.' })
+    }
+    response.set({
+      'Cache-Control': 'no-store',
+      'Content-Disposition': 'inline; filename="payment-proof"',
+      'X-Content-Type-Options': 'nosniff',
+    })
+    response.type(result.rows[0].payment_proof_mime_type).send(result.rows[0].payment_proof_data)
   } catch (error) {
-    if (client) await client.query('ROLLBACK')
     next(error)
-  } finally {
-    client?.release()
   }
 })
 
@@ -2880,11 +2954,13 @@ app.get('/api/admin/subscriptions', requireAdmin, async (_request, response, nex
           latest.id::int AS "paymentRequestId",
           latest.status AS "paymentRequestStatus",
           latest.requested_at AS "paymentRequestedAt",
-          latest.resolution_note AS "paymentResolutionNote"
+          latest.resolution_note AS "paymentResolutionNote",
+          COALESCE(latest.has_payment_proof, false) AS "hasPaymentProof"
        FROM pharmacies p
        LEFT JOIN pharmacy_subscriptions s ON s.pharmacy_id = p.id
        LEFT JOIN LATERAL (
-         SELECT id, status, requested_at, resolution_note
+         SELECT id, status, requested_at, resolution_note,
+                payment_proof_data IS NOT NULL AS has_payment_proof
          FROM subscription_payment_requests
          WHERE pharmacy_id = p.id
          ORDER BY requested_at DESC, id DESC
@@ -3142,6 +3218,28 @@ app.post('/api/admin/subscriptions/:pharmacyId/reject', requireAdmin, async (req
        VALUES ($1, $2, $3, 'payment_rejected', $4)`,
       [pharmacyId, request.user.id, updated.rows[0].id, reason],
     )
+    const owners = await client.query(
+      `SELECT id FROM user_accounts
+       WHERE role = 'pharmacy_owner' AND pharmacy_id = $1`,
+      [pharmacyId],
+    )
+    for (const owner of owners.rows) {
+      await client.query(
+        `INSERT INTO notifications
+           (recipient_user_id, recipient_role, pharmacy_id, type, reference_type,
+            reference_id, title, message, dedupe_key)
+         VALUES ($1, 'pharmacy_owner', $2, 'subscription_review',
+                 'subscription_payment_request', $3, 'Subscription payment needs attention', $4, $5)
+         ON CONFLICT DO NOTHING`,
+        [
+          owner.id,
+          pharmacyId,
+          updated.rows[0].id,
+          reason,
+          `subscription-payment-rejected:${updated.rows[0].id}:${owner.id}`,
+        ],
+      )
+    }
     await client.query('COMMIT')
     response.json({ pharmacyId, paymentRequestStatus: 'rejected' })
   } catch (error) {
