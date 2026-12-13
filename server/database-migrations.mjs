@@ -14,6 +14,7 @@ const migrationSources = [
   ['2026-12-13-pharmacy-subscriptions', new URL('../database/migrations/2026-12-13-pharmacy-subscriptions.sql', import.meta.url)],
   ['2026-12-14-pharmacy-subscription-payment-proof', new URL('../database/migrations/2026-12-14-pharmacy-subscription-payment-proof.sql', import.meta.url)],
   ['2026-12-15-subscription-review-notifications', new URL('../database/migrations/2026-12-15-subscription-review-notifications.sql', import.meta.url)],
+  ['2026-12-16-pharmacy-product-listing-approval', new URL('../database/migrations/2026-12-16-pharmacy-product-listing-approval.sql', import.meta.url)],
 ]
 const historicalMigrationChecksums = new Map([
   ['2026-12-11-owner-customer-followups', ['63e4ddaa0d7d084833ce3e095c807879abd7883b7c7e1db59d8c618a0c73e1c0']],
@@ -73,6 +74,11 @@ const requiredColumns = [
   ['medicines', 'composition'],
   ['medicines', 'barcode'],
   ['medicines', 'catalogue_product_id'],
+  ['medicines', 'customer_listing_status'],
+  ['medicines', 'customer_listing_review_reason'],
+  ['medicines', 'customer_listing_submitted_at'],
+  ['medicines', 'customer_listing_reviewed_at'],
+  ['medicines', 'customer_listing_reviewed_by_user_account_id'],
   ['inventory_batches', 'manufacturing_date'],
   ['inventory_batches', 'quantity_damaged'],
   ['inventory_batches', 'quantity_quarantined'],
@@ -128,6 +134,8 @@ const requiredConstraints = [
   ['pharmacy_subscription_audit_events', 'pharmacy_subscription_audit_events_note_check'],
   ['notifications', 'notifications_type_check'],
   ['notifications', 'notifications_reference_type_check'],
+  ['medicines', 'medicines_customer_listing_status_check'],
+  ['medicines', 'medicines_customer_listing_review_reason_check'],
 ]
 const legacyBaselineRelations = [
   'user_accounts',

@@ -136,6 +136,8 @@ type InventoryRecord = {
   prescriptionRequired: boolean
   description: string | null
   imageUrl: string | null
+  customerListingStatus?: 'pending' | 'approved' | 'rejected'
+  customerListingReviewReason?: string | null
   available: boolean
   rating?: number
   reviewCount?: number
@@ -9138,7 +9140,7 @@ function CustomerProfilePage({
                       <label className="profile-field-wide">Area or locality<input maxLength={120} autoComplete="address-line2" placeholder="Area or locality" value={addressForm.locality} onChange={(event) => setAddressForm({ ...addressForm, locality: event.target.value })} /></label>
                       <label>City<input autoComplete="address-level2" placeholder="City" value={addressForm.city} onChange={(event) => setAddressForm({ ...addressForm, city: event.target.value })} /></label>
                       <label>State<input autoComplete="address-level1" placeholder="State" value={addressForm.state} onChange={(event) => setAddressForm({ ...addressForm, state: event.target.value })} /></label>
-                      <label className="profile-field-wide">Postal code<input inputMode="numeric" autoComplete="postal-code" maxLength={6} placeholder="6-digit PIN (optional)" value={addressForm.postalCode} onChange={(event) => setAddressForm({ ...addressForm, postalCode: event.target.value.replace(/\D/g, '').slice(0, 6) })} /></label>
+                      <label className="profile-field-wide">Postal code<input inputMode="numeric" autoComplete="postal-code" maxLength={6} pattern="[1-9][0-9]{5}" placeholder="6-digit PIN (optional)" value={addressForm.postalCode} onChange={(event) => setAddressForm({ ...addressForm, postalCode: event.target.value.replace(/\D/g, '').slice(0, 6) })} /></label>
                     </div>
                     <div className="c27-coordinate-section">
                       <div>
@@ -11100,8 +11102,8 @@ function AuthenticationPage({
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    if (isSignUp && form.password.length < 12) {
-      setRequestError('Choose a password with at least 12 characters.')
+    if (isSignUp && form.password.length < 6) {
+      setRequestError('Choose a password with at least 6 characters.')
       return
     }
     if (isSignUp && role === 'customer' && form.password !== form.confirmation) {
@@ -11126,6 +11128,7 @@ function AuthenticationPage({
           email: form.email,
           phone: form.phone,
           password: form.password,
+          postalCode: form.postalCode,
         }
       const response = await apiFetch(isSignUp ? '/api/auth/signup' : '/api/auth/login', {
         method: 'POST',
@@ -11226,7 +11229,19 @@ function AuthenticationPage({
                   </label>
                   <label>
                     Postal code
-                    <input autoComplete="postal-code" placeholder="Postal code" value={form.postalCode} onChange={(event) => setForm({ ...form, postalCode: event.target.value })} />
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      autoComplete="postal-code"
+                      maxLength={6}
+                      pattern="[1-9][0-9]{5}"
+                      placeholder="6-digit PIN"
+                      value={form.postalCode}
+                      onChange={(event) => setForm({
+                        ...form,
+                        postalCode: event.target.value.replace(/\D/g, '').slice(0, 6),
+                      })}
+                    />
                   </label>
                   <label>
                     Drug license number
@@ -11243,12 +11258,12 @@ function AuthenticationPage({
             </label>
             <label>
               Password
-              <input type="password" autoComplete={isSignUp ? 'new-password' : 'current-password'} minLength={isSignUp ? 12 : undefined} required placeholder={isSignUp ? 'At least 12 characters' : 'Enter your password'} value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} />
+              <input type="password" autoComplete={isSignUp ? 'new-password' : 'current-password'} minLength={isSignUp ? 6 : undefined} maxLength={128} required placeholder={isSignUp ? 'At least 6 characters' : 'Enter your password'} value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} />
             </label>
             {isSignUp && (
               <label>
                 Confirm password
-                <input type="password" autoComplete="new-password" minLength={12} required placeholder="Enter your password again" value={form.confirmation} onChange={(event) => setForm({ ...form, confirmation: event.target.value })} />
+                <input type="password" autoComplete="new-password" minLength={6} maxLength={128} required placeholder="Enter your password again" value={form.confirmation} onChange={(event) => setForm({ ...form, confirmation: event.target.value })} />
               </label>
             )}
           </div>
@@ -11280,8 +11295,8 @@ function StaffPasswordChangeGate({
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    if (newPassword.length < 12 || newPassword !== confirmation) {
-      setError('Use a new password of at least 12 characters and confirm it exactly.')
+    if (newPassword.length < 6 || newPassword.length > 128 || newPassword !== confirmation) {
+      setError('Use a new password between 6 and 128 characters and confirm it exactly.')
       return
     }
     setBusy(true)
@@ -11311,8 +11326,8 @@ function StaffPasswordChangeGate({
       {error && <p className="owner-form-error" role="alert">{error}</p>}
       <form className="staff-password-form" onSubmit={(event) => void submit(event)}>
         <label>Temporary password<input type="password" autoComplete="current-password" required value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} /></label>
-        <label>New password<input type="password" autoComplete="new-password" minLength={12} required value={newPassword} onChange={(event) => setNewPassword(event.target.value)} /></label>
-        <label>Confirm new password<input type="password" autoComplete="new-password" minLength={12} required value={confirmation} onChange={(event) => setConfirmation(event.target.value)} /></label>
+        <label>New password<input type="password" autoComplete="new-password" minLength={6} maxLength={128} required value={newPassword} onChange={(event) => setNewPassword(event.target.value)} /></label>
+        <label>Confirm new password<input type="password" autoComplete="new-password" minLength={6} maxLength={128} required value={confirmation} onChange={(event) => setConfirmation(event.target.value)} /></label>
         <button type="submit" className="primary-cta dark" disabled={busy}>{busy ? 'Saving…' : 'Set my password'}</button>
       </form>
       <button type="button" className="quiet-action" onClick={onSignOut}>Sign out</button>
@@ -11440,7 +11455,7 @@ function StaffManagementScreen({
               </fieldset>
               <p className="o29-boundary-note"><ShieldCheck className="icon" /> Staff cannot access other pharmacies. Owners retain privileged actions and approval decisions.</p>
               {role === 'pharmacist' && <label>Pharmacist registration number<input required minLength={2} maxLength={120} value={registration} onChange={(event) => setRegistration(event.target.value)} /></label>}
-              <label>Temporary password<input type="password" required minLength={12} maxLength={128} autoComplete="new-password" value={password} onChange={(event) => setPassword(event.target.value)} /><small>At least 12 characters. The staff member must replace it at first sign-in.</small></label>
+              <label>Temporary password<input type="password" required minLength={6} maxLength={128} autoComplete="new-password" value={password} onChange={(event) => setPassword(event.target.value)} /><small>At least 6 characters. The staff member must replace it at first sign-in.</small></label>
             </div>
             {role === 'pharmacist' && <p className="staff-credential-warning">Pharmacist-only clinical actions stay blocked until you verify the registration with the relevant professional register and record that decision.</p>}
             <button type="submit" className="primary-cta dark" disabled={saving}>{saving ? 'Creating…' : 'Create staff account'}</button>
@@ -12471,7 +12486,206 @@ function AdminSubscriptionPaymentProof({
   )
 }
 
-type AdminScreen = 'overview' | 'queue' | 'review' | 'directory' | 'audit' | 'catalogue' | 'subscription'
+type AdminPharmacyProductReview = {
+  id: number
+  pharmacyId: number
+  pharmacyName: string
+  pharmacyEmail: string | null
+  pharmacyApprovalStatus: string
+  licenseNumber: string | null
+  licenseExpiryDate: string | null
+  name: string
+  brandName: string | null
+  genericName: string | null
+  composition: string | null
+  strength: string | null
+  dosageForm: string | null
+  packQuantity: number | null
+  packUnit: string | null
+  category: string
+  manufacturer: string | null
+  prescriptionRequired: boolean
+  description: string | null
+  imageUrl: string | null
+  price: number
+  mrp: number | null
+  stock: number
+  isActive: boolean
+  status: 'pending' | 'approved' | 'rejected'
+  reviewReason: string | null
+  submittedAt: string
+  reviewedAt: string | null
+  reviewedBy: string | null
+}
+
+function AdminPharmacyProductReviewsScreen({ session }: { session: AccountSession }) {
+  const [status, setStatus] = useState<'pending' | 'approved' | 'rejected' | 'all'>('pending')
+  const [searchText, setSearchText] = useState('')
+  const [search, setSearch] = useState('')
+  const [items, setItems] = useState<AdminPharmacyProductReview[]>([])
+  const [rejectionReasons, setRejectionReasons] = useState<Record<number, string>>({})
+  const [loading, setLoading] = useState(true)
+  const [savingId, setSavingId] = useState<number | null>(null)
+  const [error, setError] = useState('')
+  const [message, setMessage] = useState('')
+
+  const loadReviews = useCallback(async () => {
+    setLoading(true)
+    setError('')
+    try {
+      const query = new URLSearchParams({ status, ...(search ? { search } : {}) })
+      const response = await authenticatedApiFetch(`/api/admin/pharmacy-product-reviews?${query}`, session.token)
+      const result = await response.json() as { items?: AdminPharmacyProductReview[]; error?: string }
+      if (!response.ok) throw new Error(result.error || 'Could not load pharmacy product reviews.')
+      setItems(result.items ?? [])
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not load pharmacy product reviews.')
+    } finally {
+      setLoading(false)
+    }
+  }, [search, session.token, status])
+
+  useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect
+    void loadReviews()
+  }, [loadReviews])
+
+  const decide = async (item: AdminPharmacyProductReview, decision: 'approved' | 'rejected') => {
+    const reason = rejectionReasons[item.id]?.trim() ?? ''
+    if (decision === 'rejected' && (reason.length < 3 || reason.length > 500)) {
+      setError('Enter a rejection reason between 3 and 500 characters.')
+      return
+    }
+    setSavingId(item.id)
+    setError('')
+    setMessage('')
+    try {
+      const response = await authenticatedApiFetch(
+        `/api/admin/pharmacy-product-reviews/${item.id}/decision`,
+        session.token,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ decision, ...(decision === 'rejected' ? { reason } : {}) }),
+        },
+      )
+      const result = await response.json() as { error?: string }
+      if (!response.ok) throw new Error(result.error || 'The product review decision was not recorded.')
+      setMessage(`${item.name} was ${decision}.`)
+      setRejectionReasons((current) => ({ ...current, [item.id]: '' }))
+      await loadReviews()
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'The product review decision was not recorded.')
+    } finally {
+      setSavingId(null)
+    }
+  }
+
+  return (
+    <section className="admin-content" aria-labelledby="admin-product-reviews-title">
+      <div className="admin-title-row">
+        <div>
+          <span className="admin-eyebrow">A07 · Customer safety</span>
+          <h2 id="admin-product-reviews-title">Pharmacy product approvals</h2>
+          <p>New products and material product-detail changes stay out of customer listings until reviewed.</p>
+        </div>
+        <button type="button" className="quiet-action" disabled={loading} onClick={() => void loadReviews()}>
+          <RefreshCw className="icon" /> Refresh
+        </button>
+      </div>
+      <div className="admin-directory-filters">
+        <label className="admin-filter">Review status
+          <select value={status} onChange={(event) => {
+            const value = event.target.value
+            if (value === 'pending' || value === 'approved' || value === 'rejected' || value === 'all') setStatus(value)
+          }}>
+            <option value="pending">Pending review</option>
+            <option value="approved">Approved</option>
+            <option value="rejected">Rejected</option>
+            <option value="all">All statuses</option>
+          </select>
+        </label>
+        <form className="admin-search" onSubmit={(event) => {
+          event.preventDefault()
+          setSearch(searchText.trim())
+        }}>
+          <Search className="icon" />
+          <input value={searchText} onChange={(event) => setSearchText(event.target.value)} maxLength={120} placeholder="Search product or pharmacy" />
+          <button type="submit" className="admin-inline-action">Search</button>
+        </form>
+      </div>
+      {message && <p className="admin-notice" role="status">{message}</p>}
+      {error && <p className="auth-error" role="alert">{error}</p>}
+      {loading && <p className="admin-loading">Loading product review records…</p>}
+      <div className="admin-record-list">
+        {items.map((item) => (
+          <article className="admin-record admin-product-review-record" key={item.id}>
+            <div className="admin-product-review-heading">
+              <div>
+                <div className="admin-record-heading">
+                  <h3>{item.name}</h3>
+                  <span className={`admin-status-pill ${item.status}`}>{item.status}</span>
+                </div>
+                <p>{item.pharmacyName} · {item.pharmacyEmail || 'Contact email unavailable'} · Pharmacy {item.pharmacyApprovalStatus}</p>
+              </div>
+              <small>Submitted {new Date(item.submittedAt).toLocaleString()}</small>
+            </div>
+            <dl className="admin-detail-list">
+              <div><dt>Product identity</dt><dd>{[item.brandName, item.genericName, item.strength, item.dosageForm, item.packQuantity && item.packUnit ? `${item.packQuantity} ${item.packUnit}` : null].filter(Boolean).join(' · ') || 'Not fully provided'}</dd></div>
+              <div><dt>Composition</dt><dd>{item.composition || 'Not provided'}</dd></div>
+              <div><dt>Category / manufacturer</dt><dd>{item.category} · {item.manufacturer || 'Manufacturer not provided'}</dd></div>
+              <div><dt>Prescription status</dt><dd>{item.prescriptionRequired ? 'Prescription required' : 'Not marked as prescription-required'}</dd></div>
+              <div><dt>Price / MRP</dt><dd>₹{item.price.toLocaleString('en-IN')} / {item.mrp === null ? 'Not provided' : `₹${item.mrp.toLocaleString('en-IN')}`}</dd></div>
+              <div><dt>Pharmacy license</dt><dd>{item.licenseNumber || 'Not provided'} · Expires {item.licenseExpiryDate || 'not recorded'}</dd></div>
+              <div><dt>Inventory / listing</dt><dd>{item.stock.toLocaleString('en-IN')} on hand · {item.isActive ? 'Owner listing active' : 'Owner listing inactive'}</dd></div>
+              {item.description && <div><dt>Description</dt><dd>{item.description}</dd></div>}
+            </dl>
+            {item.status === 'pending' && item.pharmacyApprovalStatus !== 'approved' && (
+              <p className="admin-blocker"><ShieldCheck className="icon" />Approve pharmacy verification before approving this product.</p>
+            )}
+            {item.reviewReason && <p className="admin-decision-note">Rejection reason: {item.reviewReason}</p>}
+            {item.reviewedAt && <p className="admin-product-review-meta">Reviewed {new Date(item.reviewedAt).toLocaleString()}{item.reviewedBy ? ` by ${item.reviewedBy}` : ''}</p>}
+            {item.status === 'pending' && (
+              <div className="admin-product-review-actions">
+                <label>Rejection reason
+                  <textarea
+                    value={rejectionReasons[item.id] ?? ''}
+                    onChange={(event) => setRejectionReasons((current) => ({ ...current, [item.id]: event.target.value }))}
+                    minLength={3}
+                    maxLength={500}
+                    placeholder="Required when rejecting"
+                  />
+                </label>
+                <div>
+                  <button
+                    type="button"
+                    className="primary-cta dark"
+                    disabled={savingId !== null || item.pharmacyApprovalStatus !== 'approved'}
+                    onClick={() => void decide(item, 'approved')}
+                  >
+                    Approve for customers
+                  </button>
+                  <button
+                    type="button"
+                    className="quiet-action danger-action"
+                    disabled={savingId !== null || (rejectionReasons[item.id]?.trim().length ?? 0) < 3}
+                    onClick={() => void decide(item, 'rejected')}
+                  >
+                    Reject product
+                  </button>
+                </div>
+              </div>
+            )}
+          </article>
+        ))}
+        {!items.length && !loading && <p className="admin-empty">No pharmacy product listings match this filter.</p>}
+      </div>
+      <p className="admin-product-review-disclaimer">Review is an operational safeguard, not a substitute for checking applicable licensing, medicine rules, and supporting evidence.</p>
+    </section>
+  )
+}
+
+type AdminScreen = 'overview' | 'queue' | 'review' | 'directory' | 'audit' | 'catalogue' | 'subscription' | 'product-review'
 
 function AdminPage({ session, onSignOut }: { session: AccountSession; onSignOut: () => void }) {
   const [screen, setScreen] = useState<AdminScreen>('overview')
@@ -12821,6 +13035,7 @@ function AdminPage({ session, onSignOut }: { session: AccountSession; onSignOut:
     { id: 'queue', label: 'Review queue', icon: ClipboardList },
     { id: 'directory', label: 'Pharmacies', icon: Store },
     { id: 'catalogue', label: 'Medicine catalogue', icon: Pill },
+    { id: 'product-review', label: 'Product approvals', icon: ShieldCheck },
     { id: 'subscription', label: 'Subscriptions', icon: CreditCard },
     { id: 'audit', label: 'Audit history', icon: ShieldCheck },
   ]
@@ -12832,6 +13047,7 @@ function AdminPage({ session, onSignOut }: { session: AccountSession; onSignOut:
     audit: 'Audit history',
     catalogue: 'Medicine catalogue',
     subscription: 'Pharmacy subscriptions',
+    'product-review': 'Pharmacy product approvals',
   }
   const goBack = () => {
     setError('')
@@ -13123,6 +13339,7 @@ function AdminPage({ session, onSignOut }: { session: AccountSession; onSignOut:
         </section>
       )}
       {screen === 'catalogue' && <AdminMedicineCatalogueScreen session={session} />}
+      {screen === 'product-review' && <AdminPharmacyProductReviewsScreen session={session} />}
     </main>
   )
 }
@@ -19991,6 +20208,7 @@ function PharmacyMedicinesScreen({ onCatalogChange, token }: { onCatalogChange: 
           <tbody>
             {visibleInventory.map((item) => {
               const sellableQuantity = item.available ? item.availableQuantity : 0
+              const listingStatus = item.customerListingStatus ?? 'approved'
               const status = !item.available ? 'Inactive'
                 : sellableQuantity === 0 ? 'Out of stock'
                   : sellableQuantity <= item.reorderLevel ? 'Low stock'
@@ -20008,7 +20226,14 @@ function PharmacyMedicinesScreen({ onCatalogChange, token }: { onCatalogChange: 
                   <td>{sellableQuantity.toLocaleString('en-IN')}</td>
                   <td>{formatOwnerCurrency(item.price)}</td>
                   <td>{item.expiry ? formatOwnerDate(item.expiry) : '—'}</td>
-                  <td><span className={`o04-status-badge ${status.toLowerCase().replaceAll(' ', '-')}`}>{status}</span></td>
+                  <td>
+                    <span className={`o04-status-badge ${status.toLowerCase().replaceAll(' ', '-')}`}>{status}</span>
+                    <span className={`o04-review-status ${listingStatus}`}>
+                      {listingStatus === 'approved' ? 'Customer approved'
+                        : listingStatus === 'rejected' ? 'Review rejected'
+                          : 'Pending approval'}
+                    </span>
+                  </td>
                   <td>
                     <div className="o04-table-actions">
                       <button type="button" onClick={() => startEdit(item)}>Edit</button>
@@ -20028,6 +20253,7 @@ function PharmacyMedicinesScreen({ onCatalogChange, token }: { onCatalogChange: 
       <div className="o04-medicine-list">
         {visibleInventory.map((item) => {
           const sellableQuantity = item.available ? item.availableQuantity : 0
+          const listingStatus = item.customerListingStatus ?? 'approved'
           const status = !item.available ? 'Inactive'
             : sellableQuantity === 0 ? 'Out of stock'
               : sellableQuantity <= item.reorderLevel ? 'Low stock'
@@ -20056,6 +20282,13 @@ function PharmacyMedicinesScreen({ onCatalogChange, token }: { onCatalogChange: 
                 </span>
                 <span className={`o04-status-badge ${status.toLowerCase().replace(' ', '-')}`}>{status}</span>
               </button>
+              <p className={`o04-customer-listing-note ${listingStatus}`} role="status">
+                {listingStatus === 'approved'
+                  ? 'Approved for customer listings.'
+                  : listingStatus === 'rejected'
+                    ? `Not shown to customers. Update the product details to resubmit.${item.customerListingReviewReason ? ` Review note: ${item.customerListingReviewReason}` : ''}`
+                    : 'Not shown to customers until an administrator approves this product.'}
+              </p>
               {expandedBatchMedicineId === item.id && (
                 <section className="inventory-batch-panel" aria-label={`${item.name} batch history`}>
                   <div className="inventory-batch-heading">

@@ -897,13 +897,17 @@ function validDate(value) {
   return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value
 }
 
+function isValidIndianPostalCode(value) {
+  return /^[1-9]\d{5}$/.test(value)
+}
+
 async function ensureAdminAccount() {
   const email = (process.env.ADMIN_EMAIL || '').trim().toLowerCase()
   const password = process.env.ADMIN_PASSWORD || ''
   const fullName = (process.env.ADMIN_NAME || 'Pharma Plus Admin').trim()
   if (!email && !password) return
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || password.length < 12) {
-    throw new Error('ADMIN_EMAIL and an ADMIN_PASSWORD of at least 12 characters are required to create an admin account.')
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || password.length < 6 || password.length > 128) {
+    throw new Error('ADMIN_EMAIL and an ADMIN_PASSWORD between 6 and 128 characters are required to create an admin account.')
   }
   const salt = randomBytes(16)
   const passwordHash = scryptSync(password, salt, 64)
@@ -930,8 +934,16 @@ app.post('/api/auth/signup', async (request, response, next) => {
   if (fullName.length < 2 || fullName.length > 120) {
     return response.status(400).json({ error: 'Enter a name between 2 and 120 characters.' })
   }
-  if (password.length < 12 || password.length > 128) {
-    return response.status(400).json({ error: 'Use a password between 12 and 128 characters.' })
+  if (password.length < 6 || password.length > 128) {
+    return response.status(400).json({ error: 'Use a password between 6 and 128 characters.' })
+  }
+
+  if (Object.hasOwn(body, 'postalCode') && typeof body.postalCode !== 'string') {
+    return response.status(400).json({ error: 'Enter a valid 6-digit Indian PIN code.' })
+  }
+  const postalCode = typeof body.postalCode === 'string' ? body.postalCode.trim() : ''
+  if (postalCode && !isValidIndianPostalCode(postalCode)) {
+    return response.status(400).json({ error: 'Enter a valid 6-digit Indian PIN code.' })
   }
 
   const pharmacyName = typeof body.pharmacyName === 'string' ? body.pharmacyName.trim() : ''
@@ -967,7 +979,7 @@ app.post('/api/auth/signup', async (request, response, next) => {
           typeof body.pharmacyAddress === 'string' ? body.pharmacyAddress.trim() || null : null,
           typeof body.city === 'string' ? body.city.trim() || null : null,
           typeof body.state === 'string' ? body.state.trim() || null : null,
-          typeof body.postalCode === 'string' ? body.postalCode.trim() || null : null,
+          postalCode || null,
           typeof body.drugLicenseNumber === 'string' ? body.drugLicenseNumber.trim() || null : null,
         ],
       )
@@ -1001,7 +1013,7 @@ app.post('/api/auth/signup', async (request, response, next) => {
             address,
             typeof body.city === 'string' ? body.city.trim() || null : null,
             typeof body.state === 'string' ? body.state.trim() || null : null,
-            typeof body.postalCode === 'string' ? body.postalCode.trim() || null : null,
+            postalCode || null,
           ],
         )
       }
@@ -1116,11 +1128,11 @@ app.post('/api/auth/password', requireAuth, async (request, response, next) => {
   if (
     Object.keys(body).some((key) => !['currentPassword', 'newPassword'].includes(key)) ||
     currentPassword.length < 1 ||
-    newPassword.length < 12 ||
+    newPassword.length < 6 ||
     newPassword.length > 128 ||
     currentPassword === newPassword
   ) {
-    return response.status(400).json({ error: 'Enter your current password and a different new password of 12 to 128 characters.' })
+    return response.status(400).json({ error: 'Enter your current password and a different new password of 6 to 128 characters.' })
   }
   try {
     const accountResult = await pool.query(
@@ -1215,8 +1227,8 @@ app.post('/api/owner/staff', requireOwner, async (request, response, next) => {
     return response.status(400).json({ error: 'Enter a valid staff email address.' })
   }
   if (phone && phone.length > 40) return response.status(400).json({ error: 'Phone numbers must be 40 characters or fewer.' })
-  if (password.length < 12 || password.length > 128) {
-    return response.status(400).json({ error: 'Set a temporary password between 12 and 128 characters.' })
+  if (password.length < 6 || password.length > 128) {
+    return response.status(400).json({ error: 'Set a temporary password between 6 and 128 characters.' })
   }
   if (!['cashier', 'inventory', 'pharmacist'].includes(role)) {
     return response.status(400).json({ error: 'Choose cashier, inventory, or pharmacist.' })
@@ -1955,6 +1967,9 @@ function parseSavedAddress(body, existing = null) {
   const postalCodeValue = value('postalCode', existing?.postalCode ?? null)
   if (postalCodeValue !== null && typeof postalCodeValue !== 'string') return { error: 'Enter a valid postal code.' }
   const postalCode = typeof postalCodeValue === 'string' ? postalCodeValue.trim() || null : null
+  if (postalCode && !isValidIndianPostalCode(postalCode)) {
+    return { error: 'Enter a valid 6-digit Indian PIN code.' }
+  }
   const latitude = value('latitude', existing?.latitude ?? null)
   const longitude = value('longitude', existing?.longitude ?? null)
   const isDefault = value('isDefault', existing?.isDefault ?? false)
@@ -1981,7 +1996,7 @@ app.post('/api/me/addresses', requireCustomer, async (request, response, next) =
   const parsed = parseSavedAddress(request.body ?? {})
   if (parsed.error) return response.status(400).json({ error: parsed.error })
   if (!parsed.value.streetAddress || !parsed.value.locality || !parsed.value.city ||
-      !/^[1-9]\d{5}$/.test(parsed.value.postalCode ?? '')) {
+      !isValidIndianPostalCode(parsed.value.postalCode ?? '')) {
     return response.status(400).json({ error: 'Enter a street address, locality, city, and valid 6-digit PIN code.' })
   }
   let client
@@ -2089,7 +2104,13 @@ app.put('/api/customer/profile', requireCustomer, async (request, response, next
   const address = typeof body.address === 'string' ? body.address.trim() : ''
   const city = typeof body.city === 'string' ? body.city.trim() : ''
   const state = typeof body.state === 'string' ? body.state.trim() : ''
+  if (Object.hasOwn(body, 'postalCode') && typeof body.postalCode !== 'string') {
+    return response.status(400).json({ error: 'Enter a valid 6-digit Indian PIN code.' })
+  }
   const postalCode = typeof body.postalCode === 'string' ? body.postalCode.trim() : ''
+  if (postalCode && !isValidIndianPostalCode(postalCode)) {
+    return response.status(400).json({ error: 'Enter a valid 6-digit Indian PIN code.' })
+  }
   const locationProvided = Object.hasOwn(body, 'latitude') || Object.hasOwn(body, 'longitude')
   const latitude = body.latitude ?? null
   const longitude = body.longitude ?? null
@@ -2215,6 +2236,9 @@ const medicineQuery = `
     m.manufacturer, m.batch_number AS "batchNumber", m.gst_rate::float8 AS "gstRate",
     m.hsn_code AS "hsnCode", m.prescription_required AS "prescriptionRequired",
     m.description, m.image_url AS "imageUrl",
+    m.customer_listing_status AS "customerListingStatus",
+    m.customer_listing_review_reason AS "customerListingReviewReason",
+    m.customer_listing_submitted_at AS "customerListingSubmittedAt",
     m.is_active AS "isActive", m.is_active AS available
   FROM medicines m
   LEFT JOIN categories c ON c.id = m.category_id
@@ -3586,6 +3610,129 @@ async function listAdminPharmacies(request, response, next) {
 
 app.get(['/api/admin/pharmacies', '/api/admin/pharmacies/pending'], requireAdmin, listAdminPharmacies)
 
+app.get('/api/admin/pharmacy-product-reviews', requireAdmin, async (request, response, next) => {
+  const status = typeof request.query.status === 'string' ? request.query.status : 'pending'
+  const search = typeof request.query.search === 'string' ? request.query.search.trim() : ''
+  if (!['pending', 'approved', 'rejected', 'all'].includes(status) || search.length > 120) {
+    return response.status(400).json({ error: 'Choose a supported product status and search up to 120 characters.' })
+  }
+  try {
+    const result = await pool.query(
+      `SELECT m.id::int AS id, m.pharmacy_id::int AS "pharmacyId",
+          p.name AS "pharmacyName", p.email AS "pharmacyEmail",
+          p.approval_status AS "pharmacyApprovalStatus",
+          verification.license_number AS "licenseNumber",
+          verification.license_expiry_date::text AS "licenseExpiryDate",
+          m.name, m.brand_name AS "brandName", m.generic_name AS "genericName",
+          m.composition, m.strength, m.dosage_form AS "dosageForm",
+          m.pack_quantity AS "packQuantity", m.pack_unit AS "packUnit",
+          COALESCE(c.name, 'Uncategorized') AS category, m.manufacturer,
+          m.prescription_required AS "prescriptionRequired", m.description,
+          m.image_url AS "imageUrl", m.price::float8 AS price, m.mrp::float8 AS mrp,
+          m.stock, m.is_active AS "isActive", m.customer_listing_status AS status,
+          m.customer_listing_review_reason AS "reviewReason",
+          m.customer_listing_submitted_at AS "submittedAt",
+          m.customer_listing_reviewed_at AS "reviewedAt",
+          COALESCE(reviewer.full_name, reviewer.email) AS "reviewedBy"
+       FROM medicines m
+       JOIN pharmacies p ON p.id = m.pharmacy_id
+       LEFT JOIN categories c ON c.id = m.category_id
+       LEFT JOIN LATERAL (
+         SELECT license_number, license_expiry_date
+         FROM pharmacy_verifications
+         WHERE pharmacy_id = p.id
+         ORDER BY submitted_at DESC NULLS LAST, id DESC
+         LIMIT 1
+       ) verification ON true
+       LEFT JOIN user_accounts reviewer
+         ON reviewer.id = m.customer_listing_reviewed_by_user_account_id
+       WHERE ($1 = 'all' OR m.customer_listing_status = $1)
+         AND ($2 = '' OR m.name ILIKE '%' || $2 || '%'
+           OR m.brand_name ILIKE '%' || $2 || '%'
+           OR m.generic_name ILIKE '%' || $2 || '%'
+           OR p.name ILIKE '%' || $2 || '%')
+       ORDER BY CASE WHEN m.customer_listing_status = 'pending' THEN 0 ELSE 1 END,
+         m.customer_listing_submitted_at DESC, m.id DESC
+       LIMIT 100`,
+      [status, search],
+    )
+    response.set('Cache-Control', 'no-store')
+    response.json({ items: result.rows, status, search })
+  } catch (error) {
+    next(error)
+  }
+})
+
+app.post('/api/admin/pharmacy-product-reviews/:id/decision', requireAdmin, async (request, response, next) => {
+  const medicineId = medicineIdFromRoute(request.params.id)
+  const decision = request.body?.decision
+  const reason = typeof request.body?.reason === 'string' ? request.body.reason.trim() : ''
+  if (medicineId === null || !['approved', 'rejected'].includes(decision) ||
+      Object.keys(request.body ?? {}).some((key) => !['decision', 'reason'].includes(key))) {
+    return response.status(400).json({ error: 'Choose an approved or rejected product decision.' })
+  }
+  if (decision === 'rejected' && (reason.length < 3 || reason.length > 500)) {
+    return response.status(400).json({ error: 'A rejection reason between 3 and 500 characters is required.' })
+  }
+
+  let client
+  try {
+    client = await pool.connect()
+    await client.query('BEGIN')
+    const listing = await client.query(
+      `SELECT m.customer_listing_status AS status, m.pharmacy_id AS "pharmacyId",
+          p.approval_status AS "pharmacyApprovalStatus"
+       FROM medicines m
+       JOIN pharmacies p ON p.id = m.pharmacy_id
+       WHERE m.id = $1
+       FOR UPDATE OF m, p`,
+      [medicineId],
+    )
+    if (!listing.rowCount) {
+      await client.query('ROLLBACK')
+      return response.status(404).json({ error: 'Pharmacy product listing was not found.' })
+    }
+    if (listing.rows[0].status !== 'pending') {
+      await client.query('ROLLBACK')
+      return response.status(409).json({ error: 'Only pending pharmacy product listings can be reviewed.' })
+    }
+    if (decision === 'approved' && listing.rows[0].pharmacyApprovalStatus !== 'approved') {
+      await client.query('ROLLBACK')
+      return response.status(409).json({ error: 'Approve the pharmacy verification before approving its products.' })
+    }
+
+    const updated = await client.query(
+      `UPDATE medicines
+       SET customer_listing_status = $2,
+           customer_listing_review_reason = $3,
+           customer_listing_reviewed_at = now(),
+           customer_listing_reviewed_by_user_account_id = $4
+       WHERE id = $1
+       RETURNING id::int AS id, customer_listing_status AS status,
+         customer_listing_review_reason AS "reviewReason",
+         customer_listing_reviewed_at AS "reviewedAt"`,
+      [medicineId, decision, decision === 'rejected' ? reason : null, request.user.id],
+    )
+    await client.query(
+      `INSERT INTO audit_events (actor, actor_user_id, action, entity_type, entity_id, details)
+       VALUES ($1, $2, $3, 'medicine', $4, $5::jsonb)`,
+      [request.user.email, request.user.id,
+        `medicine_customer_listing_${decision}`, medicineId,
+        JSON.stringify({
+          pharmacyId: listing.rows[0].pharmacyId,
+          ...(decision === 'rejected' ? { reason } : {}),
+        })],
+    )
+    await client.query('COMMIT')
+    response.json(updated.rows[0])
+  } catch (error) {
+    if (client) await rollbackTransaction(client)
+    next(error)
+  } finally {
+    client?.release()
+  }
+})
+
 app.get('/api/admin/pharmacies/:id', requireAdmin, async (request, response, next) => {
   const pharmacyId = Number(request.params.id)
   if (!Number.isSafeInteger(pharmacyId) || pharmacyId < 1) {
@@ -3668,6 +3815,8 @@ app.get('/api/admin/audit', requireAdmin, async (request, response, next) => {
     'pharmacy_rejected',
     'pharmacy_revoked',
     'pharmacy_evidence_rejected',
+    'medicine_customer_listing_approved',
+    'medicine_customer_listing_rejected',
   ]
   const accessActions = ['admin_login', 'pharmacy_evidence_viewed']
   const actions = type === 'reviews' ? reviewActions : type === 'access' ? accessActions : [...reviewActions, ...accessActions]
@@ -3678,7 +3827,12 @@ app.get('/api/admin/audit', requireAdmin, async (request, response, next) => {
           COALESCE(u.full_name, 'System') AS "actorName", e.created_at AS "createdAt",
           COUNT(*) OVER()::int AS "totalCount"
        FROM audit_events e
-       LEFT JOIN pharmacies p ON e.entity_type = 'pharmacy' AND p.id = e.entity_id
+       LEFT JOIN pharmacies p ON p.id = CASE
+         WHEN e.entity_type = 'pharmacy' THEN e.entity_id
+         WHEN e.entity_type = 'medicine' THEN (
+           SELECT m.pharmacy_id FROM medicines m WHERE m.id = e.entity_id
+         )
+       END
        LEFT JOIN user_accounts u ON u.id = e.actor_user_id
        WHERE e.action = ANY($1::text[])
        ORDER BY e.created_at DESC, e.id DESC
@@ -3966,6 +4120,7 @@ app.post('/api/me/pharmacy-recommendations', requireCustomer, async (request, re
          FROM pharmacies p
          JOIN medicines m ON m.pharmacy_id = p.id
            AND m.catalogue_product_id = $1 AND m.is_active
+           AND m.customer_listing_status = 'approved'
          LEFT JOIN pharmacy_settings ps ON ps.setting_key = 'marketplace:' || p.id::text
          WHERE p.approval_status = 'approved'
            AND EXISTS (SELECT 1 FROM pharmacy_subscriptions ss
@@ -3981,6 +4136,7 @@ app.post('/api/me/pharmacy-recommendations', requireCustomer, async (request, re
              m.id::int AS "medicineId", m.name, m.price::float8 AS "currentPrice",
              ${availableStockExpression}::int AS "availableStock",
              m.prescription_required AS "prescriptionRequired",
+             m.customer_listing_status = 'approved' AS "customerListingApproved",
              o.created_at AS "lastPurchasedAt"
            FROM sales_orders o
            JOIN customers c ON c.id = o.customer_id
@@ -3994,8 +4150,8 @@ app.post('/api/me/pharmacy-recommendations', requireCustomer, async (request, re
            ORDER BY m.id, o.created_at DESC
          )
          SELECT "medicineId", name, "currentPrice", "availableStock",
-           "prescriptionRequired", "lastPurchasedAt",
-           "availableStock" > 0 AS available
+           "prescriptionRequired", "lastPurchasedAt", "customerListingApproved",
+           "availableStock" > 0 AND "customerListingApproved" AS available
          FROM customer_purchases
          ORDER BY "lastPurchasedAt" DESC, "medicineId"`,
         [request.user.id, catalogueProductId],
@@ -4302,7 +4458,8 @@ app.get('/api/catalog/compare', async (request, response, next) => {
        JOIN pharmacy_subscriptions ss
          ON ss.pharmacy_id = p.id AND ss.valid_until >= CURRENT_DATE
        LEFT JOIN categories c ON c.id = m.category_id
-       WHERE m.id = $1 AND m.is_active`,
+       WHERE m.id = $1 AND m.is_active
+         AND m.customer_listing_status = 'approved'`,
       [medicineId],
     )
     if (!sourceResult.rowCount || sourceResult.rows[0].pharmacyApprovalStatus !== 'approved') {
@@ -4346,7 +4503,7 @@ app.get('/api/catalog/compare', async (request, response, next) => {
            ON subscription.pharmacy_id = p.id AND subscription.valid_until >= CURRENT_DATE
          LEFT JOIN categories c ON c.id = m.category_id
          LEFT JOIN pharmacy_settings ps ON ps.setting_key = 'marketplace:' || p.id::text
-         WHERE m.is_active
+         WHERE m.is_active AND m.customer_listing_status = 'approved'
            AND lower(btrim(m.brand_name)) = lower(btrim($1)) AND
              lower(btrim(m.generic_name)) = lower(btrim($2)) AND
              lower(btrim(m.strength)) = lower(btrim($3)) AND
@@ -4381,7 +4538,7 @@ app.get('/api/catalog/compare', async (request, response, next) => {
          JOIN pharmacies p ON p.id = m.pharmacy_id AND p.approval_status = 'approved'
          JOIN pharmacy_subscriptions ss
            ON ss.pharmacy_id = p.id AND ss.valid_until >= CURRENT_DATE
-         WHERE m.is_active AND m.id <> $1 AND (
+         WHERE m.is_active AND m.customer_listing_status = 'approved' AND m.id <> $1 AND (
            ($2 <> '' AND lower(btrim(m.generic_name)) = lower(btrim($2))) OR
            ($3 <> '' AND lower(btrim(m.brand_name)) = lower(btrim($3)))
          ) AND NOT COALESCE((
@@ -4481,7 +4638,8 @@ app.get('/api/catalog/medicines', async (request, response, next) => {
          )
          GROUP BY r.medicine_id
        ) r ON r.medicine_id = m.id
-       WHERE m.is_active AND (${availableStockExpression}) > 0
+       WHERE m.is_active AND m.customer_listing_status = 'approved'
+         AND (${availableStockExpression}) > 0
          AND ($1::bigint IS NULL OR m.pharmacy_id = $1)
          AND ($2 = '' OR m.name ILIKE '%' || $2 || '%' OR m.brand_name ILIKE '%' || $2 || '%'
            OR m.generic_name ILIKE '%' || $2 || '%' OR m.composition ILIKE '%' || $2 || '%'
@@ -4521,6 +4679,7 @@ app.get('/api/medicines/:id', async (request, response, next) => {
         m.gst_rate::float8 AS "gstRate", m.hsn_code AS "hsnCode",
         m.prescription_required AS "prescriptionRequired", m.description,
         m.image_url AS "imageUrl", m.is_active AS "isActive",
+        m.customer_listing_status AS "customerListingStatus",
         COALESCE(c.id, 0)::int AS "categoryId", COALESCE(c.name, 'Uncategorized') AS category,
         COALESCE(r.rating, 0)::float8 AS rating, COALESCE(r."reviewCount", 0)::int AS "reviewCount",
         EXISTS (SELECT 1 FROM inventory_batches ib WHERE ib.medicine_id = m.id) AS "hasBatches",
@@ -4545,7 +4704,7 @@ app.get('/api/medicines/:id', async (request, response, next) => {
          )
          GROUP BY r.medicine_id
        ) r ON r.medicine_id = m.id
-       WHERE m.id = $1`,
+       WHERE m.id = $1 AND m.customer_listing_status = 'approved'`,
       [medicineId],
     )
     if (!result.rowCount) return response.status(404).json({ error: 'Medicine was not found at an approved pharmacy.' })
@@ -4613,7 +4772,8 @@ app.get('/api/medicines/:id', async (request, response, next) => {
            )
            GROUP BY r.medicine_id
          ) r ON r.medicine_id = m.id
-         WHERE m.is_active AND m.id <> $1 AND m.category_id = $2
+         WHERE m.is_active AND m.customer_listing_status = 'approved'
+           AND m.id <> $1 AND m.category_id = $2
            AND m.pharmacy_id = $3 AND (${availableStockExpression}) > 0
          ORDER BY m.name LIMIT 6`,
         [medicineId, medicine.categoryId, recommendationPharmacyId],
@@ -4645,7 +4805,8 @@ app.get('/api/me/favorites', requireCustomer, async (request, response, next) =>
        JOIN medicines m ON m.id = f.medicine_id
        JOIN pharmacy_subscriptions subscription
          ON subscription.pharmacy_id = m.pharmacy_id AND subscription.valid_until >= CURRENT_DATE
-       WHERE f.customer_account_id = $1 ORDER BY f.created_at DESC`,
+       WHERE f.customer_account_id = $1 AND m.customer_listing_status = 'approved'
+       ORDER BY f.created_at DESC`,
       [request.user.id],
     )
     response.json({ medicineIds: result.rows.map((row) => row.medicineId) })
@@ -4665,7 +4826,7 @@ app.post('/api/me/favorites', requireCustomer, async (request, response, next) =
        JOIN pharmacies p ON p.id = m.pharmacy_id AND p.approval_status = 'approved'
        JOIN pharmacy_subscriptions subscription
          ON subscription.pharmacy_id = p.id AND subscription.valid_until >= CURRENT_DATE
-       WHERE m.id = $1`,
+       WHERE m.id = $1 AND m.customer_listing_status = 'approved'`,
       [medicineId],
     )
     if (!medicine.rowCount) return response.status(404).json({ error: 'Medicine was not found at an approved pharmacy.' })
@@ -5217,7 +5378,13 @@ async function updateOwnerMedicine(request, response, next, includeInactive = fa
     await client.query('BEGIN')
     const existing = await client.query(
       `SELECT id, price::text AS price, is_active AS "isActive",
-         catalogue_product_id::int AS "catalogueProductId" FROM medicines
+         catalogue_product_id::int AS "catalogueProductId",
+         name, brand_name AS "brandName", generic_name AS "genericName",
+         composition, barcode, strength, dosage_form AS "dosageForm",
+         pack_quantity AS "packQuantity", pack_unit AS "packUnit",
+         category_id::int AS "categoryId", manufacturer, prescription_required AS "prescriptionRequired",
+         description, image_url AS "imageUrl"
+       FROM medicines
        WHERE id = $1 AND pharmacy_id = $2${includeInactive ? '' : ' AND is_active'} FOR UPDATE`,
       [id, request.user.pharmacyId],
     )
@@ -5291,6 +5458,23 @@ async function updateOwnerMedicine(request, response, next, includeInactive = fa
       await client.query('ROLLBACK')
       return response.status(400).json({ error: 'Choose an active product category from the supported catalogue taxonomy.' })
     }
+    const previous = existing.rows[0]
+    const listingIdentityChanged =
+      previous.name !== item.name ||
+      previous.brandName !== item.brandName ||
+      previous.genericName !== item.genericName ||
+      previous.composition !== (item.composition || null) ||
+      previous.barcode !== (item.barcode || null) ||
+      previous.strength !== item.strength ||
+      previous.dosageForm !== item.dosageForm ||
+      Number(previous.packQuantity) !== item.packQuantity ||
+      previous.packUnit !== item.packUnit ||
+      Number(previous.categoryId) !== Number(category) ||
+      previous.manufacturer !== item.manufacturer ||
+      previous.prescriptionRequired !== item.prescriptionRequired ||
+      previous.description !== item.description ||
+      previous.imageUrl !== item.imageUrl ||
+      Number(previous.catalogueProductId) !== Number(item.catalogueProductId)
     await client.query(
       `UPDATE medicines SET
         sku = $2, name = $3, brand_name = $4, generic_name = $5, composition = $6,
@@ -5300,6 +5484,13 @@ async function updateOwnerMedicine(request, response, next, includeInactive = fa
         prescription_required = $20, description = $21, image_url = $22,
         is_active = COALESCE($23, is_active),
         catalogue_product_id = $25,
+        customer_listing_status = CASE WHEN $26 THEN 'pending' ELSE customer_listing_status END,
+        customer_listing_review_reason = CASE WHEN $26 THEN NULL ELSE customer_listing_review_reason END,
+        customer_listing_reviewed_at = CASE WHEN $26 THEN NULL ELSE customer_listing_reviewed_at END,
+        customer_listing_reviewed_by_user_account_id =
+          CASE WHEN $26 THEN NULL ELSE customer_listing_reviewed_by_user_account_id END,
+        customer_listing_submitted_at =
+          CASE WHEN $26 THEN now() ELSE customer_listing_submitted_at END,
         updated_at = now()
         WHERE id = $1 AND pharmacy_id = $24${includeInactive ? '' : ' AND is_active'}
        RETURNING id`,
@@ -5308,14 +5499,20 @@ async function updateOwnerMedicine(request, response, next, includeInactive = fa
         item.manufacturer, item.price, item.mrp, item.reorderLevel ?? null, item.gstRate,
         item.hsnCode, item.prescriptionRequired, item.description, item.imageUrl, item.isActive,
         request.user.pharmacyId,
-        item.catalogueProductId],
+        item.catalogueProductId,
+        listingIdentityChanged],
     )
     const priceChanged = Number(existing.rows[0].price) !== item.price
     const listingChanged = existing.rows[0].isActive !== (item.isActive ?? existing.rows[0].isActive)
     await client.query(
       `INSERT INTO audit_events (actor, actor_user_id, action, entity_type, entity_id, details)
        VALUES ($1, $2, 'medicine_updated', 'medicine', $3, $4::jsonb)`,
-      [request.user.email, request.user.id, id, JSON.stringify({ pharmacyId: request.user.pharmacyId, priceChanged, listingChanged })],
+      [request.user.email, request.user.id, id, JSON.stringify({
+        pharmacyId: request.user.pharmacyId,
+        priceChanged,
+        listingChanged,
+        customerListingResubmitted: listingIdentityChanged,
+      })],
     )
     if (priceChanged) {
       await client.query(
@@ -5462,7 +5659,8 @@ app.post('/api/me/prescriptions', requireCustomer, requireMalwareScanner, prescr
       `SELECT m.id::int AS id, m.pharmacy_id::int AS "pharmacyId"
        FROM medicines m
        JOIN pharmacies p ON p.id = m.pharmacy_id AND p.approval_status = 'approved'
-       WHERE m.id = ANY($1::bigint[]) AND m.is_active AND m.prescription_required`,
+       WHERE m.id = ANY($1::bigint[]) AND m.is_active AND m.prescription_required
+         AND m.customer_listing_status = 'approved'`,
       [items.map((item) => item.medicineId)],
     )
     if (medicines.rowCount !== items.length) {
@@ -6586,6 +6784,7 @@ async function buildCheckoutQuote(client, userId, checkout, { lockInventory = fa
      JOIN pharmacy_subscriptions ss
        ON ss.pharmacy_id = p.id AND ss.valid_until >= CURRENT_DATE
      WHERE m.id = ANY($1::bigint[]) AND m.is_active
+       AND m.customer_listing_status = 'approved'
      ORDER BY m.id${lockInventory ? ' FOR UPDATE OF m, ss' : ''}`,
     [medicineIds],
   )
@@ -7090,6 +7289,7 @@ async function placeLegacyOrder(request, response, next) {
          ON ss.pharmacy_id = p.id AND ss.valid_until >= CURRENT_DATE
        LEFT JOIN categories c ON c.id = m.category_id
        WHERE m.id = ANY($1::bigint[]) AND m.is_active
+         AND m.customer_listing_status = 'approved'
        ORDER BY m.id FOR UPDATE OF m, p, ss`,
       [medicineIds],
     )
@@ -7588,6 +7788,7 @@ app.post('/api/owner/pos/sales', requireOwner, async (request, response, next) =
          ${availableStockExpression}::int AS "availableQuantity"
        FROM medicines m
        WHERE m.id = ANY($1::bigint[]) AND m.is_active
+         AND m.customer_listing_status = 'approved'
        ORDER BY m.id FOR UPDATE OF m`,
       [medicineIds],
     )
@@ -10518,6 +10719,7 @@ app.post('/api/me/reminders', requireCustomer, async (request, response, next) =
        JOIN pharmacy_subscriptions ss
          ON ss.pharmacy_id = p.id AND ss.valid_until >= CURRENT_DATE
        WHERE m.id = $1 AND m.is_active AND p.approval_status = 'approved'
+         AND m.customer_listing_status = 'approved'
        FOR SHARE OF p, ss`,
       [medicineId],
     )
@@ -10604,6 +10806,7 @@ app.post('/api/me/stock-alerts', requireCustomer, async (request, response, next
       `SELECT m.id, m.pharmacy_id AS "pharmacyId"
        FROM medicines m JOIN pharmacies p ON p.id = m.pharmacy_id
        WHERE m.id = $1 AND m.is_active AND p.approval_status = 'approved'
+         AND m.customer_listing_status = 'approved'
        FOR SHARE`,
       [medicineId],
     )
@@ -12011,7 +12214,7 @@ app.get('/api/catalog/medicines/:id/reviews', async (request, response, next) =>
        JOIN medicines m ON m.id = r.medicine_id
        JOIN pharmacy_subscriptions ss
          ON ss.pharmacy_id = m.pharmacy_id AND ss.valid_until >= CURRENT_DATE
-       WHERE r.medicine_id = $1
+       WHERE r.medicine_id = $1 AND m.customer_listing_status = 'approved'
          AND EXISTS (
            SELECT 1 FROM sales_orders o
            WHERE o.id = r.order_id AND o.customer_id = r.customer_id AND o.status = 'delivered'
@@ -12034,7 +12237,7 @@ app.get('/api/catalog/medicines/:id/reviews', async (request, response, next) =>
          JOIN medicines m ON m.id = r.medicine_id
          JOIN pharmacy_subscriptions ss
            ON ss.pharmacy_id = m.pharmacy_id AND ss.valid_until >= CURRENT_DATE
-         WHERE r.medicine_id = $1
+         WHERE r.medicine_id = $1 AND m.customer_listing_status = 'approved'
            AND EXISTS (
              SELECT 1 FROM sales_orders o
              WHERE o.id = r.order_id AND o.customer_id = r.customer_id AND o.status = 'delivered'
@@ -12058,12 +12261,16 @@ app.get('/api/customer/medicines/:id/review-eligibility', requireCustomer, async
   if (!Number.isSafeInteger(medicineId) || medicineId < 1) return response.status(400).json({ error: 'Invalid medicine ID.' })
   try {
     const result = await pool.query(
-      `SELECT EXISTS (SELECT 1 FROM medicines WHERE id = $2) AS "medicineExists",
+      `SELECT EXISTS (
+           SELECT 1 FROM medicines
+           WHERE id = $2 AND customer_listing_status = 'approved'
+         ) AS "medicineExists",
          EXISTS (
            SELECT 1
            FROM customers c
            JOIN sales_orders o ON o.customer_id = c.id AND o.status = 'delivered'
            JOIN sales_order_items i ON i.order_id = o.id AND i.medicine_id = $2
+           JOIN medicines m ON m.id = i.medicine_id AND m.customer_listing_status = 'approved'
            WHERE c.user_account_id = $1
          ) AS eligible,
          (
@@ -12111,7 +12318,10 @@ app.post('/api/customer/medicines/:id/reviews', requireCustomer, async (request,
       [request.user.id, medicineId],
     )
     if (!eligible.rowCount) {
-      const medicine = await pool.query('SELECT 1 FROM medicines WHERE id = $1', [medicineId])
+      const medicine = await pool.query(
+        `SELECT 1 FROM medicines WHERE id = $1 AND customer_listing_status = 'approved'`,
+        [medicineId],
+      )
       if (!medicine.rowCount) return response.status(404).json({ error: 'Medicine was not found.' })
       return response.status(403).json({ error: 'Product reviews are available after your order containing this medicine is delivered.' })
     }

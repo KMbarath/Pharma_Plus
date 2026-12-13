@@ -3037,6 +3037,16 @@ html[data-customer-theme='dark'] .c23-selected-attachment span { color: #edf7f0;
 .admin-decision-actions { display: grid; gap: 7px; margin-top: 12px; }
 .admin-decision-actions button:disabled { opacity: .48; cursor: not-allowed; }
 .admin-decision-note { padding: 10px; border-radius: 9px; color: var(--color-error-text); background: var(--color-error-bg); font-size: 10px; }
+.admin-product-review-record { display: grid; align-items: stretch; gap: 12px; }
+.admin-product-review-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.admin-product-review-heading > div { min-width: 0; }
+.admin-product-review-heading > small, .admin-product-review-meta { color: var(--color-text-secondary); font-size: 9px; }
+.admin-product-review-record .admin-detail-list { margin-bottom: 0; }
+.admin-product-review-actions { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 12px; padding-top: 12px; border-top: 1px solid var(--color-border); }
+.admin-product-review-actions label { display: grid; gap: 6px; color: var(--color-text-secondary); font-size: 9px; font-weight: 750; }
+.admin-product-review-actions textarea { min-height: 64px; padding: 9px 10px; border: 1px solid var(--color-border); border-radius: 9px; color: var(--color-text); background: var(--color-surface); font: inherit; font-size: 10px; resize: vertical; }
+.admin-product-review-actions > div { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.admin-product-review-disclaimer { margin: 14px 0 0; color: var(--color-text-secondary); font-size: 9px; line-height: 1.5; }
 .admin-audit-event { display: grid; grid-template-columns: 35px minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 13px; border: 1px solid var(--color-border); border-radius: 12px; background: var(--color-surface); }
 .admin-audit-icon { display: grid; width: 34px; height: 34px; place-items: center; border-radius: 10px; color: var(--color-text); background: var(--color-primary-soft); }
 .admin-audit-icon .icon { width: 16px; height: 16px; }
@@ -3129,6 +3139,9 @@ html[data-customer-theme='dark'] .c23-selected-attachment span { color: #edf7f0;
   .admin-grid .admin-orders-card { grid-column: auto; }
   .admin-status-list { grid-template-columns: repeat(2, 1fr); }
   .admin-record { align-items: flex-start; flex-direction: column; }
+  .admin-product-review-heading { flex-direction: column; }
+  .admin-product-review-actions { grid-template-columns: 1fr; }
+  .admin-product-review-actions > div { justify-content: flex-start; }
   .admin-directory-filters { align-items: stretch; flex-direction: column; }
   .admin-search { min-width: 100%; min-height: 38px; }
   .admin-review-layout { grid-template-columns: 1fr; }
@@ -4889,6 +4902,12 @@ html[data-owner-theme] .owner-app-shell .dashboard-route-content .o13-sale-total
 .o04-status-badge.low-stock { color: var(--warning-text); background: var(--warning-background); }
 .o04-status-badge.out-of-stock { color: var(--danger-text); background: var(--danger-background); }
 .o04-status-badge.inactive { color: #626d65; background: #eef1ee; }
+.o04-review-status { display: inline-flex; width: fit-content; margin-top: 5px; padding: 3px 7px; border-radius: 999px; color: var(--warning-text); background: var(--warning-background); font-size: 8px; font-weight: 800; white-space: nowrap; }
+.o04-review-status.approved { color: var(--owner-success); background: var(--color-success-bg); }
+.o04-review-status.rejected { color: var(--danger-text); background: var(--danger-background); }
+.o04-customer-listing-note { margin: 8px 0; padding: 8px 10px; border-radius: 8px; color: var(--warning-text); background: var(--warning-background); font-size: 9px; line-height: 1.45; }
+.o04-customer-listing-note.approved { color: var(--owner-success); background: var(--color-success-bg); }
+.o04-customer-listing-note.rejected { color: var(--danger-text); background: var(--danger-background); }
 .o04-selected-actions { display: grid; gap: 8px; padding: 11px; border: 1px solid #dfe9e1; border-radius: 12px; background: #f8fbf8; }
 .o04-selected-actions p { display: flex; justify-content: space-between; gap: 8px; color: #68766b; font-size: 9px; }
 .o04-selected-actions p strong { overflow: hidden; color: #294534; text-overflow: ellipsis; white-space: nowrap; }

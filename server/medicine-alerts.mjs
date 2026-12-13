@@ -43,7 +43,8 @@ export async function processMedicineAlerts(databasePool, availableStockExpressi
        WHERE r.opt_in AND r.cancelled_at IS NULL
          AND r.next_reminder_date <= ${dueDateExpression}
          AND COALESCE(cs.refill_reminders_enabled, true)
-         AND m.is_active AND p.approval_status = 'approved'
+         AND m.is_active AND m.customer_listing_status = 'approved'
+         AND p.approval_status = 'approved'
        ORDER BY r.next_reminder_date, r.id
        LIMIT 100
        FOR UPDATE OF r SKIP LOCKED`,
@@ -97,7 +98,8 @@ export async function processMedicineAlerts(databasePool, availableStockExpressi
        LEFT JOIN customer_settings cs ON cs.user_account_id = s.customer_account_id
        WHERE s.active AND s.cancelled_at IS NULL
          AND COALESCE(cs.stock_alerts_enabled, true)
-         AND m.is_active AND p.approval_status = 'approved'
+         AND m.is_active AND m.customer_listing_status = 'approved'
+         AND p.approval_status = 'approved'
        ORDER BY s.id
        LIMIT 100
        FOR UPDATE OF s SKIP LOCKED`,

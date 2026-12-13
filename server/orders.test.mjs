@@ -192,6 +192,7 @@ async function createMedicine({
   packQuantity = 10,
   packUnit = 'tablets',
   pack = `${packQuantity} ${packUnit}`,
+  approveForCustomers = true,
 }) {
   const { response, body } = await apiRequest('/api/owner/medicines', {
     token,
@@ -216,7 +217,16 @@ async function createMedicine({
     },
   })
   assert.equal(response.status, 201, `${body?.error ?? ''}\n${apiOutput}`)
-  return body
+  if (approveForCustomers) {
+    await testPool.query(
+      `UPDATE medicines SET customer_listing_status = 'approved' WHERE id = $1`,
+      [body.id],
+    )
+  }
+  return {
+    ...body,
+    customerListingStatus: approveForCustomers ? 'approved' : body.customerListingStatus,
+  }
 }
 
 function orderBody(medicine, quantity = 1, unitPrice = medicine.price) {
@@ -878,6 +888,22 @@ test('public registration rejects staff and admin roles and keeps new pharmacies
     assert.equal(signup.response.status, 400)
   }
 
+  for (const postalCode of ['60001', '6000010']) {
+    const invalidPostalCode = await apiRequest('/api/auth/signup', {
+      method: 'POST',
+      body: {
+        role: 'pharmacy_owner',
+        email: `invalid-postal-${postalCode}-${process.pid}@example.test`,
+        password: 'order-test-password-2026',
+        fullName: 'Public Pharmacy Owner',
+        phone: `9${String(process.pid).slice(-8).padStart(8, '0')}9`,
+        pharmacyName: 'Invalid Postal Pharmacy',
+        postalCode,
+      },
+    })
+    assert.equal(invalidPostalCode.response.status, 400)
+  }
+
   const ownerSignup = await apiRequest('/api/auth/signup', {
     method: 'POST',
     body: {
@@ -887,6 +913,7 @@ test('public registration rejects staff and admin roles and keeps new pharmacies
       fullName: 'Public Pharmacy Owner',
       phone: `9${String(process.pid).slice(-8).padStart(8, '0')}9`,
       pharmacyName: 'Public Signup Pharmacy',
+      postalCode: '600001',
     },
   })
   assert.equal(ownerSignup.response.status, 201, ownerSignup.body?.error)
@@ -894,11 +921,12 @@ test('public registration rejects staff and admin roles and keeps new pharmacies
   await grantTestSubscription(ownerSignup.body.user.pharmacyId)
 
   const pharmacy = await testPoolRawQuery(
-    'SELECT approval_status, onboarding_submitted_at FROM pharmacies WHERE id = $1',
+    'SELECT approval_status, onboarding_submitted_at, postal_code FROM pharmacies WHERE id = $1',
     [ownerSignup.body.user.pharmacyId],
   )
   assert.equal(pharmacy.rows[0]?.approval_status, 'pending')
   assert.equal(pharmacy.rows[0]?.onboarding_submitted_at, null)
+  assert.equal(pharmacy.rows[0]?.postal_code, '600001')
   const verificationStatus = await apiRequest('/api/owner/pharmacy/verification', {
     token: ownerSignup.body.token,
   })
@@ -1003,9 +1031,15 @@ test('customer signup requires valid contact details, rejects duplicates, and gr
   const baseSignup = {
     role: 'customer',
     email,
-    password: 'order-test-password-2026',
+    password: 'abc123',
     fullName: 'Public Test Customer',
   }
+
+  const shortPassword = await apiRequest('/api/auth/signup', {
+    method: 'POST',
+    body: { ...baseSignup, email: `short-password-${process.pid}@example.test`, password: 'abc12', phone: '9876543210' },
+  })
+  assert.equal(shortPassword.response.status, 400)
 
   const missingPhone = await apiRequest('/api/auth/signup', {
     method: 'POST',
@@ -1068,6 +1102,18 @@ test('pharmacy staff accounts are scoped, permissioned, credential-gated, and re
   })
   assert.equal(injectedStaffRole.response.status, 400)
 
+  const shortTemporaryPassword = await apiRequest('/api/owner/staff', {
+    token: ownerSession.token,
+    method: 'POST',
+    body: {
+      fullName: 'Short Password Staff',
+      email: `short-password-staff-${process.pid}@example.test`,
+      role: 'cashier',
+      password: 'abc12',
+    },
+  })
+  assert.equal(shortTemporaryPassword.response.status, 400)
+
   const cashierCreated = await apiRequest('/api/owner/staff', {
     token: ownerSession.token,
     method: 'POST',
@@ -1076,7 +1122,7 @@ test('pharmacy staff accounts are scoped, permissioned, credential-gated, and re
       email: `cashier-${process.pid}@example.test`,
       phone: '5550101',
       role: 'cashier',
-      password: 'cashier-temporary-password-2026',
+      password: 'temp12',
     },
   })
   assert.equal(cashierCreated.response.status, 201, cashierCreated.body?.error)
@@ -1090,7 +1136,7 @@ test('pharmacy staff accounts are scoped, permissioned, credential-gated, and re
     method: 'POST',
     body: {
       email: cashierCreated.body.email,
-      password: 'cashier-temporary-password-2026',
+      password: 'temp12',
     },
   })
   assert.equal(cashierLogin.response.status, 200, cashierLogin.body?.error)
@@ -1099,12 +1145,21 @@ test('pharmacy staff accounts are scoped, permissioned, credential-gated, and re
     token: cashierLogin.body.token,
   })
   assert.equal(blockedBeforePasswordChange.response.status, 403)
+  const shortNewPassword = await apiRequest('/api/auth/password', {
+    token: cashierLogin.body.token,
+    method: 'POST',
+    body: {
+      currentPassword: 'temp12',
+      newPassword: 'abc12',
+    },
+  })
+  assert.equal(shortNewPassword.response.status, 400)
   const cashierPasswordChange = await apiRequest('/api/auth/password', {
     token: cashierLogin.body.token,
     method: 'POST',
     body: {
-      currentPassword: 'cashier-temporary-password-2026',
-      newPassword: 'cashier-long-term-password-2026',
+      currentPassword: 'temp12',
+      newPassword: 'new123',
     },
   })
   assert.equal(cashierPasswordChange.response.status, 200, cashierPasswordChange.body?.error)
@@ -2101,6 +2156,129 @@ test('versioned migrations preserve legacy data and record an ordered checksum l
   })))
   const preservedData = await testPool.query('SELECT value FROM pharma_test_migration_preserved')
   assert.deepEqual(preservedData.rows, [{ value: 'preserve-existing-data' }])
+})
+
+test('pharmacy product listings stay hidden until approved and material edits require review again', async () => {
+  const pharmacyOwner = await createApprovedDiscoveryPharmacy(
+    `product-review-${randomUUID()}`,
+    13.0827,
+    80.2707,
+  )
+  const medicine = await createMedicine({
+    name: `Pending Listing ${randomUUID()}`,
+    stock: 5,
+    token: pharmacyOwner.token,
+    approveForCustomers: false,
+  })
+  assert.equal(medicine.customerListingStatus, 'pending')
+
+  const catalog = await apiRequest(`/api/catalog/medicines?pharmacyId=${pharmacyOwner.user.pharmacyId}`)
+  assert.equal(catalog.response.status, 200, catalog.body?.error)
+  assert.equal(catalog.body.some((item) => item.id === medicine.id), false)
+  const detail = await apiRequest(`/api/medicines/${medicine.id}`)
+  assert.equal(detail.response.status, 404)
+
+  const checkout = {
+    items: [{ medicineId: medicine.id, quantity: 1 }],
+    paymentMethod: 'Cash on Delivery',
+    fulfillmentMethod: 'pickup',
+  }
+  const quote = await apiRequest('/api/checkout/quote', {
+    token: customerSession.token,
+    method: 'POST',
+    body: checkout,
+  })
+  assert.equal(quote.response.status, 409)
+  const order = await apiRequest('/api/orders', {
+    token: customerSession.token,
+    method: 'POST',
+    body: orderBody(medicine),
+    idempotencyKey: randomUUID(),
+  })
+  assert.equal(order.response.status, 409)
+  assert.equal(order.body.code, 'MEDICINE_UNAVAILABLE')
+
+  const pendingReviews = await apiRequest(
+    `/api/admin/pharmacy-product-reviews?status=pending&search=${encodeURIComponent(medicine.name)}`,
+    { token: adminSession.token },
+  )
+  assert.equal(pendingReviews.response.status, 200, pendingReviews.body?.error)
+  assert.equal(pendingReviews.body.items.some((item) => item.id === medicine.id), true)
+
+  const approved = await apiRequest(`/api/admin/pharmacy-product-reviews/${medicine.id}/decision`, {
+    token: adminSession.token,
+    method: 'POST',
+    body: { decision: 'approved' },
+  })
+  assert.equal(approved.response.status, 200, approved.body?.error)
+  assert.equal(approved.body.status, 'approved')
+  const visibleCatalog = await apiRequest(`/api/catalog/medicines?pharmacyId=${pharmacyOwner.user.pharmacyId}`)
+  assert.equal(visibleCatalog.body.some((item) => item.id === medicine.id), true)
+
+  const catalogFields = {
+    name: medicine.name,
+    category: medicine.category,
+    pack: medicine.pack,
+    sku: medicine.sku,
+    brandName: medicine.brandName,
+    genericName: medicine.genericName,
+    composition: medicine.composition ?? '',
+    barcode: medicine.barcode ?? '',
+    strength: medicine.strength,
+    dosageForm: medicine.dosageForm,
+    packQuantity: medicine.packQuantity,
+    packUnit: medicine.packUnit,
+    price: medicine.price + 1,
+    mrp: medicine.mrp,
+    reorderLevel: medicine.reorderLevel,
+    manufacturer: medicine.manufacturer ?? '',
+    gstRate: medicine.gstRate,
+    hsnCode: medicine.hsnCode ?? '',
+    prescriptionRequired: medicine.prescriptionRequired,
+    description: medicine.description ?? '',
+    imageUrl: medicine.imageUrl ?? '',
+  }
+  const priceEdit = await apiRequest(`/api/owner/medicines/${medicine.id}`, {
+    token: pharmacyOwner.token,
+    method: 'PATCH',
+    body: catalogFields,
+  })
+  assert.equal(priceEdit.response.status, 200, priceEdit.body?.error)
+  assert.equal(priceEdit.body.customerListingStatus, 'approved')
+
+  const identityEdit = await apiRequest(`/api/owner/medicines/${medicine.id}`, {
+    token: pharmacyOwner.token,
+    method: 'PATCH',
+    body: { ...catalogFields, name: `${medicine.name} Revised` },
+  })
+  assert.equal(identityEdit.response.status, 200, identityEdit.body?.error)
+  assert.equal(identityEdit.body.customerListingStatus, 'pending')
+  const hiddenAfterEdit = await apiRequest(`/api/medicines/${medicine.id}`)
+  assert.equal(hiddenAfterEdit.response.status, 404)
+
+  const missingReason = await apiRequest(`/api/admin/pharmacy-product-reviews/${medicine.id}/decision`, {
+    token: adminSession.token,
+    method: 'POST',
+    body: { decision: 'rejected' },
+  })
+  assert.equal(missingReason.response.status, 400)
+  const rejected = await apiRequest(`/api/admin/pharmacy-product-reviews/${medicine.id}/decision`, {
+    token: adminSession.token,
+    method: 'POST',
+    body: { decision: 'rejected', reason: 'Product details do not match the submitted package.' },
+  })
+  assert.equal(rejected.response.status, 200, rejected.body?.error)
+  assert.equal(rejected.body.status, 'rejected')
+  assert.equal(rejected.body.reviewReason, 'Product details do not match the submitted package.')
+
+  const resubmitted = await apiRequest(`/api/owner/medicines/${medicine.id}`, {
+    token: pharmacyOwner.token,
+    method: 'PATCH',
+    body: { ...catalogFields, name: `${medicine.name} Corrected` },
+  })
+  assert.equal(resubmitted.response.status, 200, resubmitted.body?.error)
+  assert.equal(resubmitted.body.customerListingStatus, 'pending')
+  assert.equal(resubmitted.body.customerListingReviewReason, null)
 })
 
 test('health endpoints report schema readiness and correlate requests', async () => {
@@ -4200,10 +4378,11 @@ test('owner medicine routes scope edits, audit price changes, and deactivate wit
   const restoredMedicine = activeInventory.body.find((item) => item.id === medicine.id)
   assert.ok(restoredMedicine)
   assert.equal(restoredMedicine.available, true)
+  assert.equal(restoredMedicine.customerListingStatus, 'pending')
   const catalogAfterReactivate = await apiRequest(
     `/api/catalog/medicines?pharmacyId=${medicine.pharmacyId}&q=${encodeURIComponent(inactiveEdit.body.name)}`,
   )
-  assert.equal(catalogAfterReactivate.body.some((item) => item.id === medicine.id), true)
+  assert.equal(catalogAfterReactivate.body.some((item) => item.id === medicine.id), false)
 })
 
 test('owner medicine creation validates price and identity and preserves listing state', async () => {
@@ -4687,6 +4866,19 @@ test('confirmed checkout quotes can be placed as orders', async () => {
   })
   assert.equal(invalidPinCode.response.status, 400)
   assert.match(invalidPinCode.body.error, /PIN/i)
+  const longPinCode = await apiRequest('/api/me/addresses', {
+    token: customerSession.token,
+    method: 'POST',
+    body: {
+      label: 'Long PIN address',
+      address: '42 Test Street',
+      locality: 'Adyar',
+      city: 'Chennai',
+      postalCode: '6000010',
+    },
+  })
+  assert.equal(longPinCode.response.status, 400)
+  assert.match(longPinCode.body.error, /PIN/i)
 
   const otherCustomerAddress = await apiRequest('/api/me/addresses', {
     token: secondCustomerSession.token,
@@ -5570,6 +5762,18 @@ test('customer profile fields reject invalid names and phone numbers', async () 
     body: { fullName: 'Valid Customer Name', phone: '12345' },
   })
   assert.equal(invalidPhone.response.status, 400)
+
+  const invalidPostalCode = await apiRequest('/api/customer/profile', {
+    token: customerSession.token,
+    method: 'PUT',
+    body: {
+      fullName: 'Valid Customer Name',
+      phone: '9876543210',
+      postalCode: '6000010',
+    },
+  })
+  assert.equal(invalidPostalCode.response.status, 400)
+  assert.match(invalidPostalCode.body.error, /6-digit.*PIN/i)
 })
 
 test('customer settings persist per account and notification preferences are honored', async () => {
