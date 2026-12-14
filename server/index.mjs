@@ -50,6 +50,7 @@ import {
 
 const app = express()
 const port = getApiPort()
+const signupTermsVersion = '2026-12-14-v3'
 const apiBindHost = getApiBindHost()
 const mobilePort = Number(process.env.MOBILE_API_PORT || 3002)
 const mobileApiBindHost = process.env.MOBILE_API_BIND_HOST || '0.0.0.0'
@@ -928,6 +929,13 @@ app.post('/api/auth/signup', async (request, response, next) => {
   if (role !== 'customer' && role !== 'pharmacy_owner') {
     return response.status(400).json({ error: 'Choose a customer or pharmacy owner account.' })
   }
+  if (body.termsAccepted !== true || body.termsVersion !== signupTermsVersion) {
+    return response.status(400).json({
+      error: 'Review and accept the current Terms and Conditions before creating an account.',
+      code: 'TERMS_ACCEPTANCE_REQUIRED',
+      termsVersion: signupTermsVersion,
+    })
+  }
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     return response.status(400).json({ error: 'Enter a valid email address.' })
   }
@@ -991,10 +999,12 @@ app.post('/api/auth/signup', async (request, response, next) => {
     }
 
     const accountResult = await client.query(
-      `INSERT INTO user_accounts (role, email, full_name, phone, password_salt, password_hash, pharmacy_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
+      `INSERT INTO user_accounts
+         (role, email, full_name, phone, password_salt, password_hash, pharmacy_id,
+          terms_accepted_at, terms_accepted_version)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, now(), $8)
        RETURNING id, role, email, full_name, phone, pharmacy_id`,
-      [role, email, fullName, phone, salt, passwordHash, pharmacyId],
+      [role, email, fullName, phone, salt, passwordHash, pharmacyId, signupTermsVersion],
     )
     const account = accountResult.rows[0]
     if (role === 'customer') {

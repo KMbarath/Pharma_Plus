@@ -15,6 +15,7 @@ const migrationSources = [
   ['2026-12-14-pharmacy-subscription-payment-proof', new URL('../database/migrations/2026-12-14-pharmacy-subscription-payment-proof.sql', import.meta.url)],
   ['2026-12-15-subscription-review-notifications', new URL('../database/migrations/2026-12-15-subscription-review-notifications.sql', import.meta.url)],
   ['2026-12-16-pharmacy-product-listing-approval', new URL('../database/migrations/2026-12-16-pharmacy-product-listing-approval.sql', import.meta.url)],
+  ['2026-12-16-terms-acceptance', new URL('../database/migrations/2026-12-16-terms-acceptance.sql', import.meta.url)],
 ]
 const historicalMigrationChecksums = new Map([
   ['2026-12-11-owner-customer-followups', ['63e4ddaa0d7d084833ce3e095c807879abd7883b7c7e1db59d8c618a0c73e1c0']],
@@ -59,6 +60,8 @@ const requiredRelations = [
   'pharmacy_subscription_audit_events',
 ]
 const requiredColumns = [
+  ['user_accounts', 'terms_accepted_at'],
+  ['user_accounts', 'terms_accepted_version'],
   ['customer_settings', 'refill_reminders_enabled'],
   ['customer_settings', 'stock_alerts_enabled'],
   ['pharmacy_verifications', 'license_expiry_date'],
@@ -136,6 +139,8 @@ const requiredConstraints = [
   ['notifications', 'notifications_reference_type_check'],
   ['medicines', 'medicines_customer_listing_status_check'],
   ['medicines', 'medicines_customer_listing_review_reason_check'],
+  ['user_accounts', 'user_accounts_terms_accepted_version_check'],
+  ['user_accounts', 'user_accounts_terms_acceptance_pair_check'],
 ]
 const legacyBaselineRelations = [
   'user_accounts',

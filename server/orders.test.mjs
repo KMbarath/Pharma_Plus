@@ -27,6 +27,7 @@ const projectRoot = fileURLToPath(new URL('../', import.meta.url))
 const testRunId = randomUUID()
 const databaseName = `pharma_order_test_${process.pid}_${testRunId.replaceAll('-', '')}`
 const testDeliverySecret = 'order-test-delivery-secret-at-least-32-bytes'
+const testTermsVersion = '2026-12-14-v3'
 const uploadIntegrationEnabled = process.env.PHARMA_TEST_UPLOADS === '1'
 const uploadScannerPath = process.env.PHARMA_TEST_CLAMSCAN_PATH || 'clamscan'
 const testPushEncryptionKey = randomBytes(32).toString('hex')
@@ -124,6 +125,8 @@ async function createSession(role, suffix, phoneOverride, { subscriptionActive =
     method: 'POST',
     body: {
       role,
+      termsAccepted: true,
+      termsVersion: testTermsVersion,
       email: `${role}-${suffix}@example.test`,
       password: 'order-test-password-2026',
       fullName: `Order Test ${suffix}`,
@@ -893,6 +896,8 @@ test('public registration rejects staff and admin roles and keeps new pharmacies
       method: 'POST',
       body: {
         role: 'pharmacy_owner',
+        termsAccepted: true,
+        termsVersion: testTermsVersion,
         email: `invalid-postal-${postalCode}-${process.pid}@example.test`,
         password: 'order-test-password-2026',
         fullName: 'Public Pharmacy Owner',
@@ -908,6 +913,8 @@ test('public registration rejects staff and admin roles and keeps new pharmacies
     method: 'POST',
     body: {
       role: 'pharmacy_owner',
+      termsAccepted: true,
+      termsVersion: testTermsVersion,
       email: `public-owner-${process.pid}@example.test`,
       password: 'order-test-password-2026',
       fullName: 'Public Pharmacy Owner',
@@ -927,6 +934,13 @@ test('public registration rejects staff and admin roles and keeps new pharmacies
   assert.equal(pharmacy.rows[0]?.approval_status, 'pending')
   assert.equal(pharmacy.rows[0]?.onboarding_submitted_at, null)
   assert.equal(pharmacy.rows[0]?.postal_code, '600001')
+  const ownerConsent = await testPoolRawQuery(
+    `SELECT terms_accepted_at IS NOT NULL AS accepted,
+       terms_accepted_version AS version
+     FROM user_accounts WHERE id = $1`,
+    [ownerSignup.body.user.id],
+  )
+  assert.deepEqual(ownerConsent.rows, [{ accepted: true, version: testTermsVersion }])
   const verificationStatus = await apiRequest('/api/owner/pharmacy/verification', {
     token: ownerSignup.body.token,
   })
@@ -1030,10 +1044,26 @@ test('customer signup requires valid contact details, rejects duplicates, and gr
   const email = `public-customer-${process.pid}@example.test`
   const baseSignup = {
     role: 'customer',
+    termsAccepted: true,
+    termsVersion: testTermsVersion,
     email,
     password: 'abc123',
     fullName: 'Public Test Customer',
   }
+
+  const missingTermsAcceptance = await apiRequest('/api/auth/signup', {
+    method: 'POST',
+    body: { ...baseSignup, termsAccepted: false, phone: '9876543210' },
+  })
+  assert.equal(missingTermsAcceptance.response.status, 400)
+  assert.equal(missingTermsAcceptance.body.code, 'TERMS_ACCEPTANCE_REQUIRED')
+
+  const staleTermsVersion = await apiRequest('/api/auth/signup', {
+    method: 'POST',
+    body: { ...baseSignup, termsVersion: '2026-01-01-v1', phone: '9876543210' },
+  })
+  assert.equal(staleTermsVersion.response.status, 400)
+  assert.equal(staleTermsVersion.body.code, 'TERMS_ACCEPTANCE_REQUIRED')
 
   const shortPassword = await apiRequest('/api/auth/signup', {
     method: 'POST',
@@ -1061,6 +1091,13 @@ test('customer signup requires valid contact details, rejects duplicates, and gr
   assert.equal(signup.response.status, 201, signup.body?.error)
   assert.equal(signup.body.user.role, 'customer')
   assert.equal(signup.body.user.pharmacyId, null)
+  const customerConsent = await testPoolRawQuery(
+    `SELECT terms_accepted_at IS NOT NULL AS accepted,
+       terms_accepted_version AS version
+     FROM user_accounts WHERE id = $1`,
+    [signup.body.user.id],
+  )
+  assert.deepEqual(customerConsent.rows, [{ accepted: true, version: testTermsVersion }])
 
   const duplicate = await apiRequest('/api/auth/signup', {
     method: 'POST',
@@ -2058,7 +2095,7 @@ before(async () => {
     /strictly ordered versions and checksums/,
   )
 
-  const rollbackVersion = '2026-12-16-test-rollback'
+  const rollbackVersion = '2026-12-17-test-rollback'
   const rollbackSql = `CREATE TABLE pharma_test_migration_rollback_probe (value INTEGER);
     INSERT INTO pharma_test_migration_rollback_probe VALUES (1);
     SELECT 1 / 0;`
@@ -4130,6 +4167,8 @@ test('owner receipts record supplier cost, reconcile stock, and keep expired lot
     method: 'POST',
     body: {
       role: 'pharmacy_owner',
+      termsAccepted: true,
+      termsVersion: testTermsVersion,
       email: `receipt-owner-${process.pid}@example.test`,
       password: 'order-test-password-2026',
       fullName: 'Receipt Test Owner',
@@ -4227,6 +4266,8 @@ test('owner medicine routes scope edits, audit price changes, and deactivate wit
     method: 'POST',
     body: {
       role: 'pharmacy_owner',
+      termsAccepted: true,
+      termsVersion: testTermsVersion,
       email: `product-owner-${process.pid}@example.test`,
       password: 'order-test-password-2026',
       fullName: 'Product Test Owner',
@@ -5181,6 +5222,8 @@ test('owner dashboard aggregates batch stock, expiry, pending orders, and collec
     method: 'POST',
     body: {
       role: 'pharmacy_owner',
+      termsAccepted: true,
+      termsVersion: testTermsVersion,
       email: `isolated-owner-${process.pid}@example.test`,
       password: 'order-test-password-2026',
       fullName: 'Isolated Dashboard Owner',
@@ -5918,6 +5961,8 @@ test('pharmacy-owned suppliers and purchase receipts isolate access and reconcil
     method: 'POST',
     body: {
       role: 'pharmacy_owner',
+      termsAccepted: true,
+      termsVersion: testTermsVersion,
       email: `supplier-isolation-owner-${process.pid}@example.test`,
       password: 'order-test-password-2026',
       fullName: 'Supplier Isolation Owner',

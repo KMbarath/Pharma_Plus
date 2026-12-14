@@ -570,6 +570,29 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   background: var(--action-primary);
   font-weight: 800;
 }
+.signup-terms-acceptance { display: grid; justify-items: start; gap: 5px; padding: 2px 1px; }
+.signup-terms-acceptance > label { display: flex; align-items: flex-start; gap: 9px; color: var(--text-primary); font-size: 11px; line-height: 1.45; cursor: pointer; }
+.signup-terms-acceptance input { width: 17px; height: 17px; flex: 0 0 auto; margin: 0; accent-color: var(--action-primary); }
+.signup-terms-acceptance input:disabled { cursor: not-allowed; }
+.signup-terms-read-hint { color: var(--text-secondary); font-size: 10px; line-height: 1.4; }
+.signup-terms-link { min-height: 30px; padding: 0 0 0 26px; border: 0; color: #1557b0; background: transparent; font-size: 11px; font-weight: 750; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.signup-terms-link:hover { color: #0c3f86; }
+.signup-terms-link:focus-visible, .signup-terms-close:focus-visible { outline: 3px solid #6aa9ff; outline-offset: 2px; }
+.signup-terms-backdrop { position: fixed; z-index: 120; inset: 0; display: grid; place-items: center; padding: 16px; background: rgba(15, 27, 44, .62); }
+.signup-terms-dialog { display: grid; width: min(100%, 760px); max-height: min(90dvh, 880px); grid-template-rows: auto minmax(0, 1fr) auto; overflow: hidden; border: 1px solid var(--border-default); border-radius: 18px; color: var(--text-primary); background: var(--surface-primary); box-shadow: 0 24px 80px rgba(0, 0, 0, .28); }
+.signup-terms-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 20px 22px 15px; border-bottom: 1px solid var(--border-default); }
+.signup-terms-header h2 { margin: 7px 0 4px; font-size: 21px; letter-spacing: -.025em; }
+.signup-terms-header p { color: var(--text-secondary); font-size: 11px; line-height: 1.5; }
+.signup-terms-close { display: grid; width: 36px; height: 36px; flex: 0 0 auto; place-items: center; border: 1px solid var(--border-default); border-radius: 10px; color: var(--text-primary); background: var(--surface-primary); cursor: pointer; }
+.signup-terms-close .icon { width: 17px; height: 17px; }
+.signup-terms-content { overflow-y: auto; padding: 18px 22px; overscroll-behavior: contain; }
+.signup-terms-content section + section { margin-top: 20px; }
+.signup-terms-content h3 { margin: 0 0 8px; color: var(--text-primary); font-size: 13px; }
+.signup-terms-content p { margin: 0 0 8px; color: var(--text-secondary); font-size: 11px; line-height: 1.65; }
+.signup-terms-content .signup-terms-legal-note { margin: 20px 0 0; padding: 10px 12px; border-radius: 9px; color: var(--warning-text); background: var(--warning-background); font-size: 10px; }
+.signup-terms-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 13px 22px; border-top: 1px solid var(--border-default); }
+.signup-terms-footer > span { color: var(--text-secondary); font-size: 10px; line-height: 1.4; }
+.signup-terms-footer .auth-submit { min-height: 40px; padding: 0 14px; font-size: 11px; }
 .auth-privacy-note { margin-top: 12px; color: var(--muted); font-size: 11px; text-align: center; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; clip-path: inset(50%); }
 
@@ -3123,6 +3146,12 @@ html[data-customer-theme='dark'] .c23-selected-attachment span { color: #edf7f0;
 .admin-subscription-grant .primary-cta { grid-column: 1 / -1; }
 .admin-subscription-reject { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 9px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--color-border); }
 @media (max-width: 650px) {
+  .signup-terms-backdrop { padding: 8px; }
+  .signup-terms-dialog { max-height: 94dvh; border-radius: 14px; }
+  .signup-terms-header { padding: 15px; }
+  .signup-terms-header h2 { font-size: 18px; }
+  .signup-terms-content { padding: 15px; }
+  .signup-terms-footer { align-items: stretch; flex-direction: column; padding: 12px 15px; }
   .verification-form { grid-template-columns: 1fr; }.verification-form label:last-of-type, .verification-form button { grid-column: auto; }.admin-application { flex-direction: column; }.admin-application-actions { justify-content: flex-start; }
   .admin-page { padding: 20px 14px 34px; }
   .admin-header { align-items: flex-start; }

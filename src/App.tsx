@@ -11069,6 +11069,256 @@ function AccountTypeSelectionPage() {
   )
 }
 
+const SIGNUP_TERMS_VERSION = '2026-12-14-v3'
+
+type SignupTermsRole = 'customer' | 'pharmacy_owner'
+
+type SignupTermsSection = {
+  heading: string
+  points: string[]
+}
+
+const sharedSignupTerms: SignupTermsSection[] = [
+  {
+    heading: '1. About Pharma Plus',
+    points: [
+      'Pharma Plus provides software for customers to discover participating pharmacies, view listings, and place or follow orders, and for pharmacies to manage accounts, listings, inventory, and orders. Features may differ by account type and location.',
+      'Each pharmacy is an independent business. It is responsible for its products, professional decisions, prices, stock, order acceptance, dispensing, and fulfilment. The platform is not the seller, prescriber, dispenser, delivery provider, or agent of a pharmacy unless the law or a specific written notice says otherwise.',
+      'The platform is not a hospital, pharmacy, prescriber, diagnostic service, or emergency service. It does not provide medical advice, diagnose conditions, prescribe treatment, or guarantee that a product is suitable, authentic, safe, or available.',
+    ],
+  },
+  {
+    heading: '2. Eligibility and accounts',
+    points: [
+      'You must be legally capable of accepting these terms. If you act for another person or a pharmacy, you must have legal authority to do so and remain responsible for actions taken through that account.',
+      'Provide accurate, current registration and contact information, and update it when it changes. Do not impersonate another person, create an account using another person’s details without authority, or use the service if your account has been suspended.',
+      'Keep passwords and one-time codes private, use a secure device, and sign out of shared devices. You are responsible for activity through your account until you report suspected unauthorized access. Contact the platform operator promptly if you believe an account or device is compromised.',
+      'Use only the account and permissions assigned to you. Pharmacy owners must authorize staff accounts individually and must not share owner credentials.',
+    ],
+  },
+  {
+    heading: '3. Personal information and privacy',
+    points: [
+      'The service may process account and contact details, pharmacy and product information, delivery addresses or location when you choose to provide it, orders and payment-status records, messages, reviews, and files submitted through enabled features.',
+      'Information may be shared with the selected pharmacy, its authorized staff, service providers, or authorities when needed to provide a requested feature, protect people or the service, resolve a transaction, or meet a legal obligation. Access to sensitive files is subject to the applicable privacy information and account controls.',
+      'Submit only information needed for the feature you are using. Do not disclose another person’s personal, prescription, or health information unless you are authorized and it is necessary for that feature.',
+      'The operator’s privacy notice should explain the data controller, purposes, lawful basis, recipients, retention periods, security measures, and how to exercise privacy rights. Where required, that notice supplements these terms.',
+    ],
+  },
+  {
+    heading: '4. Your content and platform materials',
+    points: [
+      'You remain responsible for content you submit, including reviews, messages, images, product details, and documents. You confirm that you have the rights and authority to submit it and that it is accurate, lawful, and not misleading.',
+      'You grant the platform operator a limited, non-exclusive, royalty-free license to host, store, process, display, and moderate submitted content only as needed to provide, secure, support, and improve the service, subject to applicable privacy law. This does not transfer ownership of your content.',
+      'Do not upload another person’s confidential, copyrighted, personal, or health information unless you have permission and a valid service-related reason. Do not upload malware, unlawful content, or false or altered documents.',
+      'The app, its software, branding, and platform materials belong to their respective owners and may not be copied, reverse engineered, or used outside the permissions granted by law or these terms.',
+    ],
+  },
+  {
+    heading: '5. Acceptable use and security',
+    points: [
+      'Do not use the service for unlawful activity, fraud, harassment, discrimination, misleading claims, unauthorized security testing, or attempts to access another account, pharmacy, or private record.',
+      'Do not bypass access controls, interfere with service operation, scrape or harvest personal information, send unsolicited marketing, misuse prescription or payment records, or use the service to offer unsafe, recalled, counterfeit, or unlawful products.',
+      'Do not use the app to provide emergency assistance or to send urgent medical requests. Use appropriate local emergency or healthcare services instead.',
+    ],
+  },
+  {
+    heading: '6. Service operation and account action',
+    points: [
+      'The platform may change, suspend, or discontinue features, and may review, hide, or remove content or restrict an account when reasonably needed for safety, security, suspected fraud, legal compliance, maintenance, or breach of these terms.',
+      'The service may be unavailable, delayed, or inaccurate because of maintenance, connectivity, third-party services, or events outside the operator’s reasonable control. Order status and notifications help users follow transactions; do not treat them as emergency alerts or a guarantee of delivery time.',
+      'If access is restricted, use the available contact or review channel. The operator may preserve records needed for security, dispute handling, audits, or legal duties, subject to applicable law.',
+    ],
+  },
+  {
+    heading: '7. Legal effect, liability, and disputes',
+    points: [
+      'Nothing in these terms removes a consumer, patient, pharmacy, or other right or legal duty that cannot lawfully be excluded or waived. A pharmacy remains responsible for its own professional conduct, products, and legal obligations.',
+      'The operator must complete the governing-law, dispute-resolution, legal-notice, and any permitted liability provisions for the actual business and jurisdiction before production. Do not rely on this draft to waive mandatory legal protections.',
+      'If a provision is found unenforceable, the remaining terms continue to apply to the extent permitted by law. These terms and any applicable privacy notice should be read together with the order and subscription details shown in the service.',
+    ],
+  },
+  {
+    heading: '8. Changes, notices, and contact',
+    points: [
+      'The operator may update these terms by publishing a revised version and effective date. Where required by law or the service, renewed acceptance will be requested. The version and timestamp of signup acceptance may be recorded with the account.',
+      'Use the contact or support channel shown in the app for account, privacy, safety, or transaction concerns. Before launch, the operator must publish its legal name and a working contact address for formal notices and complaints.',
+    ],
+  },
+]
+
+const customerSignupTerms: SignupTermsSection[] = [
+  {
+    heading: '9. Medicine information and health decisions',
+    points: [
+      'Read the package, patient information, ingredients, strength, expiry date, and directions. Check allergies, interactions, and suitability with a qualified healthcare professional. Do not start, stop, share, or change treatment based only on app content or a product listing.',
+      'The platform does not diagnose, prescribe, or determine whether a medicine is appropriate for you. A listing, administrator review, comparison, review, or recommendation is not medical advice, product testing, a guarantee of authenticity, or a substitute for a pharmacist’s checks.',
+      'Do not use a medicine if its packaging appears tampered with, damaged, expired, recalled, or inconsistent with the order. Contact the pharmacy and a qualified professional; for an emergency or serious reaction, contact local emergency services.',
+    ],
+  },
+  {
+    heading: '10. Prescriptions and health documents',
+    points: [
+      'For a prescription-required medicine, provide a current, genuine prescription that you are authorized to share and that applies to the intended patient and requested medicine. Do not alter a prescription or use another person’s prescription without legal authority.',
+      'Uploading a prescription is not approval or a promise to supply. A qualified pharmacy reviewer must verify the prescription, medicine, quantity, dates, and applicable requirements before the restricted item can be fulfilled. The pharmacy may reject or request correction of incomplete, expired, or unverifiable documents.',
+      'Use the secure upload feature when it is available. Do not send prescriptions, identity documents, or other sensitive health files through ordinary reviews or messages. Prescription documents may be retained or deleted according to the privacy notice and applicable recordkeeping law.',
+    ],
+  },
+  {
+    heading: '11. Orders, cancellations, returns, and refunds',
+    points: [
+      'A displayed product, price, or stock level is supplied by the pharmacy and may change. Submitting an order is a request; it is subject to pharmacy acceptance, stock confirmation, prescription review where required, and applicable law.',
+      'The app currently permits cancellation only while an order is pending. A delivered-order return request must be submitted within 24 hours of delivery and may cover eligible partial quantities. The pharmacy reviews the request and records a decision; submitting a request does not mean it is approved or that a refund has been issued.',
+      'Refunds and payment reversals depend on the order, the pharmacy’s recorded decision, payment method, reconciliation status, and applicable law. Check the order screen for the recorded status and use the available support channel if a decision or refund appears incorrect.',
+      'Nothing in the app’s cancellation or return flow limits any non-waivable rights you have under applicable law. Follow any additional consumer notices displayed at checkout or in the order.',
+    ],
+  },
+  {
+    heading: '12. Customer payments and fulfilment',
+    points: [
+      'Before placing an order, check the selected pharmacy, quantities, item prices, discounts, taxes, disclosed delivery charges, fulfilment method, and total shown at checkout. Contact the pharmacy promptly if an amount or instruction is unclear.',
+      'Use only payment methods and instructions presented by the app or the selected pharmacy through its verified service profile. Never share a password, card security code, one-time password, or banking login in a message. The platform will not ask you to pay a personal account based on an unsolicited message.',
+      'Provide a deliverable address and working phone number or follow the pharmacy’s pickup instructions. Delivery estimates are not guarantees. Keep the delivery verification code private and share it only with the authorized pharmacy representative at handoff.',
+      'Where you choose to provide device location, it is used to support the location-related feature. You can instead enter an address where the service permits; you are responsible for checking that the address and contact details are correct.',
+    ],
+  },
+  {
+    heading: '13. Reviews, messages, and customer complaints',
+    points: [
+      'Reviews must reflect your genuine experience and may be limited to eligible delivered purchases. Do not post false statements, threats, advertisements, another person’s private details, prescription images, or medical records.',
+      'Messages and medicine enquiries are not prescriptions, emergency communications, or a promise that the pharmacy has accepted an order. Do not rely on them for urgent care or authorization to dispense a restricted medicine.',
+      'Report suspected counterfeit, unsafe, recalled, damaged, or incorrectly supplied products through the available pharmacy or support channel. Include only information necessary to investigate and do not use public reviews to disclose sensitive health information.',
+    ],
+  },
+]
+
+const pharmacySignupTerms: SignupTermsSection[] = [
+  {
+    heading: '9. Pharmacy authority and regulatory compliance',
+    points: [
+      'You confirm that you are authorized to create and operate the account for the named pharmacy. Keep the owner’s identity, pharmacy details, address, contact information, and license details accurate and promptly report changes.',
+      'You are solely responsible for obtaining, maintaining, and renewing all licenses, registrations, premises approvals, qualified personnel, insurance where required, and records required to operate the pharmacy. Comply with all applicable pharmacy, medicine, prescription, consumer, privacy, tax, advertising, and employment laws.',
+      'Do not list, advertise, store, dispense, or supply counterfeit, recalled, expired, unlawfully sourced, prohibited, unsafe, or otherwise non-compliant products. Maintain required sourcing, storage, temperature, batch, expiry, dispensing, and traceability records.',
+      'Product approval or pharmacy verification by the platform is an operational review only. It is not a license, legal opinion, product authentication, quality test, or substitute for your own professional and regulatory checks.',
+    ],
+  },
+  {
+    heading: '10. Product listings, prices, and inventory',
+    points: [
+      'Provide complete, accurate, and current product identity, composition, strength, dosage form, manufacturer, prescription status, images, price, taxes or charges where applicable, stock, batch, and expiry information. Do not make unsubstantiated therapeutic, safety, or efficacy claims.',
+      'New listings and material changes may remain hidden until an administrator reviews them. Approval is not legal certification, product testing, or a guarantee of compliance. You remain responsible for the accuracy and legality of every listing and sale.',
+      'Keep stock, batch, and expiry details current. Promptly hide or remove unavailable, recalled, expired, unsafe, or incorrectly described stock. Do not substitute a different product, strength, brand, or quantity without customer agreement and required professional checks.',
+      'Show the correct price and any applicable delivery or other charges before order submission. You are responsible for any taxes, invoices, receipts, and required price disclosures for your business.',
+      'You must own or have permission to use product images, descriptions, and other listing content. Do not upload another seller’s confidential data, copyrighted content, or patient information.',
+    ],
+  },
+  {
+    heading: '11. Prescription review and professional fulfilment',
+    points: [
+      'Restricted items may be ordered only through the supported prescription workflow. A submitted prescription is not approval. The authorized pharmacist must verify the patient, prescriber, medicine, quantity, dates, remaining quantity, and all legal requirements before approving or dispensing.',
+      'Only an appropriately qualified and authorized pharmacist may make professional decisions or dispense prescription medicines. Do not use a customer enquiry, message, review, or screenshot as a substitute for a valid prescription or required review.',
+      'Review orders promptly, confirm available stock, and keep order status accurate. Fulfil accepted orders with the correct products and quantities, retain required dispensing records, and provide required patient counselling and safety information.',
+    ],
+  },
+  {
+    heading: '12. Order acceptance, payment, returns, and refunds',
+    points: [
+      'An order is not confirmed until the pharmacy accepts it through the service. The app allows pending orders to be declined with a truthful reason; after acceptance, use the available support or order-management process for a fulfilment problem rather than misrepresenting the status.',
+      'Keep prices, stock, taxes, delivery availability, and fulfilment updates accurate. Do not request off-platform payment or direct a customer to an unverified personal account. Follow the payment method and amount shown for the order.',
+      'A customer may submit a return request for an eligible delivered order within the 24-hour window shown by the service. Review the request, record the items physically received and their disposition, and keep the decision and any refund reconciliation status accurate. A request alone is not approval or proof of a refund.',
+      'Process cancellations, returns, refunds, receipts, and payment disputes in accordance with the service workflow, your published policy, and applicable law. Do not deny a non-waivable customer right.',
+    ],
+  },
+  {
+    heading: '13. Customer information, staff, and communications',
+    points: [
+      'Use customer information only to fulfil an order, provide requested service, meet legal duties, or address a complaint. Do not sell it, disclose it unnecessarily, or use it for unrelated marketing without a lawful basis and any required consent.',
+      'Apply reasonable safeguards to customer records, messages, prescriptions, payment evidence, and staff credentials. Limit access to authorized personnel who need it, and follow applicable privacy, security, breach-reporting, and retention requirements.',
+      'You are responsible for staff accounts you authorize, their assigned permissions, activity through those accounts, and prompt removal of access when a person leaves or changes roles. Do not share owner credentials.',
+      'Use the in-app communication channels professionally. Do not request passwords, one-time codes, unnecessary health information, or payment credentials from customers.',
+    ],
+  },
+  {
+    heading: '14. Product safety, complaints, and recalls',
+    points: [
+      'Promptly stop offering and remove any product that you learn may be recalled, unsafe, counterfeit, expired, or otherwise non-compliant. Take any customer notification, reporting, and corrective steps required by law.',
+      'Respond to order, quality, suspected adverse-event, and product complaints promptly through appropriate channels. Preserve relevant records, cooperate with reasonable platform reviews, and make any reports to regulators or affected customers required by law.',
+      'Notify the platform promptly if a product, listing, pharmacy license, or account may pose a safety, fraud, or legal-compliance risk. Do not wait for an administrator to discover or approve a corrective action.',
+    ],
+  },
+  {
+    heading: '15. Subscription and access',
+    points: [
+      'Where the current plan is offered, pharmacy access costs ₹499 for 30 days. Payment is manual; submitting a payment request or screenshot is not payment confirmation. Access begins only when an administrator grants it, and the 30-day period is calculated from that grant date.',
+      'Access may pause when the granted period expires. There are no automatic charges or renewals. Check the subscription screen for the current status, expiry date, and instructions to request review of another manual payment.',
+      'Do not submit altered payment evidence or attempt to bypass subscription or workspace access controls. Pausing platform access does not cancel your legal, patient-safety, recordkeeping, order, or refund obligations.',
+    ],
+  },
+]
+
+function SignupTermsDialog({
+  role,
+  onClose,
+  onReadToEnd,
+}: {
+  role: SignupTermsRole
+  onClose: () => void
+  onReadToEnd: () => void
+}) {
+  const sections = [...sharedSignupTerms, ...(role === 'customer' ? customerSignupTerms : pharmacySignupTerms)]
+  const contentRef = useRef<HTMLDivElement>(null)
+
+  useLayoutEffect(() => {
+    const content = contentRef.current
+    if (content && content.scrollHeight <= content.clientHeight + 1) onReadToEnd()
+  }, [onReadToEnd, role])
+
+  return (
+    <div className="signup-terms-backdrop" onMouseDown={(event) => {
+      if (event.target === event.currentTarget) onClose()
+    }}>
+      <section
+        className="signup-terms-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="signup-terms-title"
+        aria-describedby="signup-terms-description"
+      >
+        <header className="signup-terms-header">
+          <div>
+            <span className="auth-step-label">PHARMA PLUS · VERSION {SIGNUP_TERMS_VERSION}</span>
+            <h2 id="signup-terms-title">{role === 'customer' ? 'Customer Terms and Conditions' : 'Pharmacy Terms and Conditions'}</h2>
+            <p id="signup-terms-description">Read these terms and scroll to the end. You can accept them after returning to signup.</p>
+          </div>
+          <button type="button" className="signup-terms-close" aria-label="Close Terms and Conditions" onClick={onClose}>
+            <X className="icon" />
+          </button>
+        </header>
+        <div
+          ref={contentRef}
+          className="signup-terms-content"
+          onScroll={(event) => {
+            const content = event.currentTarget
+            if (content.scrollHeight - content.clientHeight - content.scrollTop <= 4) onReadToEnd()
+          }}
+        >
+          {sections.map((section) => (
+            <section key={section.heading}>
+              <h3>{section.heading}</h3>
+              {section.points.map((point) => <p key={point}>{point}</p>)}
+            </section>
+          ))}
+          <p className="signup-terms-legal-note">This is a product-specific draft, not legal advice or a complete production contract. Before launch, the operator must add and verify its legal identity and contact details, privacy notice and retention practices, governing law and dispute process, applicable consumer notices, and final cancellation, returns, refunds, delivery, tax, and liability terms. Qualified counsel should review both role-specific versions against the actual business and local law.</p>
+        </div>
+        <footer className="signup-terms-footer">
+          <span>Acceptance is recorded with this terms version.</span>
+          <button type="button" className="auth-submit" onClick={onClose}>Close and return to signup</button>
+        </footer>
+      </section>
+    </div>
+  )
+}
+
 function AuthenticationPage({
   onAuthenticated,
   connectionError,
@@ -11099,9 +11349,26 @@ function AuthenticationPage({
   })
   const [requestError, setRequestError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [termsAccepted, setTermsAccepted] = useState(false)
+  const [termsRead, setTermsRead] = useState(false)
+  const [showTerms, setShowTerms] = useState(false)
+  const markTermsRead = useCallback(() => setTermsRead(true), [])
+
+  useEffect(() => {
+    if (!showTerms) return
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setShowTerms(false)
+    }
+    document.addEventListener('keydown', closeOnEscape)
+    return () => document.removeEventListener('keydown', closeOnEscape)
+  }, [showTerms])
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
+    if (isSignUp && !termsAccepted) {
+      setRequestError('Accept the Terms and Conditions before creating your account.')
+      return
+    }
     if (isSignUp && form.password.length < 6) {
       setRequestError('Choose a password with at least 6 characters.')
       return
@@ -11116,6 +11383,8 @@ function AuthenticationPage({
       const signupBody = role === 'customer'
         ? {
           role,
+          termsAccepted: true,
+          termsVersion: SIGNUP_TERMS_VERSION,
           fullName: form.fullName,
           email: form.email,
           phone: form.phone,
@@ -11123,6 +11392,8 @@ function AuthenticationPage({
         }
         : {
           role,
+          termsAccepted: true,
+          termsVersion: SIGNUP_TERMS_VERSION,
           fullName: form.fullName,
           pharmacyName: form.pharmacyName,
           email: form.email,
@@ -11151,6 +11422,8 @@ function AuthenticationPage({
 
   const setMode = (nextIsSignUp: boolean) => {
     setIsSignUp(nextIsSignUp)
+    setTermsAccepted(false)
+    setTermsRead(false)
     setRequestError('')
   }
 
@@ -11267,12 +11540,36 @@ function AuthenticationPage({
               </label>
             )}
           </div>
+          {isSignUp && (
+            <div className="signup-terms-acceptance">
+              <label>
+                <input
+                  type="checkbox"
+                  required
+                  disabled={!termsRead}
+                  checked={termsAccepted}
+                  onChange={(event) => {
+                    setTermsAccepted(event.target.checked)
+                    if (event.target.checked) setRequestError('')
+                  }}
+                />
+                <span>I have read and agree to the Terms and Conditions.</span>
+              </label>
+              <span className="signup-terms-read-hint" role="status">
+                {termsRead ? 'You have reached the end of the terms. You can now accept them.' : 'Open the terms and scroll to the end to enable acceptance.'}
+              </span>
+              <button type="button" className="signup-terms-link" onClick={() => setShowTerms(true)}>
+                Read {role === 'customer' ? 'customer' : 'pharmacy'} terms
+              </button>
+            </div>
+          )}
           <button type="submit" className="auth-submit" disabled={busy}>
             {busy ? 'Please wait…' : isSignUp ? role === 'customer' ? 'Create customer account' : 'Create pharmacy account' : 'Sign in securely'}
             {!busy && <ArrowUpRight className="icon" />}
           </button>
         </form>
         <p className="auth-privacy-note">Your account opens only the {role === 'customer' ? 'customer' : 'pharmacy owner'} workspace.</p>
+        {showTerms && <SignupTermsDialog role={role} onClose={() => setShowTerms(false)} onReadToEnd={markTermsRead} />}
       </section>
     </main>
   )
