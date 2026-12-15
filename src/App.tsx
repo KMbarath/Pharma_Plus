@@ -1084,6 +1084,12 @@ function mapCatalogProduct(item: InventoryRecord): Product {
   }
 }
 
+function customerStockLabel(stock: number, available = true) {
+  if (stock <= 0) return 'Out of stock'
+  if (!available) return 'Unavailable'
+  return stock <= 5 ? `Limited stock · ${stock} left` : 'In stock'
+}
+
 type ProfileForm = {
   fullName: string
   phone: string
@@ -2299,7 +2305,11 @@ function Application() {
       return false
     }
     if (product.stock < 1 || quantity > product.stock) {
-      setCartError(`Only ${Math.max(0, product.stock)} pack(s) are currently available for ${product.name}. Refresh stock before adding more.`)
+      setCartError(product.stock < 1
+        ? `${customerStockLabel(product.stock)}: ${product.name}. Refresh stock before trying again.`
+        : product.stock <= 5
+          ? `Limited stock · ${product.stock} left for ${product.name}. Refresh stock before trying again.`
+          : `The requested quantity is not available for ${product.name}. Refresh stock before trying again.`)
       return false
     }
     if (cart.some((item) => item.pharmacy_id !== product.pharmacyId)) {
@@ -2308,7 +2318,12 @@ function Application() {
     }
     const existing = cart.find((item) => item.id === product.id)
     if (existing && existing.quantity + quantity > product.stock) {
-      setCartError(`Only ${Math.max(0, product.stock - existing.quantity)} additional pack(s) of ${product.name} are currently available.`)
+      const additionalStock = Math.max(0, product.stock - existing.quantity)
+      setCartError(additionalStock === 0
+        ? `No additional stock is available for ${product.name}.`
+        : additionalStock <= 5
+          ? `Limited stock · ${additionalStock} additional ${additionalStock === 1 ? 'pack' : 'packs'} available for ${product.name}.`
+          : `The requested additional quantity is not available for ${product.name}.`)
       return false
     }
     setCartError('')
@@ -3234,8 +3249,8 @@ function CustomerHomePage({
                 </div>
                 <div className="c01-product-price">
                   <strong>₹{product.price.toLocaleString('en-IN')}</strong>
-                  <span className={product.stock <= 5 ? 'is-low' : ''}>
-                    {product.stock > 0 ? `${product.stock} left` : 'Unavailable'}
+                  <span className={product.stock > 0 && product.stock <= 5 ? 'is-low' : ''}>
+                    {customerStockLabel(product.stock)}
                   </span>
                 </div>
                 <button type="button" className="c01-view-product" onClick={() => navigate(`/product/${product.id}`)}>View product</button>
@@ -3691,7 +3706,7 @@ function CustomerPharmacyProfilePage({
                 {product.prescriptionRequired && <span className="c03-rx-label">Prescription required</span>}
                 <div className="c03-product-price">
                   <strong>₹{product.price.toLocaleString('en-IN')}</strong>
-                  <span>{product.stock > 0 ? 'In stock' : 'Unavailable'}</span>
+                  <span>{customerStockLabel(product.stock)}</span>
                 </div>
                 <button
                   type="button"
@@ -3861,7 +3876,7 @@ function CustomerCatalogPage({
               {product.prescriptionRequired && <span className="c03-rx-label">Prescription required</span>}
               <div className="c03-product-price">
                 <strong>₹{product.price.toLocaleString('en-IN')}</strong>
-                <span>In stock</span>
+                <span>{customerStockLabel(product.stock)}</span>
               </div>
               <button type="button" className="c03-view-product" onClick={() => navigate(`/product/${product.id}`)}>
                 View product
@@ -7240,7 +7255,7 @@ function CustomerProductComparePage() {
                     <header>
                       <div>
                         <strong>{listing.pharmacyName}</strong>
-                        <span>{listing.packQuantity} {listing.packUnit} · {listing.available ? `${listing.availableStock} in stock` : 'Out of stock'}</span>
+                        <span>{listing.packQuantity} {listing.packUnit} · {customerStockLabel(listing.availableStock, listing.available)}</span>
                       </div>
                       <strong className="compare-listing-price">₹{listing.price.toLocaleString('en-IN')}</strong>
                     </header>
@@ -7258,7 +7273,7 @@ function CustomerProductComparePage() {
                       <div className="nonidentical-badge">Non-exact</div>
                       <strong>{listing.name}</strong>
                       <span>{getIdentityDifferences(product, listing).join(' · ') || 'Product identity differs'}</span>
-                      <small>{listing.pharmacyName} · {listing.available ? `${listing.availableStock} in stock` : 'Out of stock'} · ₹{listing.price.toLocaleString('en-IN')}</small>
+                      <small>{listing.pharmacyName} · {customerStockLabel(listing.availableStock, listing.available)} · ₹{listing.price.toLocaleString('en-IN')}</small>
                       <span className="compare-not-substitute">Not a substitution recommendation</span>
                     </article>
                   ))}
@@ -9882,7 +9897,7 @@ function ProductDetailPage({
           <div className="c07-product-overview">
             <div className="c07-status-favorite-row">
               <span className={product.available ? 'c07-availability-pill available' : 'c07-availability-pill unavailable'}>
-                {product.available ? 'In stock' : 'Unavailable'}
+                {customerStockLabel(product.stock, product.available ?? product.stock > 0)}
               </span>
               <div className="c07-favorite-actions">
                 <button
@@ -9934,7 +9949,7 @@ function ProductDetailPage({
                 <div><span>Strength</span><strong>{product.strength || 'Not recorded'}</strong></div>
                 <div><span>Form</span><strong>{product.dosageForm || 'Not recorded'}</strong></div>
                 <div><span>Pack size</span><strong>{product.packQuantity && product.packUnit ? `${product.packQuantity} ${product.packUnit}` : product.pack || 'Not recorded'}</strong></div>
-                <div><span>Availability</span><strong className={product.available ? 'c07-info-available' : 'c07-info-unavailable'}>{product.available ? `${product.stock} in stock` : 'Unavailable'}</strong></div>
+                <div><span>Availability</span><strong className={product.available ?? product.stock > 0 ? 'c07-info-available' : 'c07-info-unavailable'}>{customerStockLabel(product.stock, product.available ?? product.stock > 0)}</strong></div>
                 {product.prescriptionRequired && <div><span>Prescription</span><strong>Required</strong></div>}
                 <div className="c07-quantity-row">
                   <span>Quantity</span>
